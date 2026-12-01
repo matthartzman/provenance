@@ -42,6 +42,7 @@ uv run provenance check C:\work\manuscripts\Manuscript.docx --source "$env:OneDr
 | --- | --- | --- |
 | `check` | Integrity check: truncation, corruption, cloud-only placeholder | 1 (done) |
 | `import-mail` | Build the voice profile from sent email (local only) | 3 |
+| `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
 | `calibrate` | Fit thresholds on your own writing | 3 |
 | `scan` | Score the manuscript and write `*.reviewed.docx` | 2–4 |
 | `rescan` | Re-score edited paragraphs and read comment replies | 4 |

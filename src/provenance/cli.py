@@ -46,6 +46,12 @@ def import_mail(export: Path) -> None:
     _planned("milestone 3")
 
 
+@app.command("import-linkedin")
+def import_linkedin(export: Path) -> None:
+    """Build the voice profile from your LinkedIn data export (Shares.csv, Articles)."""
+    _planned("milestone 3")
+
+
 @app.command()
 def calibrate(
     own: Path = typer.Option(..., help="Folder of your known-own writing."),
