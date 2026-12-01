@@ -1,5 +1,62 @@
-# AI-phrasing and structure markers (milestone 2). Each entry is a weak signal;
-# none is evidence on its own. Version this list and review it every quarter.
-version: 0
-phrases: []
-structures: []
+# AI-phrasing and structure markers. Every entry is a WEAK signal: business writers use
+# many of these too. Counts become rates per 1,000 words, and Milestone 3 learns how much
+# each category matters against YOUR own writing (a phrase you use often gets no weight).
+# Review this list every quarter and add phrases you see in real AI output.
+version: 1
+
+phrases:
+  ai_vocabulary:
+    - delve
+    - delves
+    - delving
+    - tapestry
+    - testament to
+    - multifaceted
+    - nuanced
+    - intricate
+    - meticulous
+    - meticulously
+    - seamless
+    - seamlessly
+    - pivotal
+    - underscore
+    - underscores
+    - underscoring
+    - navigate the complexities
+    - ever-evolving
+    - rapidly evolving
+    - fast-paced
+    - game-changer
+    - unlock the potential
+    - harness the power
+    - in the realm of
+    - a deeper understanding
+  stock_transitions:
+    - it is important to note
+    - it's important to note
+    - it is worth noting
+    - it's worth noting
+    - in conclusion
+    - in summary
+    - to summarize
+    - moreover
+    - furthermore
+    - additionally
+    - at its core
+    - in essence
+    - ultimately
+    - in today's
+    - in an era of
+    - when it comes to
+
+structures:
+  # "not just X, but Y" / "it isn't merely X; it's Y"
+  contrast_frame: '\b(?:not|isn''t|aren''t|wasn''t|weren''t|doesn''t|don''t)\s+(?:just|merely|only|simply)\b[^.?!]{0,90}?(?:[,;:—-]|\bbut\b)\s*(?:it''s|it is|but|they''re|they are|this is|that''s)?'
+  # a three-item series: "A, B, and C"
+  triplet_series: '\b\w[\w''’-]*(?: \w[\w''’-]*)?, \w[\w''’-]*(?: \w[\w''’-]*)?,? (?:and|or) \w[\w''’-]*'
+  em_dash: '—'
+  # sentence-opening connectors followed by a comma
+  opener_transition: '(?:^|(?<=[.!?]) )(?:However|Moreover|Furthermore|Additionally|Ultimately|Importantly|Consequently|Notably),'
+  # a question immediately answered by the writer
+  question_answered: '\?\s+(?:The answer|Simply put|In short|Because|It|That)\b'
+  colon_lead_in: '\b\w+:\s+[A-Z]'

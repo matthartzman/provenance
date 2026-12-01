@@ -115,3 +115,49 @@ def sample_docx(tmp_path: Path) -> Path:
     d.save(path)
     _add_footnotes(path)
     return path
+
+
+def words(n: int, tag: str = "w") -> str:
+    """n distinct words ending in a full stop, so it is exactly one sentence."""
+    return " ".join(f"{tag}{i}" for i in range(n)) + "."
+
+
+@pytest.fixture
+def book_docx(tmp_path: Path) -> Path:
+    """A miniature book with every segmentation case: boilerplate, TOC, parts, chapters,
+    label, quotations, callout box, grid table, bullets, a short chapter and a Sources section."""
+    d = Document()
+    d.styles.add_style("toc 1", WD_STYLE_TYPE.PARAGRAPH)
+
+    d.add_heading("© Copyright 2026 Example LLC", 2)
+    d.add_paragraph(words(10, "legal"))
+    d.add_heading("Table of Contents", 2)
+    d.add_paragraph("Chapter 1\t3", style="toc 1")
+    d.add_paragraph("Chapter 2\t9", style="toc 1")
+    d.add_heading("PART I: \nThe System", 1)
+    d.add_paragraph(words(60, "intro"))
+
+    d.add_heading("Chapter 1: Start", 2)
+    d.add_paragraph(words(80, "a"))
+    d.add_paragraph("Key point")  # label: two words
+    d.add_paragraph(words(70, "b"))
+    d.add_paragraph("“" + " ".join(f"q{i}" for i in range(10)) + "”")  # wrapped in quotation marks
+    d.add_paragraph(words(10, "sq"), style="Quote")  # quotation by style
+    d.add_paragraph(words(90, "c"))
+    d.add_paragraph("• " + " ".join(f"bullet{i}" for i in range(11)) + ".")  # 12 words
+    callout = d.add_table(rows=1, cols=1)
+    callout.cell(0, 0).text = words(40, "box")
+    grid = d.add_table(rows=2, cols=2)
+    grid.cell(0, 0).text = words(10, "short")  # too short to count as prose
+    grid.cell(0, 1).text = words(25, "long")  # long enough
+
+    d.add_heading("Chapter 2: Short", 2)
+    d.add_paragraph(words(40, "tiny"))
+
+    d.add_heading("Appendices", 1)
+    d.add_heading("Sources", 2)
+    d.add_paragraph(words(30, "cite"))
+
+    path = tmp_path / "book.docx"
+    d.save(path)
+    return path
