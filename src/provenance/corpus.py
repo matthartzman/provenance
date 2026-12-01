@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from .docx_io import DocxIntegrityError, load
+from .docx_io import DocxIntegrityError, italic_text, load
 from .segment import SegmentConfig, normalise, pool_into_windows, segment
 
 MAX_YEAR = 2021
@@ -113,3 +113,29 @@ def load_other_corpus(folder: str | Path, max_year: int = MAX_YEAR, window_words
             for t in texts:
                 out.samples.append(Sample("E", name, int(year_text), t, len(t.split())))
     return out
+
+
+def load_own_docx(path: str | Path, only: Optional[str] = None, window_words: int = 150, stratum: str = "D") -> list[Sample]:
+    """Windows of your own writing from one DOCX (stratum D).
+
+    ``only="italics"`` keeps just the italic text, for files where you wrote the italic
+    passages and the rest is someone else's or a template. Runs locally; only derived
+    numbers are stored later, never the text.
+    """
+    if only not in (None, "italics"):
+        raise ValueError(f"unknown 'only' option {only!r}; use 'italics' or leave it out")
+    path = Path(path)
+    if only is None:
+        return [Sample(stratum, path.name, None, t, len(t.split())) for t in _windows_from_docx(path, window_words)]
+    parsed = load(path)
+    paragraphs = []
+    for b in parsed.blocks:
+        if b.part != "body" or b.heading_level is not None or b.is_toc:
+            continue
+        t = normalise(italic_text(parsed, b))
+        if len(t.split()) >= 3:
+            paragraphs.append(t)
+    groups, insufficient = pool_into_windows(paragraphs, lambda p: len(p.split()), window_words)
+    if insufficient:
+        return []
+    return [Sample(stratum, path.name, None, "\n".join(g), sum(len(p.split()) for p in g)) for g in groups]

@@ -22,7 +22,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Iterable, Optional
 
-from .docx_io import DocxIntegrityError, load
+from .docx_io import DocxIntegrityError, italic_text, load
 from .integrity import is_cloud_only
 from .signals.lexicon import lexicon_features, load_lexicon
 from .trail import read_doc_trail
@@ -53,6 +53,7 @@ class Row:
     last_modified_by: str = ""
     tracked_changes: int = 0
     markdown_marks: int = 0
+    italic_words: int = 0
     lexicon_per_1000: float = 0.0
     note: str = ""
 
@@ -125,6 +126,7 @@ def inspect_file(path: Path, lexicon) -> Row:
     row.tracked_changes = trail.tracked_insertions + trail.tracked_deletions
     text = "\n".join(b.text for b in body if b.text.strip())
     row.markdown_marks = len(_MARKDOWN.findall(text))
+    row.italic_words = sum(len(italic_text(parsed, b).split()) for b in body)
     if row.words:
         row.lexicon_per_1000 = round(lexicon_features(text, row.words, lexicon)["total"], 1)
     return row

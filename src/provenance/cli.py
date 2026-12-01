@@ -143,6 +143,8 @@ def inventory(
             hints.append(f"markdown x{r.markdown_marks}")
         if r.lexicon_per_1000 >= 8:
             hints.append(f"AI phrasing {r.lexicon_per_1000:g}/1000")
+        if r.italic_words:
+            hints.append(f"{r.italic_words:,} italic words")
         if r.tracked_changes:
             hints.append("tracked changes")
         if r.dates_disagree:
