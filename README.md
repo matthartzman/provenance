@@ -2,7 +2,7 @@
 
 A local tool that scans a long-form manuscript (DOCX) for passages that look AI-written. It writes a **copy** of the manuscript with Word comments on flagged passages. Each comment gives the passage's score, the reasons, and 2–3 ways to fix it.
 
-Status: **Milestones 1 and 2 are built.** `check`, `inspect`, `roundtrip` and `scan` work. The other commands are stubs that name the milestone where they will be built.
+Status: **Milestones 1 and 2 are done.** `check`, `inspect`, `roundtrip` and `scan` work. The other commands are stubs that name the milestone where they will be built.
 
 - Design and implementation plan: <https://claude.ai/artifact/TPsxmSUaunj8f3A2kgNKv9> (see the "v1 build: manuscript" tab)
 - Milestones: [docs/PLAN.md](docs/PLAN.md)
