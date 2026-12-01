@@ -1,0 +1,40 @@
+[project]
+name = "provenance"
+version = "0.1.0"
+description = "Local AI-writing detection and remediation for long-form DOCX manuscripts"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "python-docx>=1.2",
+    "lxml>=5.2",
+    "typer>=0.12",
+    "rich>=13.7",
+    "pydantic>=2.7",
+    "jinja2>=3.1",
+    "numpy>=1.26",
+    "scikit-learn>=1.5",
+    "hmmlearn>=0.3",
+    "pyyaml>=6.0",
+    "pysbd>=0.3.4",
+]
+
+[project.optional-dependencies]
+ml = ["torch>=2.3", "transformers>=4.44"]
+api = ["anthropic>=0.40"]
+
+[project.scripts]
+provenance = "provenance.cli:app"
+
+[dependency-groups]
+dev = ["pytest>=8.2"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/provenance"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
