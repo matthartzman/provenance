@@ -173,6 +173,31 @@ def _is_quotation(block: Block, cfg: SegmentConfig) -> bool:
     )
 
 
+def pool_into_windows(items: list, words_of, min_words: int) -> tuple[list[list], bool]:
+    """Group consecutive items into windows of at least ``min_words`` words.
+
+    A short remainder joins the previous window. If the items total fewer than
+    ``min_words`` words they form one window and the second return value is True.
+    """
+    groups: list[list] = []
+    cur: list = []
+    words = 0
+    for item in items:
+        cur.append(item)
+        words += words_of(item)
+        if words >= min_words:
+            groups.append(cur)
+            cur, words = [], 0
+    insufficient = False
+    if cur:
+        if groups:
+            groups[-1].extend(cur)
+        else:
+            groups.append(cur)
+            insufficient = True
+    return groups, insufficient
+
+
 def segment(parsed: ParsedDocument, cfg: Optional[SegmentConfig] = None) -> Segmentation:
     cfg = cfg or SegmentConfig()
     body = [b for b in parsed.blocks if b.part == "body"]
@@ -239,22 +264,7 @@ def segment(parsed: ParsedDocument, cfg: Optional[SegmentConfig] = None) -> Segm
         blocks = kept.get(sec.index, [])
         if not blocks:
             continue
-        groups: list[list[Block]] = []
-        cur: list[Block] = []
-        words = 0
-        for b in blocks:
-            cur.append(b)
-            words += b.word_count
-            if words >= cfg.window_words:
-                groups.append(cur)
-                cur, words = [], 0
-        insufficient = False
-        if cur:
-            if groups:
-                groups[-1].extend(cur)
-            else:
-                groups.append(cur)
-                insufficient = True
+        groups, insufficient = pool_into_windows(blocks, lambda b: b.word_count, cfg.window_words)
         for g in groups:
             w = Window(
                 id=len(windows),

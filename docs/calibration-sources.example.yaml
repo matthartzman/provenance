@@ -1,7 +1,8 @@
 # Copy to calibration/sources.yaml (git-ignored) and fill in locally.
 # Each entry is your attestation that you are the sole author of the text.
 # Strata: A = email before 2022; B = email/documents 2022-2024;
-#         C = LinkedIn before 2024; D = long documents you confirm by name.
+#         C = LinkedIn (unused: no posts before 2025); D = long documents you confirm by name;
+#         E = OTHER PEOPLE'S writing (calibration/other/manifest.csv); never part of your voice profile.
 sources:
   - id: mail-pre2022
     stratum: A
@@ -30,3 +31,9 @@ sources:
     approx_date: "2024-06"
     attested_sole_author: true
     notes: "Bulleted or list-heavy parts are dropped from fitting automatically."
+  - id: other-people
+    stratum: E                 # control and general human examples; never used for your style baseline
+    kind: other-human-folder   # folder with manifest.csv (file,year,source,license); check with `provenance import-other`
+    path: calibration/other/
+    max_year: 2021
+    attested_sole_author: false
