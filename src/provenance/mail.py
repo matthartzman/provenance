@@ -1,0 +1,234 @@
+"""Gmail export (MBOX) importer: your sent mail as calibration text (strata A and B).
+
+Runs on your PC. Reads the Sent folder of a Google Takeout export, keeps only what you
+wrote, and yields windows of text. Nothing is stored except the numbers computed later.
+
+What is removed from each message: quoted replies and forwards, signatures and closing
+lines, disclaimers, URLs and e-mail addresses. What is skipped altogether, and counted by
+reason: messages not sent by you, automatic replies, mail dated outside the range, fewer
+than 100 words of your own text, text that is not English, near-duplicates, and mail beyond
+a 10% share per recipient (so one relationship's tone does not dominate).
+"""
+
+from __future__ import annotations
+
+import html
+import mailbox
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from email import policy
+from email.message import Message
+from email.utils import getaddresses, parsedate_to_datetime
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Iterable, Optional
+
+from .corpus import Sample
+from .dedupe import NearDuplicateIndex
+from .segment import normalise, pool_into_windows
+
+MIN_WORDS = 100
+RECIPIENT_CAP = 0.10
+_STOPWORDS = set(
+    "the of and to a in that is was for it with as on be at by this not are but from or have an they you we i "
+    "will would can our your their has had were been if so what when which there about".split()
+)
+
+_CUTS = [
+    re.compile(r"^[ \t]*On\s[^\n]{0,300}?(?:\n[^\n]{0,200})?\bwrote:[ \t]*$", re.M | re.I),
+    re.compile(r"^[ \t]*-{2,}\s*(?:Original Message|Forwarded message)\s*-{2,}", re.M | re.I),
+    re.compile(r"^[ \t]*Begin forwarded message:", re.M | re.I),
+    re.compile(r"^[ \t]*From:[^\n]+\n[ \t]*(?:Sent|Date):", re.M),
+    re.compile(r"^[ \t]*_{10,}[ \t]*$", re.M),
+    re.compile(r"^[ \t]*Sent from my (?:iPhone|iPad|Android|BlackBerry|Samsung)[^\n]*$", re.M | re.I),
+    re.compile(r"^-- ?$", re.M),
+    re.compile(
+        r"^[ \t]*(?:confidentiality notice|disclaimer|this (?:e-?mail|message)[^\n]{0,100}(?:confidential|intended))",
+        re.M | re.I,
+    ),
+]
+_CLOSING = re.compile(
+    r"^(?:best|best regards|regards|kind regards|warm regards|warmly|thanks|thank you|thx|sincerely|cheers|"
+    r"take care|talk soon|many thanks|respectfully)[,.! ]*$",
+    re.I,
+)
+_URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
+_ADDRESS = re.compile(r"\S+@\S+\.\S+")
+_AUTO_SUBJECT = re.compile(r"^(?:undeliverable|automatic reply|auto(?:matic)?[- ]?reply|out of office|delivery status)", re.I)
+
+
+class _Html(HTMLParser):
+    """HTML to text, dropping quoted blocks, scripts and styles."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag in ("blockquote", "script", "style") or "gmail_quote" in (a.get("class") or ""):
+            self._skip += 1
+        elif tag in ("br", "p", "div", "li", "tr"):
+            self.out.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("blockquote", "script", "style") and self._skip:
+            self._skip -= 1
+        elif tag in ("p", "div", "li", "tr"):
+            self.out.append("\n")
+
+    def handle_data(self, data):
+        if not self._skip:
+            self.out.append(data)
+
+
+def _decode(part: Message) -> str:
+    payload = part.get_payload(decode=True) or b""
+    return payload.decode(part.get_content_charset() or "utf-8", "replace")
+
+
+def body_text(msg: Message) -> str:
+    """Plain text of a message: the text/plain part, else the HTML part converted."""
+    plain, rich = [], []
+    for part in msg.walk():
+        if part.is_multipart() or part.get_content_disposition() == "attachment":
+            continue
+        kind = part.get_content_type()
+        if kind == "text/plain":
+            plain.append(_decode(part))
+        elif kind == "text/html":
+            rich.append(_decode(part))
+    if plain:
+        return "\n".join(plain)
+    if rich:
+        parser = _Html()
+        parser.feed("\n".join(rich))
+        return html.unescape("".join(parser.out))
+    return ""
+
+
+def clean_body(text: str) -> str:
+    """Only the new text the sender wrote: no quotes, forwards, signature, disclaimer, URLs or addresses."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    cut = min([m.start() for rx in _CUTS if (m := rx.search(text))] or [len(text)])
+    lines = [ln for ln in text[:cut].split("\n") if not ln.lstrip().startswith(">")]
+    nonempty = [i for i, ln in enumerate(lines) if ln.strip()]
+    for i in reversed(nonempty[-10:]):
+        if _CLOSING.match(lines[i].strip()):
+            lines = lines[:i]
+            break
+    text = _ADDRESS.sub("", _URL.sub("", "\n".join(lines)))
+    return normalise(re.sub(r"\n{3,}", "\n\n", text))
+
+
+def looks_english(text: str) -> bool:
+    tokens = re.findall(r"[a-z']+", text.lower())
+    return bool(tokens) and sum(t in _STOPWORDS for t in tokens) / len(tokens) >= 0.25
+
+
+@dataclass
+class MailCorpus:
+    samples: list[Sample] = field(default_factory=list)
+    skipped: Counter = field(default_factory=Counter)
+    messages_kept: int = 0
+    words: int = 0
+
+
+@dataclass
+class _Candidate:
+    when: date
+    recipient: str
+    text: str
+    words: int
+
+
+def _sent_by_you(msg: Message, my_addresses: Iterable[str]) -> Optional[bool]:
+    labels = msg.get("X-Gmail-Labels")
+    if labels is not None:
+        return "sent" in [x.strip().lower() for x in labels.split(",")]
+    mine = {a.lower() for a in my_addresses}
+    if not mine:
+        return None
+    return any(addr.lower() in mine for _, addr in getaddresses(msg.get_all("From", [])))
+
+
+def load_mail(
+    path: str | Path,
+    stratum: str = "A",
+    date_from: Optional[str] = None,
+    date_limit: Optional[str] = None,
+    my_addresses: Iterable[str] = (),
+    window_words: int = 150,
+) -> MailCorpus:
+    """Read an MBOX of sent mail and return windows of your own text for ``stratum``."""
+    start = date.fromisoformat(date_from) if date_from else date.min
+    end = date.fromisoformat(date_limit) if date_limit else date.max
+    out = MailCorpus()
+    cands: list[_Candidate] = []
+    dupes = NearDuplicateIndex()
+
+    for msg in mailbox.mbox(str(path), factory=lambda f: _parse(f)):
+        sent = _sent_by_you(msg, my_addresses)
+        if sent is None:
+            out.skipped["cannot tell it was sent by you (no Gmail label; give your address)"] += 1
+            continue
+        if not sent:
+            out.skipped["not sent by you"] += 1
+            continue
+        subject = str(msg.get("Subject") or "")
+        auto = (msg.get("Auto-Submitted") or "no").lower() != "no" or msg.get("X-Autoreply") or msg.get("X-Autorespond")
+        if auto or _AUTO_SUBJECT.match(subject.strip()):
+            out.skipped["automatic reply or bounce"] += 1
+            continue
+        try:
+            when = parsedate_to_datetime(str(msg.get("Date"))).date()
+        except (TypeError, ValueError):
+            out.skipped["no readable date"] += 1
+            continue
+        if not (start <= when < end):
+            out.skipped["outside the date range"] += 1
+            continue
+        text = clean_body(body_text(msg))
+        words = len(text.split())
+        if words < MIN_WORDS:
+            out.skipped[f"under {MIN_WORDS} words of your own text"] += 1
+        elif not looks_english(text):
+            out.skipped["not English"] += 1
+        elif dupes.seen(text):
+            out.skipped["near-duplicate"] += 1
+        else:
+            to = getaddresses(msg.get_all("To", []))
+            cands.append(_Candidate(when, (to[0][1].lower() if to else "(none)"), text, words))
+
+    # no recipient may supply more than 10% of the words (only meaningful with enough recipients)
+    total = sum(c.words for c in cands)
+    if len({c.recipient for c in cands}) >= 10:
+        used: Counter = Counter()
+        kept = []
+        for c in sorted(cands, key=lambda c: c.when):
+            if used[c.recipient] + c.words > RECIPIENT_CAP * total:
+                out.skipped["over the 10% share per recipient"] += 1
+            else:
+                used[c.recipient] += c.words
+                kept.append(c)
+        cands = kept
+
+    cands.sort(key=lambda c: c.when)
+    out.messages_kept = len(cands)
+    groups, insufficient = pool_into_windows(cands, lambda c: c.words, window_words)
+    if not insufficient:
+        for g in groups:
+            text = "\n\n".join(c.text for c in g)
+            year = g[0].when.year
+            out.samples.append(Sample(stratum, f"mail:{year}", year, text, len(text.split())))
+    out.words = sum(s.words for s in out.samples)
+    return out
+
+
+def _parse(f) -> Message:
+    from email import message_from_binary_file
+
+    return message_from_binary_file(f, policy=policy.compat32)

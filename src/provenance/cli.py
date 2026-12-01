@@ -104,9 +104,102 @@ def _planned(milestone: str) -> None:
 
 
 @app.command("import-mail")
-def import_mail(export: Path) -> None:
-    """Build the voice profile from a sent-mail export (MBOX, PST or EML folder)."""
-    _planned("milestone 3")
+def import_mail(
+    export: Path = typer.Argument(..., help="MBOX file from Google Takeout (Mail, Sent label only)."),
+    stratum: str = typer.Option("A", help="A = before 2022, B = 2022 to 2024."),
+    date_from: Optional[str] = typer.Option(None, help="Earliest date (YYYY-MM-DD). Default: stratum A none, B 2022-01-01."),
+    date_limit: Optional[str] = typer.Option(None, help="Dates before this only. Default: A 2022-01-01, B 2025-01-01."),
+    my_address: Optional[list[str]] = typer.Option(None, help="Your address, if the export has no Gmail labels. Repeatable."),
+) -> None:
+    """Check your sent mail (strata A and B): what will be used, what is skipped and why. Runs locally."""
+    from .mail import load_mail
+
+    stratum = stratum.upper()
+    if stratum not in ("A", "B"):
+        console.print("[red]FAIL[/red] stratum must be A or B")
+        raise typer.Exit(1)
+    date_from = date_from or ("2022-01-01" if stratum == "B" else None)
+    date_limit = date_limit or ("2022-01-01" if stratum == "A" else "2025-01-01")
+    if not export.is_file():
+        console.print(f"[red]FAIL[/red] file not found: {export}")
+        raise typer.Exit(1)
+    with console.status("Reading mail..."):
+        c = load_mail(export, stratum, date_from, date_limit, my_address or ())
+    console.print(
+        f"[green]{len(c.samples)} windows[/green] from {c.messages_kept} of your messages, {c.words:,} words "
+        f"(stratum {stratum}, {date_from or 'start'} to {date_limit}). Text is read in memory only."
+    )
+    t = Table("Skipped because", "Messages")
+    for reason, n in c.skipped.most_common():
+        t.add_row(reason, f"{n:,}")
+    console.print(t)
+    if not c.samples:
+        raise typer.Exit(1)
+
+
+@app.command()
+def sources(
+    file: Path = typer.Argument(Path("calibration/sources.yaml"), help="Your sources list (see docs/calibration-sources.example.yaml)."),
+) -> None:
+    """Read every calibration source and report usable words per stratum, and what is still missing."""
+    from .sources import collect, summarize
+
+    if not file.is_file():
+        console.print(f"[red]FAIL[/red] {file} not found: copy docs/calibration-sources.example.yaml there and edit it")
+        raise typer.Exit(1)
+    with console.status("Reading sources (large mail exports take a minute)..."):
+        c = collect(file)
+    s = summarize(c)
+    t = Table("Stratum", "Windows", "Words", "Sources")
+    labels = {"A": "A  mail before 2022", "B": "B  mail/docs 2022-2024", "D": "D  your documents", "E": "E  other people's writing", "AI": "AI text"}
+    for k in ("A", "B", "D", "E", "AI"):
+        v = s["strata"].get(k)
+        t.add_row(labels[k], f"{v['windows']:,}" if v else "0", f"{v['words']:,}" if v else "0", str(v["sources"]) if v else "0")
+    console.print(t)
+    console.print(f"{s['duplicates_removed']} near-duplicate windows removed (versions of one document, repeated mail).")
+    for check, ok in s["checks"].items():
+        console.print(("[green]ok[/green]      " if ok else "[red]missing[/red] ") + check)
+    if c.skipped:
+        sk = Table("Source", "Skipped because")
+        for name, reason in c.skipped[:60]:
+            sk.add_row(name[:60], reason)
+        console.print(sk)
+    if not all(s["checks"].values()):
+        raise typer.Exit(1)
+
+
+@app.command("generate-ai")
+def generate_ai(
+    count: int = typer.Option(40, help="How many AI-written samples to make."),
+    folder: Path = typer.Option(Path("calibration/ai"), help="Where to save them."),
+    model: str = typer.Option("claude-sonnet-5-5", help="Anthropic model to write them."),
+    seed: int = typer.Option(0),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask before sending."),
+) -> None:
+    """Make AI-written calibration text from generic topic prompts. No personal text is sent."""
+    import os
+
+    from .aigen import anthropic_completer, build_requests, estimate_output_tokens, generate
+
+    reqs = build_requests(count, seed)
+    console.print(
+        f"This sends {count} generic topic prompts (no text of yours) to the Anthropic API and saves about "
+        f"{estimate_output_tokens(reqs):,} tokens of output to {folder}."
+    )
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        console.print("[red]FAIL[/red] set ANTHROPIC_API_KEY first (and run `uv sync --extra api`)")
+        raise typer.Exit(1)
+    if not yes and not typer.confirm("Continue?"):
+        raise typer.Exit(0)
+    try:
+        complete = anthropic_completer(model)
+    except ImportError:
+        console.print("[red]FAIL[/red] run `uv sync --extra api` to install the Anthropic library")
+        raise typer.Exit(1)
+    with console.status("Generating..."):
+        written = generate(folder, count, complete, model, seed)
+    console.print(f"[green]Saved {len(written)} files[/green] and manifest.csv in {folder}. To model lightly edited AI text, "
+                  "edit a few and change edit_level to light in the manifest.")
 
 
 @app.command()
@@ -127,6 +220,8 @@ def inventory(
     with console.status("Reading Word files..."):
         inv = build_inventory(folder, before=before, skips=() if no_default_skips else DEFAULT_SKIPS, extra_skips=skip or ())
     target = inv.write_csv(out)
+    if target != out:
+        console.print(f"[yellow]{out.name} is open in another program (probably Excel), so the list was saved as {target.name} instead.[/yellow]")
     by_status: dict[str, int] = {}
     for r in inv.rows:
         by_status[r.status] = by_status.get(r.status, 0) + 1

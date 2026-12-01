@@ -40,6 +40,7 @@ class Sample:
     year: Optional[int]
     text: str
     words: int
+    meta: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -139,3 +140,48 @@ def load_own_docx(path: str | Path, only: Optional[str] = None, window_words: in
     if insufficient:
         return []
     return [Sample(stratum, path.name, None, "\n".join(g), sum(len(p.split()) for p in g)) for g in groups]
+
+
+EDIT_LEVELS = ("unedited", "light", "heavy")
+
+
+def load_ai_corpus(folder: str | Path, window_words: int = 150) -> OtherCorpus:
+    """AI-written text for the "AI" side of calibration (stratum "AI").
+
+    ``manifest.csv`` columns: ``file,model,edit_level`` where edit_level is ``unedited``,
+    ``light`` (a few human edits) or ``heavy``. Files are .txt, .md or .docx.
+    """
+    folder = Path(folder)
+    out = OtherCorpus()
+    manifest = folder / "manifest.csv"
+    if not manifest.is_file():
+        out.skipped.append(("manifest.csv", "manifest.csv not found: columns file,model,edit_level"))
+        return out
+    with open(manifest, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    for row in rows:
+        name = (row.get("file") or "").strip()
+        level = (row.get("edit_level") or "").strip().lower()
+        path = folder / name
+        if not name:
+            continue
+        if not path.is_file():
+            out.skipped.append((name, "file not found"))
+        elif path.suffix.lower() not in SUPPORTED:
+            out.skipped.append((name, f"unsupported type {path.suffix or '(none)'}"))
+        elif level not in EDIT_LEVELS:
+            out.skipped.append((name, f"edit_level must be one of {', '.join(EDIT_LEVELS)}"))
+        else:
+            try:
+                if path.suffix.lower() == ".docx":
+                    texts = _windows_from_docx(path, window_words)
+                else:
+                    texts = _windows_from_text(path.read_text(encoding="utf-8", errors="replace"), window_words)
+            except DocxIntegrityError as exc:
+                out.skipped.append((name, f"damaged file: {exc}"))
+                continue
+            if not texts:
+                out.skipped.append((name, f"fewer than {window_words} usable words"))
+            for t in texts:
+                out.samples.append(Sample("AI", name, None, t, len(t.split()), {"edit_level": level, "model": row.get("model", "")}))
+    return out

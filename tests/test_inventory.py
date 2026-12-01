@@ -85,3 +85,22 @@ def test_cli_inventory_writes_the_csv(tmp_path):
     assert res.exit_code == 0, res.output
     assert out.exists() and "essay.docx" in out.read_text(encoding="utf-8-sig")
     assert CliRunner().invoke(app, ["inventory", str(tmp_path / "nope")]).exit_code == 1
+
+
+def test_locked_csv_falls_back_to_a_timestamped_file(tmp_path, monkeypatch):
+    import builtins
+
+    from provenance import inventory as inv_module
+
+    inv = build_inventory(tree(tmp_path / "docs"))
+    target = tmp_path / "out" / "inventory.csv"
+    real_open = builtins.open
+
+    def locked_open(path, *a, **k):
+        if str(path) == str(target):
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(inv_module, "open", locked_open, raising=False)
+    written = inv.write_csv(target)
+    assert written != target and written.name.startswith("inventory-") and written.exists()
