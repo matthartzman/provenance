@@ -171,35 +171,66 @@ def sources(
 @app.command("generate-ai")
 def generate_ai(
     count: int = typer.Option(40, help="How many AI-written samples to make."),
+    backend: str = typer.Option("ollama", help="ollama (local, no key) or anthropic (API key needed)."),
+    model: Optional[str] = typer.Option(None, help="Model name, e.g. one shown by `ollama list`. Anthropic default: claude-sonnet-5-5."),
+    host: str = typer.Option("http://localhost:11434", help="Ollama address."),
+    list_models: bool = typer.Option(False, "--list-models", help="Show the models installed in Ollama and stop."),
     folder: Path = typer.Option(Path("calibration/ai"), help="Where to save them."),
-    model: str = typer.Option("claude-sonnet-5-5", help="Anthropic model to write them."),
-    seed: int = typer.Option(0),
-    yes: bool = typer.Option(False, "--yes", help="Do not ask before sending."),
+    seed: int = typer.Option(0, help="Change this to get different topics when you run it again."),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask before generating."),
 ) -> None:
-    """Make AI-written calibration text from generic topic prompts. No personal text is sent."""
+    """Make AI-written calibration text from generic topic prompts. No text of yours is used."""
     import os
 
-    from .aigen import anthropic_completer, build_requests, estimate_output_tokens, generate
+    from .aigen import OllamaError, anthropic_completer, build_requests, estimate_output_tokens, generate, ollama_completer, ollama_models
 
+    if backend not in ("ollama", "anthropic"):
+        console.print("[red]FAIL[/red] backend must be ollama or anthropic")
+        raise typer.Exit(1)
+    if backend == "ollama":
+        try:
+            installed = ollama_models(host)
+        except OllamaError as exc:
+            console.print(f"[red]FAIL[/red] {exc}. Start Ollama, or pass --host.")
+            raise typer.Exit(1)
+        if list_models:
+            console.print("Installed models: " + (", ".join(installed) or "(none: run `ollama pull <model>`)"))
+            raise typer.Exit(0)
+        if not model:
+            console.print("[red]FAIL[/red] choose a model with --model. Installed: " + (", ".join(installed) or "(none)"))
+            raise typer.Exit(1)
+        if model not in installed and f"{model}:latest" not in installed:
+            console.print(f"[red]FAIL[/red] {model} is not installed. Installed: {', '.join(installed) or '(none)'}")
+            raise typer.Exit(1)
+        where = f"your local Ollama ({host}); nothing leaves your PC"
+    else:
+        model = model or "claude-sonnet-5-5"
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            console.print("[red]FAIL[/red] set ANTHROPIC_API_KEY first (and run `uv sync --extra api`)")
+            raise typer.Exit(1)
+        where = "the Anthropic API (generic topic prompts only)"
     reqs = build_requests(count, seed)
     console.print(
-        f"This sends {count} generic topic prompts (no text of yours) to the Anthropic API and saves about "
-        f"{estimate_output_tokens(reqs):,} tokens of output to {folder}."
+        f"{count} samples from {model} via {where}: about {estimate_output_tokens(reqs):,} tokens of output, "
+        f"saved to {folder}. On a CPU this can take a while."
     )
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        console.print("[red]FAIL[/red] set ANTHROPIC_API_KEY first (and run `uv sync --extra api`)")
-        raise typer.Exit(1)
     if not yes and not typer.confirm("Continue?"):
         raise typer.Exit(0)
     try:
-        complete = anthropic_completer(model)
+        complete = ollama_completer(model, host) if backend == "ollama" else anthropic_completer(model)
     except ImportError:
         console.print("[red]FAIL[/red] run `uv sync --extra api` to install the Anthropic library")
         raise typer.Exit(1)
-    with console.status("Generating..."):
-        written = generate(folder, count, complete, model, seed)
-    console.print(f"[green]Saved {len(written)} files[/green] and manifest.csv in {folder}. To model lightly edited AI text, "
-                  "edit a few and change edit_level to light in the manifest.")
+    try:
+        with console.status("Generating (one sample at a time)..."):
+            written = generate(folder, count, complete, model, seed)
+    except OllamaError as exc:
+        console.print(f"[red]FAIL[/red] {exc}")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]Saved {len(written)} files[/green] and manifest.csv in {folder}. For a mix of generators, run it again "
+        "with a different --model and --seed. To model lightly edited AI text, edit a few files and set edit_level to light."
+    )
 
 
 @app.command()

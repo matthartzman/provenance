@@ -72,6 +72,14 @@ notepad calibration\sources.yaml
 uv run provenance sources          # usable words per stratum and what is still missing
 ```
 
+AI text from your local Ollama (nothing leaves your PC; run once per model for a mix of generators):
+
+```powershell
+uv run provenance generate-ai --list-models
+uv run provenance generate-ai --model llama3.1 --count 40 --seed 0
+uv run provenance generate-ai --model qwen2.5:7b --count 40 --seed 1
+```
+
 ## Commands
 
 | Command | Purpose | Milestone |
@@ -81,7 +89,7 @@ uv run provenance sources          # usable words per stratum and what is still 
 | `roundtrip` | Prove that annotating changes nothing but comments and highlights | 1 (done) |
 | `import-mail` | Check your sent mail from a Google Takeout MBOX: what is used, what is skipped (local only) | 3 (done) |
 | `sources` | Read every calibration source and report usable words per stratum and what is missing | 3 (done) |
-| `generate-ai` | Make AI-written calibration text from generic topic prompts (needs an API key; no personal text sent) | 3 (done) |
+| `generate-ai` | Make AI-written calibration text from generic topic prompts, with a local Ollama model (`--model`, no key) or the Anthropic API | 3 (done) |
 | `inventory` | List every Word file in a folder (dates, words, authors, prose hints) to choose your own writing; runs locally | 3 (done) |
 | `import-other` | Check other people's pre-2022 writing for calibration (stratum E) | 3 (done) |
 | `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
