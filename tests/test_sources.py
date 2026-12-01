@@ -109,9 +109,9 @@ def test_cli_sources_reports_missing_requirements(tmp_path, monkeypatch):
     assert CliRunner().invoke(app, ["sources", str(tmp_path / "nope.yaml")]).exit_code == 1
 
 
-def test_cli_generate_ai_needs_a_key(tmp_path, monkeypatch):
+def test_cli_generate_ai_needs_a_key_for_the_anthropic_backend(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    res = CliRunner().invoke(app, ["generate-ai", "--folder", str(tmp_path / "ai"), "--count", "3", "--yes"])
+    res = CliRunner().invoke(app, ["generate-ai", "--backend", "anthropic", "--folder", str(tmp_path / "ai"), "--count", "3", "--yes"])
     assert res.exit_code == 1 and "ANTHROPIC_API_KEY" in res.output
 
 
@@ -126,3 +126,102 @@ def test_the_starter_sources_file_is_valid():
     assert all(s.attested for s in specs if s.stratum in ("A", "B", "D"))
     assert [s.only for s in specs if s.only] == ["italics"]
     assert len({s.id for s in specs}) == len(specs)
+
+
+# ---------------------------------------------------------------- Ollama backend
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from provenance.aigen import OllamaError, ollama_completer, ollama_models, tidy
+
+
+class FakeOllama(BaseHTTPRequestHandler):
+    requests = []
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self._send(200, {"models": [{"name": "llama3.1:latest"}, {"name": "qwen2.5:7b"}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeOllama.requests.append(body)
+        if body["model"] == "missing":
+            return self._send(404, {"error": "model 'missing' not found"})
+        text = "<think>planning</think>Sure, here is the text:\n" + eng(200, "olla")
+        self._send(200, {"message": {"role": "assistant", "content": text}})
+
+
+@pytest.fixture
+def ollama_server():
+    FakeOllama.requests = []
+    server = HTTPServer(("127.0.0.1", 0), FakeOllama)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def test_tidy_removes_thinking_leadin_fences_and_quotes():
+    assert tidy("<think>x</think>\nHere is the memo:\nThe memo text goes here.") == "The memo text goes here."
+    assert tidy("```\nBody of text.\n```") == "Body of text."
+    assert tidy('"Quoted whole answer."') == "Quoted whole answer."
+    assert tidy("A single line.") == "A single line."
+
+
+def test_ollama_lists_models_and_generates(ollama_server, tmp_path):
+    assert ollama_models(ollama_server) == ["llama3.1:latest", "qwen2.5:7b"]
+    written = generate(tmp_path / "ai", 3, ollama_completer("llama3.1", ollama_server), "llama3.1")
+    text = written[0].read_text()
+    assert "olla0" in text and "think" not in text and not text.startswith("Sure")
+    sent = FakeOllama.requests
+    assert [r["options"]["seed"] for r in sent] == [1, 2, 3]  # a different seed for each sample
+    assert all(r["stream"] is False and r["messages"][0]["content"].startswith("Write about ") for r in sent)
+    assert load_ai_corpus(tmp_path / "ai").samples  # the output flows straight into calibration
+
+
+def test_ollama_errors_are_clear(ollama_server):
+    with pytest.raises(OllamaError, match="not found"):
+        ollama_completer("missing", ollama_server)("hello")
+    with pytest.raises(OllamaError, match="cannot reach"):
+        ollama_models("http://127.0.0.1:9", timeout=1)
+
+
+def test_cli_generate_ai_with_ollama(ollama_server, tmp_path):
+    runner = CliRunner()
+    args = ["generate-ai", "--host", ollama_server, "--folder", str(tmp_path / "ai")]
+    assert "llama3.1:latest" in runner.invoke(app, args + ["--list-models"]).output
+    assert runner.invoke(app, args + ["--count", "2", "--yes"]).exit_code == 1  # no model chosen
+    res = runner.invoke(app, args + ["--model", "llama3.1", "--count", "2", "--yes"])
+    assert res.exit_code == 0, res.output
+    assert "nothing leaves your PC" in " ".join(res.output.split()) and (tmp_path / "ai" / "gen-002.txt").exists()
+    bad = runner.invoke(app, args + ["--model", "nope", "--count", "1", "--yes"])
+    assert bad.exit_code == 1 and "not installed" in bad.output
+    assert runner.invoke(app, ["generate-ai", "--host", "http://127.0.0.1:9", "--model", "x"]).exit_code == 1
+
+
+def test_short_outputs_are_requested_again(tmp_path):
+    calls = []
+
+    def sometimes_short(prompt):
+        calls.append(prompt)
+        return "far too short" if len(calls) == 1 else eng(200, "retry")
+
+    (path,) = generate(tmp_path / "ai", 1, sometimes_short, "m")
+    assert len(calls) == 2 and "at least 200 words" in calls[1] and "retry0" in path.read_text()
+    assert load_ai_corpus(tmp_path / "ai").samples
+
+
+def test_generated_samples_are_long_enough_to_score():
+    from provenance.aigen import REGISTERS
+
+    assert min(w for _, w in REGISTERS) >= 200

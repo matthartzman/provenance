@@ -10,7 +10,11 @@ the tool about lightly edited AI text, edit some of these files yourself and set
 from __future__ import annotations
 
 import csv
+import json
 import random
+import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -41,12 +45,12 @@ TOPICS = [
     "how a nonprofit board can oversee risk without micromanaging staff",
 ]
 REGISTERS = [
-    ("a chapter of a business book", 300),
-    ("a board briefing memo", 250),
-    ("a consultant's report section", 280),
-    ("an email to a colleague", 170),
-    ("an executive memo", 220),
-    ("a blog post", 260),
+    ("a chapter of a business book", 320),
+    ("a board briefing memo", 280),
+    ("a consultant's report section", 300),
+    ("an email to a colleague", 220),
+    ("an executive memo", 250),
+    ("a blog post", 280),
 ]
 
 
@@ -71,14 +75,21 @@ def estimate_output_tokens(requests: list[dict]) -> int:
     return int(sum(int(r["prompt"].split("about ")[1].split(" ")[0]) for r in requests) * 1.4)
 
 
+MIN_WORDS = 150  # shorter outputs cannot fill a scoring window
+
+
 def generate(
     folder: str | Path,
     n: int,
     complete: Callable[[str], str],
     model: str,
     seed: int = 0,
+    retries: int = 2,
 ) -> list[Path]:
-    """Write ``n`` generated files to ``folder`` using ``complete(prompt) -> text``; extend the manifest."""
+    """Write ``n`` generated files to ``folder`` using ``complete(prompt) -> text``; extend the manifest.
+
+    An output under 150 words is requested again up to ``retries`` times, with a reminder of the length.
+    """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     manifest = folder / "manifest.csv"
@@ -91,6 +102,10 @@ def generate(
             w.writerow(["file", "model", "edit_level", "register"])
         for i, req in enumerate(build_requests(n, seed)):
             text = complete(req["prompt"]).strip()
+            for _ in range(retries):
+                if len(text.split()) >= MIN_WORDS:
+                    break
+                text = complete(req["prompt"] + f" It must be at least {MIN_WORDS + 50} words long.").strip()
             path = folder / f"gen-{start + i + 1:03d}.txt"
             path.write_text(text + "\n", encoding="utf-8")
             w.writerow([path.name, model, "unedited", req["register"]])
@@ -107,5 +122,65 @@ def anthropic_completer(model: str, api_key: Optional[str] = None) -> Callable[[
     def complete(prompt: str) -> str:
         msg = client.messages.create(model=model, max_tokens=900, messages=[{"role": "user", "content": prompt}])
         return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+
+    return complete
+
+
+_PREAMBLE = re.compile(r"^(?:sure|certainly|of course|okay|ok|here(?:'s| is| are))\b[^\n]{0,120}:\s*$", re.I)
+
+
+def tidy(text: str) -> str:
+    """Remove what local models often add around the answer: thinking blocks, a lead-in line, fences, quotes."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S | re.I).strip()
+    text = re.sub(r"^```[a-z]*\n|\n```$", "", text).strip()
+    lines = text.split("\n")
+    if len(lines) > 1 and _PREAMBLE.match(lines[0].strip()):
+        text = "\n".join(lines[1:]).strip()
+    if len(text) > 1 and text[0] in "\"\u201c" and text[-1] in "\"\u201d":
+        text = text[1:-1].strip()
+    return text
+
+
+class OllamaError(RuntimeError):
+    """Ollama is not reachable or refused the request."""
+
+
+def ollama_models(host: str = "http://localhost:11434", timeout: float = 10) -> list[str]:
+    """Names of the models installed in a running Ollama."""
+    try:
+        with urllib.request.urlopen(host.rstrip("/") + "/api/tags", timeout=timeout) as r:
+            return [m["name"] for m in json.load(r).get("models", [])]
+    except (urllib.error.URLError, OSError) as exc:
+        raise OllamaError(f"cannot reach Ollama at {host}: {exc}") from exc
+
+
+def ollama_completer(model: str, host: str = "http://localhost:11434", temperature: float = 0.8, timeout: float = 600):
+    """A ``complete`` function backed by a local Ollama server (no key, nothing leaves your PC)."""
+    url = host.rstrip("/") + "/api/chat"
+    counter = {"n": 0}
+
+    def complete(prompt: str) -> str:
+        counter["n"] += 1
+        body = json.dumps(
+            {
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+                "options": {"temperature": temperature, "seed": counter["n"]},
+            }
+        ).encode()
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.load(r)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:200]
+            raise OllamaError(f"Ollama refused the request ({exc.code}): {detail}") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise OllamaError(f"cannot reach Ollama at {host}: {exc}") from exc
+        text = tidy((data.get("message") or {}).get("content", ""))
+        if len(text.split()) < 40:
+            raise OllamaError(f"{model} returned almost no text; try another model")
+        return text
 
     return complete
