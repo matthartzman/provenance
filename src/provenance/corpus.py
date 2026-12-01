@@ -1,0 +1,115 @@
+"""Calibration text that is NOT yours: stratum E, "other human" writing.
+
+Other people's writing can teach the tool what human prose looks like, and act as a
+control (a 2018 management book must not be flagged as AI). It must never feed your
+style baseline, which has to be your own voice, and it never proves your own false-flag
+rate. Stratum E is therefore stored and tested on its own.
+
+Folder layout (``calibration/other/``)::
+
+    manifest.csv      file,year,source,license
+    chapter1.txt      plain text, Markdown or DOCX files named in the manifest
+
+Rules, each one a reason a file is skipped and reported:
+  * the file must be listed in the manifest and exist;
+  * ``year`` is required and must be 2021 or earlier (later text may contain AI help);
+  * ``license`` is required (public domain, CC-BY, "own copy, private use", ...): you
+    state the right you have to use it, the tool records it;
+  * only .txt, .md and .docx are read, and the text must reach one window (150 words).
+"""
+
+from __future__ import annotations
+
+import csv
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from .docx_io import DocxIntegrityError, load
+from .segment import SegmentConfig, normalise, pool_into_windows, segment
+
+MAX_YEAR = 2021
+SUPPORTED = {".txt", ".md", ".docx"}
+
+
+@dataclass
+class Sample:
+    stratum: str
+    source_id: str
+    year: Optional[int]
+    text: str
+    words: int
+
+
+@dataclass
+class OtherCorpus:
+    samples: list[Sample] = field(default_factory=list)
+    skipped: list[tuple[str, str]] = field(default_factory=list)  # (file, reason)
+    unlisted: list[str] = field(default_factory=list)  # files in the folder but not in the manifest
+
+    @property
+    def words(self) -> int:
+        return sum(s.words for s in self.samples)
+
+    def sources(self) -> int:
+        return len({s.source_id for s in self.samples})
+
+
+def _windows_from_text(text: str, window_words: int) -> list[str]:
+    paragraphs = [normalise(p) for p in re.split(r"\n\s*\n", text) if len(p.split()) >= 3]
+    groups, insufficient = pool_into_windows(paragraphs, lambda p: len(p.split()), window_words)
+    return [] if insufficient else ["\n".join(g) for g in groups]
+
+
+def _windows_from_docx(path: Path, window_words: int) -> list[str]:
+    seg = segment(load(path), SegmentConfig(window_words=window_words))
+    return [w.text for w in seg.windows if not w.insufficient]
+
+
+def load_other_corpus(folder: str | Path, max_year: int = MAX_YEAR, window_words: int = 150) -> OtherCorpus:
+    folder = Path(folder)
+    out = OtherCorpus()
+    manifest = folder / "manifest.csv"
+    if not manifest.is_file():
+        out.skipped.append(("manifest.csv", "manifest.csv not found: add one with columns file,year,source,license"))
+        return out
+    with open(manifest, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    listed = {(r.get("file") or "").strip() for r in rows}
+    out.unlisted = sorted(
+        p.name for p in folder.iterdir() if p.is_file() and p.name != "manifest.csv" and p.name not in listed
+    )
+
+    for row in rows:
+        name = (row.get("file") or "").strip()
+        if not name:
+            continue
+        year_text = (row.get("year") or "").strip()
+        license_ = (row.get("license") or "").strip()
+        path = folder / name
+        if not path.is_file():
+            out.skipped.append((name, "file not found"))
+        elif path.suffix.lower() not in SUPPORTED:
+            out.skipped.append((name, f"unsupported type {path.suffix or '(none)'}; use .txt, .md or .docx"))
+        elif not year_text.isdigit():
+            out.skipped.append((name, "year missing; undated text could contain AI help"))
+        elif int(year_text) > max_year:
+            out.skipped.append((name, f"year {year_text} is after {max_year}; may contain AI help"))
+        elif not license_:
+            out.skipped.append((name, "license missing; state the right you have to use this text"))
+        else:
+            try:
+                if path.suffix.lower() == ".docx":
+                    texts = _windows_from_docx(path, window_words)
+                else:
+                    texts = _windows_from_text(path.read_text(encoding="utf-8", errors="replace"), window_words)
+            except DocxIntegrityError as exc:
+                out.skipped.append((name, f"damaged file: {exc}"))
+                continue
+            if not texts:
+                out.skipped.append((name, f"fewer than {window_words} usable words"))
+                continue
+            for t in texts:
+                out.samples.append(Sample("E", name, int(year_text), t, len(t.split())))
+    return out

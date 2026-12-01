@@ -65,6 +65,7 @@ skipped paragraph by reason. To overrule a decision: `--include-section "Sources
 | `inspect` | Show what the parser sees: paragraphs, words, tables, headings, styles | 1 (done) |
 | `roundtrip` | Prove that annotating changes nothing but comments and highlights | 1 (done) |
 | `import-mail` | Build the voice profile from sent email (local only) | 3 |
+| `import-other` | Check other people's pre-2022 writing for calibration (stratum E) | 3 (done) |
 | `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
 | `calibrate` | Fit thresholds on your own writing | 3 |
 | `scan` | Score every window and write a signals report (comments arrive in milestone 4) | 2 (done), 4 |

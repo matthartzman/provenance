@@ -109,6 +109,30 @@ def import_mail(export: Path) -> None:
     _planned("milestone 3")
 
 
+@app.command("import-other")
+def import_other(
+    folder: Path = typer.Argument(Path("calibration/other"), help="Folder with manifest.csv and the text files."),
+    max_year: int = typer.Option(2021, help="Latest year accepted; later text may contain AI help."),
+) -> None:
+    """Check other people's writing (stratum E): what will be used and what is skipped, and why."""
+    from .corpus import load_other_corpus
+
+    corpus = load_other_corpus(folder, max_year=max_year)
+    console.print(
+        f"[green]{len(corpus.samples)} windows[/green] from {corpus.sources()} files, {corpus.words:,} words usable "
+        "(kept separate from your own voice; never used for your style baseline)."
+    )
+    if corpus.skipped:
+        t = Table("File", "Skipped because")
+        for name, reason in corpus.skipped:
+            t.add_row(name, reason)
+        console.print(t)
+    if corpus.unlisted:
+        console.print("[yellow]In the folder but not in manifest.csv (ignored):[/yellow] " + ", ".join(corpus.unlisted))
+    if not corpus.samples:
+        raise typer.Exit(1)
+
+
 @app.command("import-linkedin")
 def import_linkedin(export: Path) -> None:
     """Build the voice profile from your LinkedIn data export (Shares.csv, Articles)."""
