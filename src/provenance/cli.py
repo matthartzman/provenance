@@ -127,10 +127,70 @@ def calibrate(
 @app.command()
 def scan(
     manuscript: Path,
-    mode: str = typer.Option("fast", help="fast (CPU) or deep (contrastive, GPU recommended)."),
+    mode: str = typer.Option("fast", help="fast (CPU). deep (contrastive) arrives in milestone 5."),
+    model: str = typer.Option("Qwen/Qwen2.5-0.5B", help="Language model for the surprisal signal."),
+    no_model: bool = typer.Option(False, "--no-model", help="Skip the surprisal signal (no model download)."),
+    profile: Optional[Path] = typer.Option(None, help="Style profile built from your own writing (milestone 3)."),
+    out: Path = typer.Option(Path("reports"), help="Folder for the signals report."),
+    include_section: Optional[list[str]] = typer.Option(None, help="Score sections whose title contains this text, even if normally skipped."),
+    exclude_section: Optional[list[str]] = typer.Option(None, help="Skip sections whose title contains this text."),
+    grid_min_words: int = typer.Option(20, help="Smallest table-grid cell (in words) that counts as prose."),
 ) -> None:
-    """Score the manuscript and write a reviewed copy with comments."""
-    _planned("milestones 2-4")
+    """Score every window of the manuscript and write a signals report (no comments yet)."""
+    from rich.progress import Progress
+
+    from .scan import run_scan
+    from .segment import SegmentConfig
+    from .signals.style import StyleProfile
+    from .signals.surprisal import HFScorer, ScorerUnavailable
+
+    if mode != "fast":
+        console.print("[yellow]Deep mode is planned for milestone 5; running fast mode.[/yellow]")
+    check = check_docx(manuscript)
+    if not check.ok:
+        for problem in check.problems:
+            console.print(f"[red]FAIL[/red] {problem}")
+        raise typer.Exit(1)
+
+    scorer = None
+    if not no_model:
+        try:
+            with console.status(f"Loading {model} (first run downloads it)..."):
+                scorer = HFScorer(model)
+        except ScorerUnavailable as exc:
+            console.print(f"[yellow]Surprisal skipped:[/yellow] {exc}")
+    cfg = SegmentConfig(
+        grid_cell_min_words=grid_min_words,
+        include_titles=tuple(include_section or ()),
+        exclude_titles=tuple(exclude_section or ()),
+    )
+    with Progress(console=console) as bar:
+        task = bar.add_task("Scoring windows", total=None)
+        report = run_scan(
+            manuscript,
+            scorer=scorer,
+            profile=StyleProfile.load(profile) if profile else None,
+            config=cfg,
+            progress=lambda done, total: bar.update(task, total=total, completed=done),
+        )
+    target = report.write(out / f"{manuscript.stem}.signals.json")
+
+    m = report.meta
+    console.print(
+        f"[green]Done[/green] in {m['seconds_total']}s: {m['windows_scored']} windows scored "
+        f"({m['words_scored']:,} of {m['words_total']:,} words), "
+        f"{m['windows_insufficient']} too short to score. Report: {target}"
+    )
+    sec = Table("Section", "Status", "Words", "Scored", "Windows")
+    for s in report.sections:
+        sec.add_row(s["title"][:46], s["status"], f"{s['words']:,}", f"{s['scored_words']:,}", str(s["windows"]))
+    console.print(sec)
+    exc = Table("Skipped because", "Paragraphs", "Words")
+    for reason, v in sorted(report.excluded.items(), key=lambda kv: -kv[1]["words"]):
+        exc.add_row(reason, f"{v['paragraphs']:,}", f"{v['words']:,}")
+    console.print(exc)
+    for note in report.trail["notes"]:
+        console.print(f"[yellow]Note:[/yellow] {note}")
 
 
 @app.command()

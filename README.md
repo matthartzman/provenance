@@ -2,7 +2,7 @@
 
 A local tool that scans a long-form manuscript (DOCX) for passages that look AI-written. It writes a **copy** of the manuscript with Word comments on flagged passages. Each comment gives the passage's score, the reasons, and 2–3 ways to fix it.
 
-Status: **Milestone 1 (Foundations) is built; it still needs your Windows run** (see below). `check`, `inspect` and `roundtrip` work. The other commands are stubs that name the milestone where they will be built.
+Status: **Milestones 1 and 2 are built.** `check`, `inspect`, `roundtrip` and `scan` work. The other commands are stubs that name the milestone where they will be built.
 
 - Design and implementation plan: <https://claude.ai/artifact/TPsxmSUaunj8f3A2kgNKv9> (see the "v1 build: manuscript" tab)
 - Milestones: [docs/PLAN.md](docs/PLAN.md)
@@ -45,6 +45,18 @@ uv run provenance roundtrip C:\work\manuscripts\Manuscript.docx --keep C:\work\m
 $env:PROVENANCE_MANUSCRIPT = 'C:\work\manuscripts\Manuscript.docx'; uv run pytest   # includes the real-manuscript test
 ```
 
+Scan the manuscript (milestone 2 reports raw signals; scores and thresholds arrive in milestone 3):
+
+```powershell
+uv sync --extra ml          # one-off: installs torch and transformers (large download)
+uv run provenance scan .\manuscripts\Manuscript.docx
+# the first run downloads the Qwen2.5-0.5B model (about 1 GB); add --no-model to skip the surprisal signal
+```
+
+The report is written to `reports\<name>.signals.json` and the console lists every section and every
+skipped paragraph by reason. To overrule a decision: `--include-section "Sources"`, `--exclude-section "Chapter 12"`,
+`--grid-min-words 10`.
+
 ## Commands
 
 | Command | Purpose | Milestone |
@@ -55,7 +67,7 @@ $env:PROVENANCE_MANUSCRIPT = 'C:\work\manuscripts\Manuscript.docx'; uv run pytes
 | `import-mail` | Build the voice profile from sent email (local only) | 3 |
 | `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
 | `calibrate` | Fit thresholds on your own writing | 3 |
-| `scan` | Score the manuscript and write `*.reviewed.docx` | 2–4 |
+| `scan` | Score every window and write a signals report (comments arrive in milestone 4) | 2 (done), 4 |
 | `rescan` | Re-score edited paragraphs and read comment replies | 4 |
 | `disclose` | Write the disclosure statement and integrity report | 5 |
 | `check-ready` | Fail while any flag is unresolved | 5 |
