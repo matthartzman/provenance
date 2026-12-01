@@ -106,6 +106,7 @@ class ParsedDocument:
     document: DocxDocument = field(repr=False)
     blocks: list[Block]
     header_footer_parts: list[str]
+    italic_styles: set[str] = field(default_factory=set)  # style ids whose font is italic
 
     def by_anchor(self) -> dict[str, Block]:
         return {b.anchor: b for b in self.blocks}
@@ -320,7 +321,51 @@ def load(path: str | Path, expected_size: Optional[int] = None) -> ParsedDocumen
     blocks += _note_blocks(document, "/word/endnotes.xml", "endnote", "endnotes", "endnote", names)
     with zipfile.ZipFile(path) as z:
         hf = sorted(n for n in z.namelist() if re.fullmatch(r"word/(header|footer)\d*\.xml", n))
-    return ParsedDocument(path=path, document=document, blocks=blocks, header_footer_parts=hf)
+    italic = set()
+    for st in document.styles:
+        font = getattr(st, "font", None)
+        if st.style_id and font is not None and font.italic:
+            italic.add(st.style_id)
+    return ParsedDocument(path=path, document=document, blocks=blocks, header_footer_parts=hf, italic_styles=italic)
+
+
+# ---------------------------------------------------------------- italics
+
+_I, _RSTYLE = _w("i"), _w("rStyle")
+
+
+def _run_is_italic(run: etree._Element, paragraph_style: Optional[str], italic_styles: set[str]) -> bool:
+    """Italic by direct formatting, by a character style, or inherited from the paragraph style."""
+    rpr = run.find(RPR)
+    if rpr is not None:
+        direct = rpr.find(_I)
+        if direct is not None:
+            return direct.get(VAL) not in ("0", "false", "off")
+        rs = rpr.find(_RSTYLE)
+        if rs is not None and rs.get(VAL) in italic_styles:
+            return True
+    return paragraph_style in italic_styles
+
+
+def italic_text(parsed: ParsedDocument, block: Block) -> str:
+    """Only the italic text of a paragraph; separate italic stretches are joined with a space."""
+    pieces, current = [], []
+    for run in block.element.iter(R):
+        if _nearest_para(run) is not block.element or _in_fallback(run) or _is_hidden(run):
+            continue
+        text = "".join(t.text or "" for t in run.findall(T))
+        if not text:
+            continue
+        if _run_is_italic(run, block.style_id, parsed.italic_styles):
+            current.append(text)
+        elif text.strip() and current:
+            pieces.append("".join(current))
+            current = []
+        elif not text.strip() and current:
+            current.append(text)  # a space between two italic runs stays inside the stretch
+    if current:
+        pieces.append("".join(current))
+    return " ".join(p.strip() for p in pieces if p.strip())
 
 
 # ---------------------------------------------------------------- annotation

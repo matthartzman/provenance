@@ -37,3 +37,9 @@ sources:
     path: calibration/other/
     max_year: 2021
     attested_sole_author: false
+  - id: partly-yours
+    stratum: D
+    kind: docx
+    path: 'C:\Users\You\OneDrive\Folder\Document.docx'   # an absolute path works: no need to copy the file
+    only: italics              # use ONLY the italic text (for files where the italics are yours and the rest is not)
+    attested_sole_author: true
