@@ -57,6 +57,13 @@ The report is written to `reports\<name>.signals.json` and the console lists eve
 skipped paragraph by reason. To overrule a decision: `--include-section "Sources"`, `--exclude-section "Chapter 12"`,
 `--grid-min-words 10`.
 
+Find your own older writing (runs on your PC, nothing is uploaded; point it at your synced OneDrive):
+
+```powershell
+uv run provenance inventory "$env:OneDrive" --before 2024-01-01
+# add --skip "Family" to leave folders out, or --no-default-skips to also read keys/taxes/book-draft folders
+```
+
 ## Commands
 
 | Command | Purpose | Milestone |
@@ -65,6 +72,7 @@ skipped paragraph by reason. To overrule a decision: `--include-section "Sources
 | `inspect` | Show what the parser sees: paragraphs, words, tables, headings, styles | 1 (done) |
 | `roundtrip` | Prove that annotating changes nothing but comments and highlights | 1 (done) |
 | `import-mail` | Build the voice profile from sent email (local only) | 3 |
+| `inventory` | List every Word file in a folder (dates, words, authors, prose hints) to choose your own writing; runs locally | 3 (done) |
 | `import-other` | Check other people's pre-2022 writing for calibration (stratum E) | 3 (done) |
 | `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
 | `calibrate` | Fit thresholds on your own writing | 3 |

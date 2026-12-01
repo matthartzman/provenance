@@ -109,6 +109,50 @@ def import_mail(export: Path) -> None:
     _planned("milestone 3")
 
 
+@app.command()
+def inventory(
+    folder: Path = typer.Argument(..., help="Folder to scan, e.g. your synced OneDrive."),
+    before: str = typer.Option("2024-01-01", help="Only files saved before this date (YYYY-MM-DD)."),
+    skip: Optional[list[str]] = typer.Option(None, help="Skip folders or files whose name contains this text. Repeatable."),
+    no_default_skips: bool = typer.Option(False, "--no-default-skips", help="Also read folders normally skipped (keys, passwords, taxes, the book drafts)."),
+    min_words: int = typer.Option(800, help="Shortest file listed as a candidate."),
+    out: Path = typer.Option(Path("reports/inventory.csv"), help="Where to write the full list."),
+) -> None:
+    """List every Word file under a folder with dates, words, authors and prose hints. Runs locally."""
+    from .inventory import DEFAULT_SKIPS, build_inventory, candidates
+
+    if not folder.is_dir():
+        console.print(f"[red]FAIL[/red] folder not found: {folder}")
+        raise typer.Exit(1)
+    with console.status("Reading Word files..."):
+        inv = build_inventory(folder, before=before, skips=() if no_default_skips else DEFAULT_SKIPS, extra_skips=skip or ())
+    target = inv.write_csv(out)
+    by_status: dict[str, int] = {}
+    for r in inv.rows:
+        by_status[r.status] = by_status.get(r.status, 0) + 1
+    console.print(
+        f"[green]{len(inv.rows)} files saved before {before}[/green] ({inv.newer_than_cutoff} newer files not listed). "
+        + ", ".join(f"{k}: {v}" for k, v in sorted(by_status.items()))
+        + f"\nFull list: {target}"
+    )
+    top = candidates(inv, min_words=min_words)
+    t = Table("Saved", "Words", "Pages", "Tables", "Creator / last saved by", "Hints", "File")
+    for r in top[:40]:
+        hints = []
+        if r.markdown_marks:
+            hints.append(f"markdown x{r.markdown_marks}")
+        if r.lexicon_per_1000 >= 8:
+            hints.append(f"AI phrasing {r.lexicon_per_1000:g}/1000")
+        if r.tracked_changes:
+            hints.append("tracked changes")
+        if r.dates_disagree:
+            hints.append("dates disagree")
+        t.add_row(r.word_saved or r.file_modified, f"{r.words:,}", str(r.pages or "?"), f"{int(r.table_share * 100)}%",
+                  f"{r.creator[:14]} / {r.last_modified_by[:14]}", ", ".join(hints), Path(r.path).name[:48])
+    console.print(t)
+    console.print(f"{len(top)} candidates of {min_words}+ words with at most half the text in tables (top 40 shown; all in the CSV).")
+
+
 @app.command("import-other")
 def import_other(
     folder: Path = typer.Argument(Path("calibration/other"), help="Folder with manifest.csv and the text files."),
