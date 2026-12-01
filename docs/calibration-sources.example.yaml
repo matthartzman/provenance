@@ -16,12 +16,13 @@ sources:
     date_from: "2022-01-01"
     date_limit: "2025-01-01"
     attested_sole_author: true
-  - id: linkedin
-    stratum: C
-    kind: linkedin-export     # Shares.csv and Articles from the LinkedIn data export
-    path: calibration/linkedin/
-    date_limit: "2024-01-01"
-    attested_sole_author: true
+  # Stratum C (LinkedIn) is unused: the author has no posts from before 2025.
+  # - id: linkedin
+  #   stratum: C
+  #   kind: linkedin-export     # Shares.csv and Articles from the LinkedIn data export
+  #   path: calibration/linkedin/
+  #   date_limit: "2024-01-01"
+  #   attested_sole_author: true
   - id: doc-example
     stratum: D
     kind: docx
