@@ -113,3 +113,16 @@ def test_cli_generate_ai_needs_a_key(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     res = CliRunner().invoke(app, ["generate-ai", "--folder", str(tmp_path / "ai"), "--count", "3", "--yes"])
     assert res.exit_code == 1 and "ANTHROPIC_API_KEY" in res.output
+
+
+def test_the_starter_sources_file_is_valid():
+    from pathlib import Path
+
+    starter = Path(__file__).resolve().parents[1] / "docs" / "sources.starter.yaml"
+    specs = load_specs(starter)
+    assert [s.stratum for s in specs] == ["D", "D", "D", "D", "A", "B", "E", "AI"]
+    kinds = {"docx", "email-export", "other-human-folder", "ai-folder"}
+    assert all(s.kind in kinds for s in specs)
+    assert all(s.attested for s in specs if s.stratum in ("A", "B", "D"))
+    assert [s.only for s in specs if s.only] == ["italics"]
+    assert len({s.id for s in specs}) == len(specs)
