@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Private data: never commit your writing or mail
+calibration/
+manuscripts/
+*.docx
+*.mbox
+*.pst
+*.eml
+!tests/fixtures/**/*.docx
+
+# Generated per machine
+manifest.sha256
+reports/
+ledger.json
