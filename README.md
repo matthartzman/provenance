@@ -2,7 +2,7 @@
 
 A local tool that scans a long-form manuscript (DOCX) for passages that look AI-written. It writes a **copy** of the manuscript with Word comments on flagged passages. Each comment gives the passage's score, the reasons, and 2–3 ways to fix it.
 
-Status: **Milestone 1 (Foundations) in progress.** `provenance check` works. The other commands are stubs that name the milestone where they will be built.
+Status: **Milestone 1 (Foundations) is built; it still needs your Windows run** (see below). `check`, `inspect` and `roundtrip` work. The other commands are stubs that name the milestone where they will be built.
 
 - Design and implementation plan: <https://claude.ai/artifact/TPsxmSUaunj8f3A2kgNKv9> (see the "v1 build: manuscript" tab)
 - Milestones: [docs/PLAN.md](docs/PLAN.md)
@@ -36,11 +36,22 @@ Copy-Item "$env:OneDrive\Books\Manuscript.docx" C:\work\manuscripts\ -Force
 uv run provenance check C:\work\manuscripts\Manuscript.docx --source "$env:OneDrive\Books\Manuscript.docx"
 ```
 
+Verify the parser on your own manuscript (the file is read, never modified):
+
+```powershell
+uv run provenance inspect   C:\work\manuscripts\Manuscript.docx
+uv run provenance roundtrip C:\work\manuscripts\Manuscript.docx --keep C:\work\manuscripts\roundtrip-test.docx
+# then open roundtrip-test.docx in Word: it should open with no repair prompt and show 20 comments
+$env:PROVENANCE_MANUSCRIPT = 'C:\work\manuscripts\Manuscript.docx'; uv run pytest   # includes the real-manuscript test
+```
+
 ## Commands
 
 | Command | Purpose | Milestone |
 | --- | --- | --- |
 | `check` | Integrity check: truncation, corruption, cloud-only placeholder | 1 (done) |
+| `inspect` | Show what the parser sees: paragraphs, words, tables, headings, styles | 1 (done) |
+| `roundtrip` | Prove that annotating changes nothing but comments and highlights | 1 (done) |
 | `import-mail` | Build the voice profile from sent email (local only) | 3 |
 | `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
 | `calibrate` | Fit thresholds on your own writing | 3 |
