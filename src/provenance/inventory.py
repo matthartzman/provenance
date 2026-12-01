@@ -64,14 +64,22 @@ class Inventory:
     newer_than_cutoff: int = 0
 
     def write_csv(self, path: str | Path) -> Path:
+        """Write the list as CSV. If the file is locked (often open in Excel), save beside it with a timestamp."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._write(path)
+        except PermissionError:
+            path = path.with_name(f"{path.stem}-{datetime.now():%Y%m%d-%H%M%S}{path.suffix}")
+            self._write(path)
+        return path
+
+    def _write(self, path: Path) -> None:
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.DictWriter(f, fieldnames=list(asdict(Row("", "")).keys()))
             w.writeheader()
             for r in sorted(self.rows, key=lambda r: -r.words):
                 w.writerow(asdict(r))
-        return path
 
 
 def _pages(path: Path) -> Optional[int]:

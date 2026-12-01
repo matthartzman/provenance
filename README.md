@@ -71,7 +71,9 @@ uv run provenance inventory "$env:OneDrive" --before 2024-01-01
 | `check` | Integrity check: truncation, corruption, cloud-only placeholder | 1 (done) |
 | `inspect` | Show what the parser sees: paragraphs, words, tables, headings, styles | 1 (done) |
 | `roundtrip` | Prove that annotating changes nothing but comments and highlights | 1 (done) |
-| `import-mail` | Build the voice profile from sent email (local only) | 3 |
+| `import-mail` | Check your sent mail from a Google Takeout MBOX: what is used, what is skipped (local only) | 3 (done) |
+| `sources` | Read every calibration source and report usable words per stratum and what is missing | 3 (done) |
+| `generate-ai` | Make AI-written calibration text from generic topic prompts (needs an API key; no personal text sent) | 3 (done) |
 | `inventory` | List every Word file in a folder (dates, words, authors, prose hints) to choose your own writing; runs locally | 3 (done) |
 | `import-other` | Check other people's pre-2022 writing for calibration (stratum E) | 3 (done) |
 | `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
