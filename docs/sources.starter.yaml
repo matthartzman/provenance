@@ -1,0 +1,71 @@
+# Starter calibration sources. Copy to calibration\sources.yaml (that folder is git-ignored) and edit.
+#   Copy-Item docs\sources.starter.yaml calibration\sources.yaml
+# Then check what is usable:   uv run provenance sources
+#
+# Strata:  A = your sent mail before 2022        B = your mail and documents 2022-2024
+#          D = long documents you confirm        E = other people's pre-2022 writing
+#          AI = AI-written text (generate-ai or your own, with a manifest)
+# Strata A, B and D need  attested_sole_author: true  (you are the only author of the text used).
+# Paths may be relative to the repository folder or absolute. An entry whose path does not exist yet
+# is simply reported as "not found", so you can add files later.
+
+sources:
+  # ---- D: your documents (whole file unless 'only: italics') -------------------------------------
+  - id: goals-2010-results
+    stratum: D
+    kind: docx
+    path: calibration/docs/2010 Hartzman Goals - Results v4.docx
+    attested_sole_author: true
+
+  - id: goals-2011
+    stratum: D
+    kind: docx
+    path: calibration/docs/2011 Hartzman Goals.docx
+    attested_sole_author: true
+
+  - id: henley-prep
+    stratum: D
+    kind: docx
+    path: calibration/docs/Henley Prep v2.docx
+    attested_sole_author: true
+
+  - id: health-impact-italics
+    stratum: D
+    kind: docx
+    path: calibration/docs/HealthImpact Planning.docx
+    only: italics            # only the italic text is yours; the rest is ignored
+    attested_sole_author: true
+
+  # To add more documents: copy a block above, or point 'path' at a folder to take every .docx in it.
+
+  # ---- A and B: your sent mail (Google Takeout > Mail > Sent label only; save as calibration\mail\Sent.mbox)
+  - id: mail-before-2022
+    stratum: A
+    kind: email-export
+    path: calibration/mail/Sent.mbox
+    date_limit: "2022-01-01"
+    attested_sole_author: true
+    # my_addresses: [you@example.com]    # only needed if the export has no Gmail labels
+
+  - id: mail-2022-2024
+    stratum: B
+    kind: email-export
+    path: calibration/mail/Sent.mbox
+    date_from: "2022-01-01"
+    date_limit: "2025-01-01"
+    attested_sole_author: true
+
+  # ---- E: other people's writing, 2021 or earlier (folder with manifest.csv: file,year,source,license)
+  - id: other-people
+    stratum: E
+    kind: other-human-folder
+    path: calibration/other
+    max_year: 2021
+
+  # ---- AI: AI-written text (folder with manifest.csv: file,model,edit_level) ----------------------
+  - id: ai-text
+    stratum: AI
+    kind: ai-folder
+    path: calibration/ai
+
+  # LinkedIn is not used: there are no posts from before 2025.

@@ -64,6 +64,14 @@ uv run provenance inventory "$env:OneDrive" --before 2024-01-01
 # add --skip "Family" to leave folders out, or --no-default-skips to also read keys/taxes/book-draft folders
 ```
 
+Set up your calibration sources (the real file stays on your PC, git-ignored):
+
+```powershell
+Copy-Item docs\sources.starter.yaml calibration\sources.yaml
+notepad calibration\sources.yaml
+uv run provenance sources          # usable words per stratum and what is still missing
+```
+
 ## Commands
 
 | Command | Purpose | Milestone |
