@@ -5,7 +5,11 @@ import csv
 import re
 from pathlib import Path
 
-MARK = re.compile(r"^\s*={3,}\s*$", re.M)
+MARK = re.compile(
+    r"^\s*(?:[=\-_*~#]{3,}|(?:#+\s*)?\**(?:document|email|memo|post|chapter|section|file|sample|item)\s*#?\d{1,2}\**\s*[:.\-)]*\s*\**)\s*$",
+    re.I | re.M,
+)
+MAX_WORDS = 900
 
 
 def guess_register(text: str) -> str:
@@ -25,10 +29,14 @@ def guess_register(text: str) -> str:
 
 def split_reply(text: str, min_words: int = 120) -> list[str]:
     cleaned = text.replace("\r\n", "\n")
-    return [p.strip() for p in MARK.split(cleaned) if len(p.split()) >= min_words]
+    parts = [p.strip() for p in MARK.split(cleaned) if len(p.split()) >= min_words]
+    if len(parts) == 1 and len(parts[0].split()) > MAX_WORDS:
+        raise ValueError("Could not find separators between the documents (expected lines of ==== or ---).")
+    return parts
 
 
 def save_split(text: str, folder: Path, model: str, edit_level: str = "unedited") -> list[str]:
+    parts = split_reply(text)
     folder.mkdir(parents=True, exist_ok=True)
     manifest = folder / "manifest.csv"
     existing: set[str] = set()
@@ -43,7 +51,7 @@ def save_split(text: str, folder: Path, model: str, edit_level: str = "unedited"
         if new_file:
             w.writerow(["file", "model", "edit_level", "register"])
         n = 1
-        for part in split_reply(text):
+        for part in parts:
             while f"{safe}_{n:02d}.txt" in existing or (folder / f"{safe}_{n:02d}.txt").exists():
                 n += 1
             name = f"{safe}_{n:02d}.txt"

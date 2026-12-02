@@ -16,3 +16,14 @@ def test_split_and_manifest(tmp_path):
 
 def test_guess_register():
     assert guess_register("Chapter Four: x") == "a chapter of a business book"
+
+
+def test_other_separators_and_failure(tmp_path):
+    import pytest
+
+    d = " ".join(["word"] * 130)
+    assert len(save_split(f"{d}\n---\n{d}\n***\n{d}", tmp_path / "a", "m")) == 3
+    assert len(save_split(f"Document 1\n{d}\n\n**Document 2**\n{d}", tmp_path / "b", "m")) == 2
+    with pytest.raises(ValueError):
+        save_split(" ".join(["word"] * 1500), tmp_path / "c", "m")
+    assert not (tmp_path / "c" / "manifest.csv").exists()
