@@ -1,0 +1,11 @@
+Three Habits of Teams That Actually Finish Projects
+
+Starting a project is easy. Finishing one is the hard part, and the gap between the two is where most good intentions quietly fade. After watching dozens of teams over the years, I have noticed that the ones who consistently deliver share a few simple habits.
+
+The first habit is defining what done looks like before the work begins. It sounds obvious, yet many teams skip it, assuming everyone shares the same picture. They rarely do. A short written description of the finished result, including what is explicitly out of scope, prevents the slow expansion that turns a six-week effort into a six-month one.
+
+The second habit is making progress visible. Teams that finish tend to review their work in the open, whether on a shared board or in a brief weekly check-in. Visibility creates gentle accountability. Problems surface earlier, when they are still small, and nobody has to carry a blocked task alone.
+
+The third habit is protecting the last ten percent. Almost every project slows near the end, as the exciting work gives way to testing, documentation, and cleanup. Strong teams schedule that time deliberately and treat it as real work rather than an afterthought.
+
+None of these habits are complicated, and none require special tools. They simply require discipline, practiced consistently. If your projects tend to stall, pick one of the three and try it on your next effort. You may be surprised how much it changes.

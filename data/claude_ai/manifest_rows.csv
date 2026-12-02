@@ -1,0 +1,15 @@
+file,model,edit_level,register
+claude_email_vendor.txt,claude,unedited,an email to a colleague
+claude_email_colleague2.txt,claude,unedited,an email to a colleague
+claude_memo_exec.txt,claude,unedited,an executive memo
+claude_board_briefing.txt,claude,unedited,a board briefing memo
+claude_blog_post.txt,claude,unedited,a blog post
+claude_blog_post2.txt,claude,unedited,a blog post
+claude_book_chapter.txt,claude,unedited,a chapter of a business book
+claude_book_chapter2.txt,claude,unedited,a chapter of a business book
+claude_consultant_report.txt,claude,unedited,a consultant's report section
+claude_memo_policy.txt,claude,unedited,an executive memo
+claude_email_vendor_light.txt,claude,light,an email to a colleague
+claude_memo_exec_light.txt,claude,light,an executive memo
+claude_blog_post_light.txt,claude,light,a blog post
+claude_book_chapter_light.txt,claude,light,a chapter of a business book
