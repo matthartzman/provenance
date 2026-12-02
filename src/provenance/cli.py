@@ -103,6 +103,31 @@ def _planned(milestone: str) -> None:
     raise typer.Exit(2)
 
 
+@app.command("extract-sent")
+def extract_sent_cmd(
+    export: Path = typer.Argument(..., help="The big MBOX from Google Takeout (e.g. All mail Including Spam and Trash.mbox)."),
+    out: Path = typer.Option(Path("calibration/mail/Sent.mbox"), help="Where to write the Sent-only copy."),
+    my_address: Optional[list[str]] = typer.Option(None, help="Your address, if the export has no Gmail labels. Repeatable."),
+) -> None:
+    """Copy only the mail you sent out of a large export, once, so the big file can be deleted."""
+    from .mail import extract_sent
+
+    if not export.is_file():
+        console.print(f"[red]FAIL[/red] file not found: {export}")
+        raise typer.Exit(1)
+    if out.exists():
+        console.print(f"[red]FAIL[/red] {out} already exists; move it or choose another --out")
+        raise typer.Exit(1)
+    with console.status("Scanning (a multi-gigabyte export takes a few minutes)...") as status:
+        copied, scanned = extract_sent(export, out, my_address or (), lambda n, c: status.update(f"Scanned {n:,} messages, {c:,} sent by you..."))
+    console.print(
+        f"[green]Copied {copied:,} of {scanned:,} messages[/green] to {out} ({out.stat().st_size / 1e6:,.0f} MB). "
+        "The big export is no longer needed; delete it when you are happy. Nothing was uploaded."
+    )
+    if not copied:
+        raise typer.Exit(1)
+
+
 @app.command("import-mail")
 def import_mail(
     export: Path = typer.Argument(..., help="MBOX file from Google Takeout (Mail, Sent label only)."),

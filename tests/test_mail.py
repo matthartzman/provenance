@@ -125,3 +125,40 @@ def test_cli_import_mail(tmp_path):
     assert res.exit_code == 0, res.output
     assert "1 windows" in res.output and "read in memory only" in res.output.replace("\n", " ")
     assert CliRunner().invoke(app, ["import-mail", str(tmp_path / "none.mbox")]).exit_code == 1
+
+
+def all_mail(tmp_path):
+    """An all-mail style export: your sent mail mixed with mail you received."""
+    msgs = [message(eng(130, f"s{i}"), (2019, 1 + i, 5)) for i in range(4)]
+    msgs += [message(eng(130, f"in{i}"), (2019, 1 + i, 6), labels="Inbox,Important") for i in range(6)]
+    msgs += [message(eng(130, "spam"), (2019, 2, 7), labels="Spam")]
+    return write_mbox(tmp_path, msgs)
+
+
+def test_extract_sent_copies_only_your_mail_and_loads_identically(tmp_path):
+    from provenance.mail import extract_sent
+
+    src = all_mail(tmp_path)
+    dst = tmp_path / "out" / "Sent.mbox"
+    copied, scanned = extract_sent(src, dst)
+    assert (copied, scanned) == (4, 11)
+    kept = [m["X-Gmail-Labels"] for m in mailbox.mbox(str(dst))]
+    assert kept == ["Sent"] * 4
+    a = load_mail(src, "A", date_limit="2022-01-01")
+    b = load_mail(dst, "A", date_limit="2022-01-01")
+    assert [s.text for s in a.samples] == [s.text for s in b.samples]
+    assert a.skipped["not sent by you"] == 7 and "not sent by you" not in b.skipped
+    import pytest as _pytest
+
+    with _pytest.raises(FileExistsError):
+        extract_sent(src, dst)  # never overwrites
+
+
+def test_cli_extract_sent(tmp_path):
+    src = all_mail(tmp_path)
+    out = tmp_path / "Sent.mbox"
+    res = CliRunner().invoke(app, ["extract-sent", str(src), "--out", str(out)])
+    assert res.exit_code == 0, res.output
+    assert "Copied 4 of 11" in " ".join(res.output.split()) and out.exists()
+    assert CliRunner().invoke(app, ["extract-sent", str(src), "--out", str(out)]).exit_code == 1  # exists
+    assert CliRunner().invoke(app, ["extract-sent", str(tmp_path / "none.mbox")]).exit_code == 1
