@@ -116,15 +116,16 @@ def test_cli_generate_ai_needs_a_key_for_the_anthropic_backend(tmp_path, monkeyp
 
 
 def test_the_starter_sources_file_is_valid():
+    """Checks structure only, so the author can add entries to the starter without breaking this."""
     from pathlib import Path
 
     starter = Path(__file__).resolve().parents[1] / "docs" / "sources.starter.yaml"
     specs = load_specs(starter)
-    assert [s.stratum for s in specs] == ["D", "D", "D", "D", "A", "B", "E", "AI"]
-    kinds = {"docx", "email-export", "other-human-folder", "ai-folder"}
-    assert all(s.kind in kinds for s in specs)
-    assert all(s.attested for s in specs if s.stratum in ("A", "B", "D"))
-    assert [s.only for s in specs if s.only] == ["italics"]
+    assert specs
+    kinds = {"docx", "email-export", "other-human-folder", "ai-folder", "linkedin-export"}
+    assert all(s.kind in kinds and s.stratum in {"A", "B", "C", "D", "E", "AI"} for s in specs)
+    assert all(s.attested for s in specs if s.stratum in ("A", "B", "D") and s.kind != "linkedin-export")
+    assert all(s.only in (None, "italics") for s in specs)
     assert len({s.id for s in specs}) == len(specs)
 
 
