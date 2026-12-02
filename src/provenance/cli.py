@@ -344,6 +344,7 @@ def calibrate(
     out: Path = typer.Option(Path("calibration/model.json"), help="Where to save the calibration (numbers only)."),
     cache: Path = typer.Option(Path("calibration/feature_cache.jsonl"), help="Cache of computed features (hashes and numbers, no text)."),
     folds: int = typer.Option(5, help="Cross-validation folds."),
+    max_per_stratum: Optional[int] = typer.Option(None, help="Use at most this many windows per stratum (even across sources). 300 is a good first run."),
     seed: int = typer.Option(0),
 ) -> None:
     """Fit calibrated scores on your writing, set the 1% threshold, and test the milestone gates."""
@@ -351,7 +352,7 @@ def calibrate(
 
     from rich.progress import Progress
 
-    from .calibrate import CalibrationError, FeatureCache, GATES, build_rows, fit_and_evaluate
+    from .calibrate import CalibrationError, FeatureCache, build_rows, cap_samples, fit_and_evaluate
     from .signals.lexicon import load_lexicon
     from .signals.surprisal import HFScorer, ScorerUnavailable
     from .sources import collect, summarize
@@ -365,6 +366,9 @@ def calibrate(
     console.print(
         "Windows by stratum: " + ", ".join(f"{k} {v['windows']} ({v['words']:,} words)" for k, v in sorted(s["strata"].items()))
     )
+    if max_per_stratum:
+        c.own, c.other, c.ai = (cap_samples(x, max_per_stratum, seed) for x in (c.own, c.other, c.ai))
+        console.print(f"Using at most {max_per_stratum} windows per stratum (drawn evenly across sources; the same seed gives the same draw).")
     scorer = None
     if not no_model:
         try:
@@ -390,7 +394,7 @@ def calibrate(
     m = cal.metrics
     console.print(f"[green]Saved[/green] {out}. Default threshold: probability above {cal.threshold:.2f} is flagged.")
     t = Table("Stratum", "Windows", "Flagged", "False-flag rate", "95% upper bound")
-    names = {"A": "A  mail before 2022", "B": "B  mail/docs 2022-24", "D": "D  your documents", "E": "E  other people", "own": "your writing overall"}
+    names = {"A": "A  mail before 2022", "B": "B  mail/docs 2022-24", "D": "D  your documents", "E": "E  other people", "longform": "long-form (D + E)", "own": "your writing overall"}
     for k, v in m["false_flags"].items():
         t.add_row(names[k], str(v["windows"]), str(v["flagged"]), f"{v['rate']:.1%}", f"{v['upper95']:.1%}")
     console.print(t)
@@ -398,6 +402,8 @@ def calibrate(
     for lv, v in m["recall"].items():
         r.add_row(lv, str(v["windows"]), f"{v['rate']:.0%}")
     console.print(r)
+    for name, v in m.get("recall_by_register", {}).items():
+        console.print(f"AI text in the {name} register: {v['windows']} windows, {v['rate']:.0%} caught")
     console.print(
         f"AUROC {m['auroc']['all']:.3f}   calibration error {m['ece']:.3f}   passage F1 {m['splice_f1']['smoothed']:.2f} "
         f"(unsmoothed {m['splice_f1']['unsmoothed']:.2f})"

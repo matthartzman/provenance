@@ -190,5 +190,5 @@ def load_ai_corpus(folder: str | Path, window_words: int = 150) -> OtherCorpus:
             if not texts:
                 out.skipped.append((name, f"fewer than {window_words} usable words"))
             for t in texts:
-                out.samples.append(Sample("AI", name, None, t, len(t.split()), {"edit_level": level, "model": row.get("model", "")}))
+                out.samples.append(Sample("AI", name, None, t, len(t.split()), {"edit_level": level, "model": row.get("model", ""), "register": row.get("register", "")}))
     return out
