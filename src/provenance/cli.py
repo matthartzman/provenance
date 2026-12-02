@@ -313,11 +313,78 @@ def import_linkedin(export: Path) -> None:
 
 @app.command()
 def calibrate(
-    own: Path = typer.Option(..., help="Folder of your known-own writing."),
-    generate_ai: bool = typer.Option(False, help="Generate matched AI samples through the API."),
+    sources: Path = typer.Argument(Path("calibration/sources.yaml"), help="Your sources list."),
+    model: str = typer.Option("Qwen/Qwen2.5-0.5B", help="Language model for the surprisal signal (scan must use the same one)."),
+    no_model: bool = typer.Option(False, "--no-model", help="Calibrate without the surprisal signal (weaker)."),
+    out: Path = typer.Option(Path("calibration/model.json"), help="Where to save the calibration (numbers only)."),
+    cache: Path = typer.Option(Path("calibration/feature_cache.jsonl"), help="Cache of computed features (hashes and numbers, no text)."),
+    folds: int = typer.Option(5, help="Cross-validation folds."),
+    seed: int = typer.Option(0),
 ) -> None:
-    """Fit thresholds on your own writing."""
-    _planned("milestone 3")
+    """Fit calibrated scores on your writing, set the 1% threshold, and test the milestone gates."""
+    import json
+
+    from rich.progress import Progress
+
+    from .calibrate import CalibrationError, FeatureCache, GATES, build_rows, fit_and_evaluate
+    from .signals.lexicon import load_lexicon
+    from .signals.surprisal import HFScorer, ScorerUnavailable
+    from .sources import collect, summarize
+
+    if not sources.is_file():
+        console.print(f"[red]FAIL[/red] {sources} not found: copy docs/sources.starter.yaml there and edit it")
+        raise typer.Exit(1)
+    with console.status("Reading sources..."):
+        c = collect(sources)
+    s = summarize(c)
+    console.print(
+        "Windows by stratum: " + ", ".join(f"{k} {v['windows']} ({v['words']:,} words)" for k, v in sorted(s["strata"].items()))
+    )
+    scorer = None
+    if not no_model:
+        try:
+            with console.status(f"Loading {model}..."):
+                scorer = HFScorer(model)
+        except ScorerUnavailable as exc:
+            console.print(f"[red]FAIL[/red] {exc} (or pass --no-model)")
+            raise typer.Exit(1)
+    lex = load_lexicon()
+    fc = FeatureCache(cache, salt=f"{model if scorer else 'none'}|lex{lex.version}")
+    with Progress(console=console) as bar:
+        task = bar.add_task("Computing features (cached for next time)", total=None)
+        rows = build_rows(c.own, c.other, c.ai, scorer, lex, fc, lambda d, t: bar.update(task, total=t, completed=d))
+    try:
+        cal = fit_and_evaluate(rows, model if scorer else None, lex.version, folds=folds, seed=seed)
+    except CalibrationError as exc:
+        console.print(f"[red]FAIL[/red] {exc}")
+        raise typer.Exit(1)
+    cal.save(out)
+    (out.parent.parent / "reports").mkdir(exist_ok=True)
+    (out.parent.parent / "reports" / "calibration.json").write_text(json.dumps(cal.metrics, indent=1), encoding="utf-8")
+
+    m = cal.metrics
+    console.print(f"[green]Saved[/green] {out}. Default threshold: probability above {cal.threshold:.2f} is flagged.")
+    t = Table("Stratum", "Windows", "Flagged", "False-flag rate", "95% upper bound")
+    names = {"A": "A  mail before 2022", "B": "B  mail/docs 2022-24", "D": "D  your documents", "E": "E  other people", "own": "your writing overall"}
+    for k, v in m["false_flags"].items():
+        t.add_row(names[k], str(v["windows"]), str(v["flagged"]), f"{v['rate']:.1%}", f"{v['upper95']:.1%}")
+    console.print(t)
+    r = Table("AI text", "Windows", "Caught")
+    for lv, v in m["recall"].items():
+        r.add_row(lv, str(v["windows"]), f"{v['rate']:.0%}")
+    console.print(r)
+    console.print(
+        f"AUROC {m['auroc']['all']:.3f}   calibration error {m['ece']:.3f}   passage F1 {m['splice_f1']['smoothed']:.2f} "
+        f"(unsmoothed {m['splice_f1']['unsmoothed']:.2f})"
+    )
+    if m.get("auroc_unseen_generator"):
+        console.print("On a generator it never saw (AUROC): " + ", ".join(f"{g} {v:.2f}" for g, v in m["auroc_unseen_generator"].items()))
+    for item in m["confirm_authorship"]:
+        console.print(f"[yellow]Confirm authorship:[/yellow] {item['source']} has {item['flagged_share']:.0%} of {item['windows']} windows flagged; re-confirm it or remove it.")
+    for gate, ok in cal.gates.items():
+        console.print(("[green]PASS[/green]     " if ok else "[yellow]not measured[/yellow] " if ok is None else "[red]FAIL[/red]     ") + gate)
+    if not cal.gates_passed:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -327,6 +394,7 @@ def scan(
     model: str = typer.Option("Qwen/Qwen2.5-0.5B", help="Language model for the surprisal signal."),
     no_model: bool = typer.Option(False, "--no-model", help="Skip the surprisal signal (no model download)."),
     profile: Optional[Path] = typer.Option(None, help="Style profile built from your own writing (milestone 3)."),
+    calibration: Optional[Path] = typer.Option(None, help="Calibration from `provenance calibrate` (default: calibration/model.json if it exists)."),
     out: Path = typer.Option(Path("reports"), help="Folder for the signals report."),
     include_section: Optional[list[str]] = typer.Option(None, help="Score sections whose title contains this text, even if normally skipped."),
     exclude_section: Optional[list[str]] = typer.Option(None, help="Skip sections whose title contains this text."),
@@ -348,6 +416,20 @@ def scan(
             console.print(f"[red]FAIL[/red] {problem}")
         raise typer.Exit(1)
 
+    from .calibrate import CalibratedModel
+
+    cal_path = calibration or Path("calibration/model.json")
+    cal = CalibratedModel.load(cal_path) if cal_path.is_file() else None
+    if calibration and not cal:
+        console.print(f"[red]FAIL[/red] calibration file not found: {calibration}")
+        raise typer.Exit(1)
+    if cal and cal.surprisal_model:
+        model = cal.surprisal_model
+        if no_model:
+            console.print(f"[red]FAIL[/red] the calibration needs the language model {model}; drop --no-model")
+            raise typer.Exit(1)
+    elif cal and not no_model:
+        no_model = True  # calibrated without the surprisal signal
     scorer = None
     if not no_model:
         try:
@@ -366,6 +448,7 @@ def scan(
             manuscript,
             scorer=scorer,
             profile=StyleProfile.load(profile) if profile else None,
+            model=cal,
             config=cfg,
             progress=lambda done, total: bar.update(task, total=total, completed=done),
         )
@@ -387,6 +470,14 @@ def scan(
     console.print(exc)
     for note in report.trail["notes"]:
         console.print(f"[yellow]Note:[/yellow] {note}")
+    if cal:
+        c = report.meta["calibration"]
+        console.print(
+            f"Calibrated scan: {c['windows_flagged']} of {m['windows_scored']} windows resemble AI text "
+            f"({c['words_flagged']:,} words) at threshold {c['threshold']}. These are evidence to weigh, not verdicts."
+        )
+        if "warning" in c:
+            console.print(f"[yellow]Warning:[/yellow] {c['warning']}")
 
 
 @app.command()

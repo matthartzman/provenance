@@ -124,6 +124,15 @@ def sentence_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def text_sentence_spans(text: str) -> list[tuple[int, int]]:
+    """Sentence spans of a window's text, splitting each line separately (calibration and scan share this)."""
+    spans, offset = [], 0
+    for line in text.split("\n"):
+        spans += [(offset + s, offset + e) for s, e in sentence_spans(line)] if line.strip() else []
+        offset += len(line) + 1
+    return spans
+
+
 def window_sentence_spans(window: Window) -> list[tuple[int, int]]:
     """Sentence spans in ``window.text`` coordinates; paragraphs are split separately."""
     spans, offset = [], 0

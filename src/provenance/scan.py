@@ -1,7 +1,9 @@
-"""The fast scan: segment the manuscript, compute every signal for every window, report.
+"""The scan: segment the manuscript, compute every signal for every window, report.
 
-Milestone 2 stops at raw signals (fusion and calibration arrive in Milestone 3), but the
-report already lists every section and exclusion so nothing is skipped silently.
+Without a calibrated model the report holds raw signals. With one (``provenance calibrate``)
+each window also gets a calibrated probability, a smoothed flag, a label and the main
+reasons. Labels describe how a window compares with calibration text; they are evidence for
+you to weigh, never a statement of who wrote it.
 """
 
 from __future__ import annotations
@@ -14,12 +16,15 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import __version__
+from .calibrate import CalibratedModel, extract_features, smooth
 from .docx_io import load
-from .segment import SegmentConfig, Segmentation, segment, window_sentence_spans
-from .signals.lexicon import Lexicon, lexicon_features, load_lexicon
-from .signals.style import StyleProfile, style_features
-from .signals.surprisal import Scorer, surprisal_features
+from .segment import SegmentConfig, Segmentation, segment
+from .signals.lexicon import Lexicon, load_lexicon
+from .signals.style import StyleProfile
+from .signals.surprisal import Scorer
 from .trail import DocTrail, block_sessions, read_doc_trail, window_trail
+
+LABELS = {"flagged": "resembles AI text", "uncertain": "uncertain", "human": "likely human"}
 
 
 @dataclass
@@ -45,14 +50,21 @@ def run_scan(
     profile: Optional[StyleProfile] = None,
     lexicon: Optional[Lexicon] = None,
     config: Optional[SegmentConfig] = None,
+    model: Optional[CalibratedModel] = None,
     progress: Optional[Callable[[int, int], None]] = None,
 ) -> ScanReport:
     started = time.perf_counter()
     path = Path(path)
+    if model and model.surprisal_model and scorer is None:
+        raise ValueError(f"this calibration used the language model {model.surprisal_model}; scan with the same model")
     parsed = load(path)
     seg: Segmentation = segment(parsed, config)
     lexicon = lexicon or load_lexicon()
+    if model and model.lexicon_version != lexicon.version:
+        raise ValueError(f"calibration used lexicon version {model.lexicon_version}, current is {lexicon.version}: recalibrate")
     trail: DocTrail = read_doc_trail(path)
+    if profile is None and model and model.profile:
+        profile = StyleProfile(**model.profile)
 
     by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
     sessions = {i: block_sessions(by_index[i]) for w in seg.windows for i in w.block_indexes}
@@ -60,13 +72,10 @@ def run_scan(
     for s in sessions.values():
         doc_totals.update(s)
 
-    rows = []
-    surprisal_seconds = 0.0
+    rows, feats_by_row = [], {}
+    model_seconds = 0.0
     for n, w in enumerate(seg.windows):
-        spans = window_sentence_spans(w)
         text = w.text
-        sentences = [text[s:e] for s, e in spans]
-        style = style_features(text, sentences)
         row = {
             "id": w.id,
             "section": w.section_title,
@@ -75,28 +84,53 @@ def run_scan(
             "first_anchor": by_index[w.block_indexes[0]].anchor,
             "last_anchor": by_index[w.block_indexes[-1]].anchor,
             "insufficient": w.insufficient,
-            "sentences": len(spans),
+            "_section_index": w.section,
         }
         if not w.insufficient:
-            row["lexicon"] = lexicon_features(text, w.words, lexicon)
+            t0 = time.perf_counter()
+            f = extract_features(text, scorer, lexicon)
+            model_seconds += time.perf_counter() - t0
+            feats_by_row[w.id] = f
+            surp = {k: f[f"surp:{k}"] for k in ("nll_mean", "nll_token_sd", "nll_sentence_sd")}
+            row["lexicon"] = {k[4:]: v for k, v in f.items() if k.startswith("lex:")}
             row["style"] = {
-                "sent_len_mean": style["sent_len_mean"],
-                "sent_len_sd": style["sent_len_sd"],
-                "mattr": style["mattr"],
-                "distance_from_baseline": profile.distance(style) if profile else None,
+                "sent_len_mean": f["sty:sent_len_mean"],
+                "sent_len_sd": f["sty:sent_len_sd"],
+                "mattr": f["sty:mattr"],
+                "distance_from_baseline": profile.distance({k[4:]: v for k, v in f.items() if k.startswith("sty:")}) if profile else None,
             }
             row["trail"] = window_trail([sessions[i] for i in w.block_indexes], doc_totals)
-            if scorer:
-                t0 = time.perf_counter()
-                row["surprisal"] = surprisal_features(scorer.score(text), spans)
-                surprisal_seconds += time.perf_counter() - t0
-            else:
-                row["surprisal"] = None
+            row["surprisal"] = surp if scorer and surp["nll_mean"] is not None else None
         rows.append(row)
         if progress:
             progress(n + 1, len(seg.windows))
 
     scored = [r for r in rows if not r["insufficient"]]
+    flagged_words = 0
+    if model:
+        by_section: dict[int, list[dict]] = {}
+        for r in scored:
+            by_section.setdefault(r["_section_index"], []).append(r)
+        for seq in by_section.values():
+            probs = [model.probability(feats_by_row[r["id"]]) for r in seq]
+            post = smooth(probs, model.threshold, model.stay)
+            for r, p, s in zip(seq, probs, post):
+                f = feats_by_row[r["id"]]
+                flagged = bool(s >= 0.5)
+                state = "flagged" if flagged else ("uncertain" if p >= 0.5 * model.threshold else "human")
+                dist = r["style"]["distance_from_baseline"]
+                r["score"] = {
+                    "probability": round(p, 3),
+                    "smoothed": round(float(s), 3),
+                    "flagged": flagged,
+                    "label": LABELS[state],
+                    "reasons": model.reasons(f) if state != "human" else [],
+                    "style_vs_yours": model.style_percentile(dist),
+                }
+                flagged_words += r["words"] if flagged else 0
+    for r in rows:
+        r.pop("_section_index", None)
+
     meta = {
         "tool_version": __version__,
         "file": path.name,
@@ -110,10 +144,21 @@ def run_scan(
             "style_baseline": profile is not None,
             "lexicon_version": lexicon.version,
             "edit_trail_reliable": trail.reliable,
+            "calibrated": model is not None,
         },
         "seconds_total": round(time.perf_counter() - started, 1),
-        "seconds_surprisal": round(surprisal_seconds, 1),
+        "seconds_signals": round(model_seconds, 1),
     }
+    if model:
+        meta["calibration"] = {
+            "created": model.created,
+            "threshold": round(model.threshold, 3),
+            "gates_passed": model.gates_passed,
+            "windows_flagged": sum(1 for r in scored if r["score"]["flagged"]),
+            "words_flagged": flagged_words,
+        }
+        if not model.gates_passed:
+            meta["calibration"]["warning"] = "this calibration did not pass all its gates: treat scores as indicative only"
     sections = [
         {
             "title": s.title,

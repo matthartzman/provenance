@@ -1,0 +1,462 @@
+"""Calibration: turn raw signals into calibrated scores, set the threshold from YOUR writing.
+
+Pipeline
+  1. Features for every calibration window: surprisal, lexicon rates and generic style numbers.
+     (Distance from your style baseline is kept OUT of the classifier: other people's writing
+     and AI text are both "far" from you, so it cannot separate them. It is reported beside the
+     score instead.)
+  2. A logistic regression separates human windows (yours, strata A/B/D, plus other people's,
+     stratum E) from AI windows (unedited and lightly edited). Out-of-fold scores come from
+     grouped cross-validation, so no document or mail year is scored by a model that saw it.
+  3. Isotonic calibration turns those scores into probabilities.
+  4. The default threshold is the lowest probability at which no more than 1% of YOUR held-out
+     windows are flagged (never below 0.3).
+  5. A two-state smoother (forward-backward) merges isolated flags into passages. A spliced-
+     chapter test (your windows and AI windows in runs) measures passage-level F1.
+Only derived numbers are saved: coefficients, calibration points, thresholds and metrics.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from collections import defaultdict
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Optional, Sequence
+
+import numpy as np
+from sklearn.isotonic import IsotonicRegression
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
+
+from .segment import text_sentence_spans
+from .signals.lexicon import Lexicon, lexicon_features
+from .signals.style import FEATURE_NAMES as STYLE_ALL, StyleProfile, style_features
+from .signals.surprisal import Scorer, surprisal_features
+
+OWN = ("A", "B", "D")
+SURP = ["nll_mean", "nll_token_sd", "nll_sentence_sd"]
+STYLE_USED = [
+    "sent_len_mean", "sent_len_sd", "mattr", "word_len_mean", "long_word_frac",
+    "comma_rate", "semicolon_rate", "colon_rate", "dash_rate", "paren_rate", "question_rate",
+]
+TARGET_FPR = 0.01
+MIN_THRESHOLD = 0.3
+MIN_HUMAN, MIN_AI = 30, 20
+GATES = {
+    "false-flag rate on your writing <= 1% (each of A, B, D and overall)": "fpr",
+    "recall on unedited AI text >= 85%": "recall_unedited",
+    "recall on lightly edited AI text >= 60%": "recall_light",
+    "passage-level F1 (spliced chapters, after smoothing) >= 0.80": "splice_f1",
+    "calibration error (ECE) <= 0.05": "ece",
+}
+
+REASON = {
+    "surp:nll_mean": "the wording is unusually predictable",
+    "surp:nll_token_sd": "predictability is unusually uniform",
+    "surp:nll_sentence_sd": "very even rhythm from sentence to sentence",
+    "sty:sent_len_mean": "sentence length differs from human prose",
+    "sty:sent_len_sd": "sentence lengths are unusually even",
+    "sty:mattr": "limited word variety",
+    "sty:word_len_mean": "word length pattern",
+    "sty:long_word_frac": "long-word pattern",
+}
+
+
+class CalibrationError(ValueError):
+    """Not enough or not suitable calibration data."""
+
+
+# ------------------------------------------------------------------ features
+
+
+def extract_features(text: str, scorer: Optional[Scorer], lexicon: Lexicon) -> dict[str, Optional[float]]:
+    """Every number the tool uses for one window, with prefixes surp:, lex:, sty:."""
+    spans = text_sentence_spans(text)
+    sentences = [text[s:e] for s, e in spans]
+    out: dict[str, Optional[float]] = {}
+    for k, v in style_features(text, sentences).items():
+        out[f"sty:{k}"] = v
+    words = len(text.split())
+    for k, v in lexicon_features(text, words, lexicon).items():
+        out[f"lex:{k}"] = v
+    surp = surprisal_features(scorer.score(text), spans) if scorer else None
+    for k in SURP:
+        out[f"surp:{k}"] = surp[k] if surp else None
+    return out
+
+
+class FeatureCache:
+    """Features keyed by a hash of (model, lexicon version, text); the text itself is never stored."""
+
+    def __init__(self, path: Optional[str | Path], salt: str):
+        self.path, self.salt = (Path(path) if path else None), salt
+        self.data: dict[str, dict] = {}
+        self._new: list[str] = []
+        if self.path and self.path.exists():
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    k, v = json.loads(line)
+                    self.data[k] = v
+
+    def key(self, text: str) -> str:
+        return hashlib.sha256(f"{self.salt}|{text}".encode()).hexdigest()[:32]
+
+    def get(self, text: str):
+        return self.data.get(self.key(text))
+
+    def put(self, text: str, feats: dict) -> None:
+        k = self.key(text)
+        if k not in self.data:
+            self.data[k] = feats
+            self._new.append(json.dumps([k, feats]))
+
+    def save(self) -> None:
+        if self.path and self._new:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write("\n".join(self._new) + "\n")
+            self._new = []
+
+
+# ------------------------------------------------------------------ model
+
+
+def _sigmoid(x):
+    return 1 / (1 + np.exp(-x))
+
+
+def smooth(p: Sequence[float], threshold: float, stay: float = 0.8) -> np.ndarray:
+    """Posterior probability that each window is AI, merging isolated flags into passages.
+
+    Window probabilities are shifted so ``threshold`` maps to 0.5, then a two-state
+    forward-backward pass (human or AI, staying put with probability ``stay``) runs along the chapter.
+    """
+    p = np.clip(np.asarray(p, dtype=float), 1e-4, 1 - 1e-4)
+    if len(p) == 0:
+        return p
+    shift = math.log(threshold / (1 - threshold))
+    e1 = _sigmoid(np.log(p / (1 - p)) - shift)
+    emit = np.stack([1 - e1, e1], axis=1)
+    trans = np.array([[stay, 1 - stay], [1 - stay, stay]])
+    n = len(p)
+    fwd, bwd = np.zeros((n, 2)), np.ones((n, 2))
+    fwd[0] = 0.5 * emit[0]
+    fwd[0] /= fwd[0].sum()
+    for i in range(1, n):
+        fwd[i] = (fwd[i - 1] @ trans) * emit[i]
+        fwd[i] /= fwd[i].sum()
+    for i in range(n - 2, -1, -1):
+        bwd[i] = trans @ (emit[i + 1] * bwd[i + 1])
+        bwd[i] /= bwd[i].sum()
+    post = fwd * bwd
+    return post[:, 1] / post.sum(axis=1)
+
+
+@dataclass
+class CalibratedModel:
+    version: int
+    surprisal_model: Optional[str]
+    lexicon_version: int
+    feature_names: list[str]
+    impute: list[float]
+    mean: list[float]
+    scale: list[float]
+    coef: list[float]
+    intercept: float
+    iso_x: list[float]
+    iso_y: list[float]
+    threshold: float
+    stay: float = 0.8
+    profile: Optional[dict] = None
+    own_distance_q: dict = field(default_factory=dict)
+    metrics: dict = field(default_factory=dict)
+    gates: dict = field(default_factory=dict)
+    counts: dict = field(default_factory=dict)
+    created: str = ""
+
+    @property
+    def gates_passed(self) -> bool:
+        return bool(self.gates) and all(v is True for v in self.gates.values())
+
+    def vector(self, feats: dict) -> np.ndarray:
+        v = np.array([np.nan if feats.get(n) is None else feats[n] for n in self.feature_names], dtype=float)
+        return np.where(np.isnan(v), np.array(self.impute), v)
+
+    def logit(self, feats: dict) -> float:
+        z = (self.vector(feats) - np.array(self.mean)) / np.array(self.scale)
+        return float(z @ np.array(self.coef) + self.intercept)
+
+    def probability(self, feats: dict) -> float:
+        return float(np.interp(self.logit(feats), self.iso_x, self.iso_y))
+
+    def reasons(self, feats: dict, top: int = 3) -> list[str]:
+        z = (self.vector(feats) - np.array(self.mean)) / np.array(self.scale)
+        contrib = z * np.array(self.coef)
+        out = []
+        for i in np.argsort(-contrib):
+            if contrib[i] < 0.15 or len(out) >= top:
+                break
+            name = self.feature_names[i]
+            if name.startswith("lex:"):
+                out.append(f"stock phrasing or structure ({name[4:].replace('_', ' ')})")
+            elif name in REASON:
+                out.append(REASON[name])
+            else:
+                out.append(f"unusual {name.split(':')[1].replace('_', ' ')}")
+        return out
+
+    def style_distance(self, feats: dict) -> Optional[float]:
+        if not self.profile:
+            return None
+        return StyleProfile(**self.profile).distance({k[4:]: v for k, v in feats.items() if k.startswith("sty:")})
+
+    def style_percentile(self, distance: Optional[float]) -> Optional[str]:
+        """Where a window's distance from your style falls among your own held-out windows."""
+        if distance is None or not self.own_distance_q:
+            return None
+        q = self.own_distance_q
+        return "beyond 99% of your own writing" if distance > q["99"] else (
+            "beyond 95% of your own writing" if distance > q["95"] else (
+                "beyond 90% of your own writing" if distance > q["90"] else "within your usual range"))
+
+    def save(self, path: str | Path) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(self), indent=1), encoding="utf-8")
+        return path
+
+    @classmethod
+    def load(cls, path: str | Path) -> "CalibratedModel":
+        return cls(**json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+# ------------------------------------------------------------------ fitting
+
+
+@dataclass
+class Row:
+    stratum: str
+    group: str
+    label: Optional[int]  # 0 human, 1 AI (trained); None = scored but not trained on (heavily edited AI)
+    edit_level: str
+    model: str
+    feats: dict
+
+
+def _names(rows: Sequence[Row]) -> list[str]:
+    names = [f"surp:{k}" for k in SURP] if any(r.feats.get("surp:nll_mean") is not None for r in rows) else []
+    lex = sorted(k for k in rows[0].feats if k.startswith("lex:") and k != "lex:total")
+    return names + lex + [f"sty:{k}" for k in STYLE_USED]
+
+
+def _matrix(rows, names, impute=None):
+    X = np.array([[np.nan if r.feats.get(n) is None else r.feats[n] for n in names] for r in rows], dtype=float)
+    if impute is None:
+        impute = np.nanmedian(np.where(np.isfinite(X), X, np.nan), axis=0)
+        impute = np.where(np.isnan(impute), 0.0, impute)
+    return np.where(np.isnan(X), impute, X), impute
+
+
+def _fit(X, y):
+    mean, scale = X.mean(axis=0), X.std(axis=0)
+    scale = np.where(scale < 1e-9, 1.0, scale)
+    lr = LogisticRegression(C=0.5, class_weight="balanced", max_iter=2000)
+    lr.fit((X - mean) / scale, y)
+    return mean, scale, lr
+
+
+def wilson_upper(k: int, n: int, z: float = 1.96) -> float:
+    if n == 0:
+        return 1.0
+    p = k / n
+    centre = p + z * z / (2 * n)
+    margin = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return (centre + margin) / (1 + z * z / n)
+
+
+def expected_calibration_error(p: np.ndarray, y: np.ndarray, bins: int = 10) -> float:
+    ece, n = 0.0, len(p)
+    edges = np.linspace(0, 1, bins + 1)
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        m = (p >= lo) & ((p < hi) | (hi == 1.0) & (p <= hi))
+        if m.any():
+            ece += m.sum() / n * abs(p[m].mean() - y[m].mean())
+    return float(ece)
+
+
+def splice_f1(p_h: np.ndarray, p_a: np.ndarray, threshold: float, stay: float, reps: int = 200, seed: int = 0):
+    """F1 for finding AI passages in synthetic chapters made of runs of held-out human and AI windows."""
+    rng = np.random.default_rng(seed)
+    raw, sm = [], []
+    for _ in range(reps):
+        seq, truth, cls = [], [], int(rng.integers(2))
+        while len(seq) < 40:
+            run = int(rng.integers(2, 7))
+            pool = p_a if cls else p_h
+            seq += list(rng.choice(pool, size=run))
+            truth += [cls] * run
+            cls = 1 - cls
+        seq, truth = np.array(seq), np.array(truth)
+        for flags, store in ((seq > threshold, raw), (smooth(seq, threshold, stay) >= 0.5, sm)):
+            tp, fp, fn = (flags & (truth == 1)).sum(), (flags & (truth == 0)).sum(), (~flags & (truth == 1)).sum()
+            store.append(2 * tp / (2 * tp + fp + fn) if tp else 0.0)
+    return float(np.mean(raw)), float(np.mean(sm))
+
+
+def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = None, progress=None) -> list[Row]:
+    todo = [(s, "own") for s in own] + [(s, "other") for s in other] + [(s, "ai") for s in ai]
+    rows = []
+    for i, (s, kind) in enumerate(todo):
+        feats = cache.get(s.text) if cache else None
+        if feats is None:
+            feats = extract_features(s.text, scorer, lexicon)
+            if cache:
+                cache.put(s.text, feats)
+        level = s.meta.get("edit_level", "") if kind == "ai" else ""
+        label = 0 if kind != "ai" else (1 if level in ("unedited", "light") else None)
+        rows.append(Row(s.stratum, s.source_id, label, level, s.meta.get("model", "") if kind == "ai" else "", feats))
+        if progress:
+            progress(i + 1, len(todo))
+    if cache:
+        cache.save()
+    return rows
+
+
+def fit_and_evaluate(
+    rows: list[Row], surprisal_model: Optional[str], lexicon_version: int, folds: int = 5, seed: int = 0, stay: float = 0.8
+) -> CalibratedModel:
+    trained = [r for r in rows if r.label is not None]
+    y = np.array([r.label for r in trained])
+    if (y == 0).sum() < MIN_HUMAN or (y == 1).sum() < MIN_AI:
+        raise CalibrationError(
+            f"need at least {MIN_HUMAN} human and {MIN_AI} AI windows to calibrate "
+            f"(have {(y == 0).sum()} and {(y == 1).sum()}); run `provenance sources` to see what is missing"
+        )
+    names = _names(trained)
+    X, impute = _matrix(trained, names)
+    groups = np.array([f"{r.stratum}:{r.group}" for r in trained])
+    n_groups = len(set(groups))
+    k = min(folds, n_groups, int((y == 1).sum()), int((y == 0).sum()))
+    if k < 2:
+        raise CalibrationError("need at least two separate sources to cross-validate")
+
+    oof = np.zeros(len(y))
+    for tr, te in StratifiedGroupKFold(n_splits=k, shuffle=True, random_state=seed).split(X, y, groups):
+        mean, scale, lr = _fit(X[tr], y[tr])
+        oof[te] = lr.decision_function((X[te] - mean) / scale)
+    iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(oof, y)
+    p = iso.predict(oof)
+
+    strata = np.array([r.stratum for r in trained])
+    own_mask = np.isin(strata, OWN) & (y == 0)
+    if own_mask.sum() < 10:
+        raise CalibrationError("need at least 10 windows of your own writing to set the threshold")
+    own_p = np.sort(p[own_mask])[::-1]
+    allowed = int(TARGET_FPR * len(own_p))
+    threshold = max(float(own_p[allowed]), MIN_THRESHOLD)
+
+    metrics: dict = {"folds": k}
+    fpr = {}
+    for label, mask in [("A", strata == "A"), ("B", strata == "B"), ("D", strata == "D"), ("E", strata == "E"), ("own", own_mask)]:
+        m = mask & (y == 0)
+        if m.sum():
+            flagged = int((p[m] > threshold).sum())
+            fpr[label] = {"windows": int(m.sum()), "flagged": flagged, "rate": flagged / m.sum(), "upper95": wilson_upper(flagged, int(m.sum()))}
+    metrics["false_flags"] = fpr
+    ai_levels = {lv: np.array([r.edit_level == lv for r in trained]) & (y == 1) for lv in ("unedited", "light")}
+    final_mean, final_scale, final_lr = _fit(X, y)
+    metrics["recall"] = {
+        lv: {"windows": int(m.sum()), "rate": float((p[m] > threshold).mean())} for lv, m in ai_levels.items() if m.any()
+    }
+    heavy = [r for r in rows if r.label is None]
+    if heavy:
+        Xh, _ = _matrix(heavy, names, impute)
+        ph = iso.predict(final_lr.decision_function((Xh - final_mean) / final_scale))
+        metrics["recall"]["heavy"] = {"windows": len(heavy), "rate": float((ph > threshold).mean())}
+    metrics["auroc"] = {"all": float(roc_auc_score(y, p))}
+    for label, mask in (("own_vs_ai", own_mask), ("other_vs_ai", strata == "E")):
+        sel = (mask & (y == 0)) | (y == 1)
+        if (mask & (y == 0)).any():
+            metrics["auroc"][label] = float(roc_auc_score(y[sel], p[sel]))
+    metrics["ece"] = expected_calibration_error(p, y)
+    raw_f1, sm_f1 = splice_f1(p[own_mask], p[y == 1], threshold, stay, seed=seed)
+    metrics["splice_f1"] = {"unsmoothed": raw_f1, "smoothed": sm_f1}
+
+    # a generator the model never saw: train without its windows, rank them against everyone's held-out human windows
+    lomo = {}
+    for gen in sorted({r.model for r in trained if r.label == 1 and r.model}):
+        held = np.array([r.model == gen for r in trained]) & (y == 1)
+        if held.sum() < 3 or (held.sum() == (y == 1).sum()):
+            continue
+        mean, scale, lr = _fit(X[~held], y[~held])
+        s_gen = lr.decision_function((X[held] - mean) / scale)
+        lomo[gen] = float(roc_auc_score(np.r_[np.zeros(int((y == 0).sum())), np.ones(int(held.sum()))], np.r_[oof[y == 0], s_gen]))
+    if lomo:
+        metrics["auroc_unseen_generator"] = lomo
+
+    # sources that look unlike the rest of your writing
+    flagged_sources = []
+    by_group: dict[str, list[float]] = defaultdict(list)
+    for g, pi, own in zip(groups, p, own_mask):
+        if own:
+            by_group[g].append(pi)
+    for g, ps in by_group.items():
+        share = float(np.mean(np.array(ps) > threshold))
+        if len(ps) >= 3 and share >= 0.3:
+            flagged_sources.append({"source": g, "windows": len(ps), "flagged_share": round(share, 2)})
+    metrics["confirm_authorship"] = flagged_sources
+
+    # your style profile, cross-fitted so the distance percentiles are honest
+    own_rows = [r for r, m in zip(trained, own_mask) if m]
+    own_style = [{n: r.feats[f"sty:{n}"] for n in STYLE_ALL} for r in own_rows]
+    own_groups = [f"{r.stratum}:{r.group}" for r in own_rows]
+    profile, q = None, {}
+    if len(own_style) >= 10:
+        profile = StyleProfile.fit(own_style)
+        if len(set(own_groups)) >= 2:
+            dist = []
+            splitter = GroupKFold(n_splits=min(k, len(set(own_groups))))
+            for tr, te in splitter.split(np.zeros(len(own_style)), groups=own_groups):
+                if len(tr) >= 5:
+                    prof = StyleProfile.fit([own_style[i] for i in tr])
+                    dist += [prof.distance(own_style[i]) for i in te]
+            if dist:
+                q = {str(c): float(np.percentile(dist, c)) for c in (50, 90, 95, 99)}
+
+    gates: dict[str, Optional[bool]] = {}
+    own_ok = [fpr[s]["rate"] <= TARGET_FPR for s in ("A", "B", "D", "own") if s in fpr]
+    gates[list(GATES)[0]] = all(own_ok) if own_ok else None
+    gates[list(GATES)[1]] = (metrics["recall"]["unedited"]["rate"] >= 0.85) if "unedited" in metrics["recall"] else None
+    gates[list(GATES)[2]] = (metrics["recall"]["light"]["rate"] >= 0.60) if "light" in metrics["recall"] else None
+    gates[list(GATES)[3]] = sm_f1 >= 0.80
+    gates[list(GATES)[4]] = metrics["ece"] <= 0.05
+
+    counts: dict[str, int] = defaultdict(int)
+    for r in rows:
+        counts[r.stratum] += 1
+    return CalibratedModel(
+        version=1,
+        surprisal_model=surprisal_model,
+        lexicon_version=lexicon_version,
+        feature_names=names,
+        impute=impute.tolist(),
+        mean=final_mean.tolist(),
+        scale=final_scale.tolist(),
+        coef=final_lr.coef_[0].tolist(),
+        intercept=float(final_lr.intercept_[0]),
+        iso_x=[float(v) for v in iso.X_thresholds_],
+        iso_y=[float(v) for v in iso.y_thresholds_],
+        threshold=threshold,
+        stay=stay,
+        profile=asdict(profile) if profile else None,
+        own_distance_q=q,
+        metrics=metrics,
+        gates=gates,
+        counts=dict(counts),
+        created=datetime.now().isoformat(timespec="seconds"),
+    )

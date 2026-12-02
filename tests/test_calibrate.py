@@ -1,0 +1,216 @@
+import json
+
+import numpy as np
+import pytest
+from docx import Document
+from typer.testing import CliRunner
+
+from provenance.calibrate import (
+    CalibratedModel, CalibrationError, FeatureCache, build_rows, expected_calibration_error, extract_features,
+    fit_and_evaluate, smooth, wilson_upper,
+)
+from provenance.cli import app
+from provenance.corpus import Sample
+from provenance.scan import run_scan
+from provenance.signals.lexicon import load_lexicon
+from provenance.signals.surprisal import TokenNLL
+
+SYL = ["ka", "lo", "mi", "ra", "te", "su", "vo", "ni", "pa", "do"]
+VOCAB = sorted({a + b + c for a in SYL for b in SYL for c in ("", "n", "s", "r")})[:300]
+AI_WORDS = {"moreover", "delve", "tapestry", "pivotal", "multifaceted"}
+
+
+def human_text(rng, n_sentences=12):
+    out = []
+    for _ in range(n_sentences):
+        n = int(rng.integers(4, 32))
+        words = [VOCAB[int(rng.integers(len(VOCAB)))] for _ in range(n)]
+        words[0] = words[0].capitalize()
+        if n > 12:
+            words[n // 2] = words[n // 2] + ","
+        out.append(" ".join(words) + rng.choice([".", ".", ".", "?", ";"][:3]))
+    return " ".join(out)
+
+
+def ai_text(rng, n_sentences=11):
+    out = []
+    for i in range(n_sentences):
+        words = [VOCAB[int(rng.integers(len(VOCAB)))] for _ in range(13)]
+        words[0] = "Moreover," if i % 2 == 0 else words[0].capitalize()
+        if i % 3 == 0:
+            words[5] = "delve"
+        if i % 4 == 0:
+            words[8] = "tapestry"
+        out.append(" ".join(words) + ".")
+    return " ".join(out)
+
+
+class FakeScorer:
+    """AI-flavoured words are predictable (low surprisal); everything else is not."""
+
+    def score(self, text):
+        starts, nll, pos = [], [], 0
+        for w in text.replace("\n", " ").split(" "):
+            starts.append(pos)
+            base = 1.0 if w.strip(",.;?").lower() in AI_WORDS else 3.0 + (sum(map(ord, w)) % 50) / 50
+            nll.append(base)
+            pos += len(w) + 1
+        return TokenNLL(np.array(nll), np.array(starts))
+
+
+def samples(seed=0, hard=False):
+    rng = np.random.default_rng(seed)
+    gen = human_text if not hard else (lambda r: human_text(r))
+    mk = lambda stratum, group, text, **meta: Sample(stratum, group, None, text, len(text.split()), meta)
+    own = [mk(s, f"{s}{g}", human_text(rng)) for s, groups in (("A", 4), ("B", 3), ("D", 4)) for g in range(groups) for _ in range(6)]
+    other = [mk("E", f"book{g}", human_text(rng)) for g in range(4) for _ in range(5)]
+    ai = []
+    for model in ("m1", "m2", "m3"):
+        for level, count in (("unedited", 8), ("light", 4), ("heavy", 2)):
+            for _ in range(count):
+                ai.append(mk("AI", f"{model}-{level}", (gen if hard else ai_text)(rng), edit_level=level, model=model))
+    return own, other, ai
+
+
+def fitted(scorer=FakeScorer(), seed=0, hard=False):
+    own, other, ai = samples(seed, hard)
+    lex = load_lexicon()
+    rows = build_rows(own, other, ai, scorer, lex)
+    return fit_and_evaluate(rows, "fake" if scorer else None, lex.version, seed=seed), lex
+
+
+def test_smoother_merges_isolated_flags_but_keeps_runs():
+    post = smooth([0.05, 0.05, 0.6, 0.05, 0.05, 0.9, 0.95, 0.9, 0.95], threshold=0.5)
+    assert post[2] < 0.5 and (post[5:] >= 0.5).all() and (post[:2] < 0.5).all()
+    assert len(smooth([], 0.5)) == 0
+
+
+def test_wilson_bound_and_ece():
+    assert wilson_upper(0, 200) == pytest.approx(0.019, abs=0.002)  # 0 of 200 is not "0%": up to about 1.9%
+    assert wilson_upper(0, 0) == 1.0
+    assert expected_calibration_error(np.array([0.9] * 10), np.array([1] * 9 + [0])) == pytest.approx(0.0, abs=1e-9)
+    assert expected_calibration_error(np.array([0.9] * 10), np.zeros(10)) == pytest.approx(0.9)
+
+
+def test_calibration_on_separable_data_passes_every_gate():
+    cal, lex = fitted()
+    assert cal.gates_passed, cal.gates
+    m = cal.metrics
+    assert m["auroc"]["all"] > 0.95 and cal.threshold >= 0.3
+    assert m["false_flags"]["own"]["rate"] <= 0.01 and m["recall"]["unedited"]["rate"] >= 0.85
+    assert "heavy" in m["recall"] and m["splice_f1"]["smoothed"] >= 0.8
+    assert m["auroc_unseen_generator"]  # each generator ranked after training without it
+    assert set(m["false_flags"]) == {"A", "B", "D", "E", "own"} and cal.own_distance_q["99"] >= cal.own_distance_q["50"]
+
+
+def test_probabilities_order_and_reasons_make_sense():
+    cal, lex = fitted()
+    rng = np.random.default_rng(99)
+    f_ai = extract_features(ai_text(rng), FakeScorer(), lex)
+    f_h = extract_features(human_text(rng), FakeScorer(), lex)
+    assert cal.probability(f_ai) > cal.threshold > cal.probability(f_h)
+    assert cal.reasons(f_ai) and not cal.reasons(f_h)
+    assert cal.style_percentile(None) is None and cal.style_percentile(0.0) == "within your usual range"
+
+
+def test_model_round_trips_through_json(tmp_path):
+    cal, lex = fitted()
+    back = CalibratedModel.load(cal.save(tmp_path / "m.json"))
+    f = extract_features(ai_text(np.random.default_rng(5)), FakeScorer(), lex)
+    assert back.probability(f) == pytest.approx(cal.probability(f)) and back.gates_passed
+    text = (tmp_path / "m.json").read_text()
+    assert "Moreover" not in text and "delve" not in text  # numbers only, never calibration text
+
+
+def test_indistinguishable_classes_are_reported_as_a_failure():
+    cal, _ = fitted(hard=True)
+    assert not cal.gates_passed
+    assert cal.metrics["auroc"]["all"] < 0.75
+
+
+def test_too_little_data_is_refused():
+    own, other, ai = samples()
+    lex = load_lexicon()
+    rows = build_rows(own[:5], [], ai[:5], FakeScorer(), lex)
+    with pytest.raises(CalibrationError, match="at least"):
+        fit_and_evaluate(rows, "fake", lex.version)
+
+
+def test_feature_cache_skips_recomputing_and_stores_no_text(tmp_path):
+    own, other, ai = samples()
+    lex = load_lexicon()
+    calls = []
+
+    class Counting(FakeScorer):
+        def score(self, text):
+            calls.append(1)
+            return super().score(text)
+
+    path = tmp_path / "cache.jsonl"
+    build_rows(own[:3], [], [], Counting(), lex, FeatureCache(path, "salt"))
+    first = len(calls)
+    build_rows(own[:3], [], [], Counting(), lex, FeatureCache(path, "salt"))
+    assert first == 3 and len(calls) == 3  # second run read everything from the cache
+    assert own[0].text.split()[0] not in path.read_text() or len(own[0].text.split()[0]) < 3
+    assert "Moreover" not in path.read_text()
+    build_rows(own[:1], [], [], Counting(), lex, FeatureCache(path, "other salt"))
+    assert len(calls) == 4  # a different model or lexicon version never reuses the cache
+
+
+def chapter_docx(tmp_path, rng):
+    d = Document()
+    d.add_heading("Chapter 1: Human", 2)
+    for _ in range(8):
+        d.add_paragraph(human_text(rng, 7))
+    d.add_heading("Chapter 2: Machine", 2)
+    for _ in range(8):
+        d.add_paragraph(ai_text(rng, 7))
+    path = tmp_path / "book.docx"
+    d.save(path)
+    return path
+
+
+def test_scan_flags_only_the_ai_like_chapter(tmp_path):
+    cal, _ = fitted()
+    report = run_scan(chapter_docx(tmp_path, np.random.default_rng(3)), scorer=FakeScorer(), model=cal)
+    scored = [w for w in report.windows if not w["insufficient"]]
+    assert scored and all("score" in w for w in scored)
+    flagged = [w for w in scored if w["score"]["flagged"]]
+    assert flagged and all(w["section"].startswith("Chapter 2") for w in flagged)
+    assert all(not w["score"]["flagged"] for w in scored if w["section"].startswith("Chapter 1"))
+    assert all(w["score"]["reasons"] for w in flagged)
+    assert report.meta["calibration"]["gates_passed"] and report.meta["signals"]["calibrated"]
+
+
+def test_scan_refuses_a_model_that_needs_the_language_model_when_none_is_given(tmp_path):
+    cal, _ = fitted()
+    with pytest.raises(ValueError, match="same model"):
+        run_scan(chapter_docx(tmp_path, np.random.default_rng(3)), model=cal)
+
+
+def test_scan_cli_uses_a_calibration_without_surprisal(tmp_path):
+    cal, _ = fitted(scorer=None)
+    path = cal.save(tmp_path / "model.json")
+    book = chapter_docx(tmp_path, np.random.default_rng(4))
+    res = CliRunner().invoke(app, ["scan", str(book), "--calibration", str(path), "--out", str(tmp_path / "r")])
+    assert res.exit_code == 0, res.output
+    out = " ".join(res.output.split())
+    assert "Calibrated scan:" in out and "not verdicts" in out
+    report = json.loads((tmp_path / "r" / "book.signals.json").read_text(encoding="utf-8"))
+    assert any(w.get("score", {}).get("flagged") for w in report["windows"])
+    assert CliRunner().invoke(app, ["scan", str(book), "--calibration", str(tmp_path / "nope.json")]).exit_code == 1
+
+
+def test_threshold_holds_the_false_flag_rate_when_your_own_text_looks_ai_like():
+    """About one in ten of your windows uses stock phrasing; the threshold must sit above them, not at 0.5."""
+    own, other, ai = samples(seed=2)
+    rng = np.random.default_rng(11)
+    own = [Sample(s.stratum, s.source_id, None, ai_text(rng) if i % 10 == 0 else s.text, 0, {}) for i, s in enumerate(own)]
+    lex = load_lexicon()
+    cal = fit_and_evaluate(build_rows(own, other, ai, FakeScorer(), lex), "fake", lex.version, seed=2)
+    own_rate = cal.metrics["false_flags"]["own"]
+    assert own_rate["rate"] <= 0.01, own_rate  # the promise: at most 1% of your held-out windows flagged
+    assert own_rate["upper95"] > 0.01  # and the report says a small sample cannot prove it
+    assert cal.threshold > 0.5
+    # staying quiet on your windows costs recall: the tool says so instead of hiding it
+    assert cal.metrics["recall"]["unedited"]["rate"] < 1.0 or not cal.gates_passed
