@@ -72,3 +72,25 @@ def test_cli_import_other(tmp_path):
     assert res.exit_code == 0, res.output
     assert "never used for your style baseline" in res.output.replace("\n", " ")
     assert runner.invoke(app, ["import-other", str(tmp_path / "empty")]).exit_code == 1
+
+
+def test_short_headed_sections_are_pooled_for_calibration(tmp_path):
+    """Five 60-word sections used to give nothing, because each was under 150 words on its own."""
+    from provenance.corpus import load_own_docx
+
+    d = Document()
+    for i in range(5):
+        d.add_heading(f"Goal {i}", 2)
+        d.add_paragraph(words(60, f"sec{i}x"))
+    path = tmp_path / "goals.docx"
+    d.save(path)
+    samples = load_own_docx(path)
+    assert samples and sum(s.words for s in samples) == 300
+    assert all(s.stratum == "D" for s in samples)
+    text = " ".join(s.text for s in samples)
+    assert "sec0x0" in text and "sec4x59" in text and "Goal 0" not in text  # headings stay out
+    # the manuscript scan is unchanged: each short section is still reported as too short to score
+    from provenance.docx_io import load
+    from provenance.segment import segment
+
+    assert all(w.insufficient for w in segment(load(path)).windows)
