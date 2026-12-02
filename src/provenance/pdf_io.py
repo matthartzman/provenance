@@ -70,6 +70,20 @@ def _not_prose(line: str) -> bool:
     return len(line.split()) <= 6 and not _TERMINAL.search(line)
 
 
+_YEAR = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\b")
+_BULLET = re.compile(r"[•▪●◦]")
+
+
+def _list_or_reference(par: str) -> bool:
+    """Bulleted checklists and bibliography entries are not prose; they would look like AI formatting."""
+    if _BULLET.match(par) or len(_BULLET.findall(par)) >= 2 or par.startswith(("———", "—— ", "__")):
+        return True
+    words = len(par.split())
+    if len(_YEAR.findall(par)) >= max(2, words // 40):
+        return True
+    return par.count("?") >= 3 and _LIST_START.match(par) is not None
+
+
 def _could_be_furniture(line: str) -> bool:
     """Running headers and footers are short; a long line is body text even if it repeats."""
     return len(line) <= 70 and len(line.split()) <= 10
@@ -150,4 +164,5 @@ def pdf_paragraphs(path: str | Path, pages: Optional[str] = None) -> list[str]:
             flush()  # a short last line of a paragraph
     flush()
 
-    return [re.sub(r"\s+", " ", p) for p in paragraphs if len(p.split()) >= 6]
+    cleaned = (re.sub(r"\s+", " ", p) for p in paragraphs)
+    return [p for p in cleaned if len(p.split()) >= 6 and not _list_or_reference(p)]

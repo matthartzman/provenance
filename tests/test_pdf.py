@@ -145,3 +145,12 @@ def test_a_page_that_cannot_be_read_is_skipped_not_fatal():
 
     assert _page_lines(Bad()) == []
     assert _page_lines(Good()) == ["one", "", "two"]
+
+
+def test_list_and_reference_paragraphs_are_not_prose():
+    from provenance.pdf_io import _list_or_reference as f
+
+    assert f("• How does the entity determine the necessary skills and experience needed to design the system?")
+    assert f("———. 2013. Beyond the Annual Budget: Global Experience with Frameworks. Washington, DC: World Bank.")
+    assert f("Smith, J. 2006. Public Choice. Oxford: OUP. Jones, K. 2007. Why Cooperate. New York: Oxford 2007.")
+    assert not f("The committee met in 2019 and decided that the budget should be reviewed again before the end of the year.")
