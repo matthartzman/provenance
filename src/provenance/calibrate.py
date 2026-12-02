@@ -348,11 +348,18 @@ def fit_and_evaluate(
         raise CalibrationError("need at least two separate sources to cross-validate")
 
     oof = np.zeros(len(y))
-    for tr, te in StratifiedGroupKFold(n_splits=k, shuffle=True, random_state=seed).split(X, y, groups):
+    fold = np.zeros(len(y), dtype=int)
+    for fi, (tr, te) in enumerate(StratifiedGroupKFold(n_splits=k, shuffle=True, random_state=seed).split(X, y, groups)):
         mean, scale, lr = _fit(X[tr], y[tr])
         oof[te] = lr.decision_function((X[te] - mean) / scale)
+        fold[te] = fi
     iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(oof, y)
-    p = iso.predict(oof)
+    p = iso.predict(oof)  # used only to set the deployed threshold
+    # Honest evaluation: each fold's probabilities come from a calibration fitted on the OTHER folds.
+    p_cf = np.zeros(len(y))
+    for fi in range(k):
+        te = fold == fi
+        p_cf[te] = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(oof[~te], y[~te]).predict(oof[te])
 
     strata = np.array([r.stratum for r in trained])
     own_mask = np.isin(strata, OWN) & (y == 0)
@@ -362,26 +369,39 @@ def fit_and_evaluate(
     allowed = int(TARGET_FPR * len(own_p))
     threshold = max(float(own_p[allowed]), MIN_THRESHOLD)
 
-    metrics: dict = {"folds": k}
+    # ... and each fold's threshold is set from the own windows of the other folds, then applied to the held-out fold,
+    # so the reported false-flag rates are not the same windows that chose the threshold.
+    flag_cf = np.zeros(len(y), dtype=bool)
+    for fi in range(k):
+        te = fold == fi
+        rest = own_mask & ~te
+        if rest.sum() >= 10:
+            srt = np.sort(p_cf[rest])[::-1]
+            t_f = max(float(srt[int(TARGET_FPR * len(srt))]), MIN_THRESHOLD)
+        else:
+            t_f = threshold
+        flag_cf[te] = p_cf[te] > t_f
+
+    metrics: dict = {"folds": k, "evaluation": "held-out folds: thresholds and calibration are fitted on other folds"}
     fpr = {}
     longform_mask = np.isin(strata, ("D", "E"))
     for label, mask in [("A", strata == "A"), ("B", strata == "B"), ("D", strata == "D"), ("E", strata == "E"), ("longform", longform_mask), ("own", own_mask)]:
         m = mask & (y == 0)
         if m.sum():
-            flagged = int((p[m] > threshold).sum())
+            flagged = int(flag_cf[m].sum())
             fpr[label] = {"windows": int(m.sum()), "flagged": flagged, "rate": float(flagged / m.sum()), "upper95": wilson_upper(flagged, int(m.sum()))}
     metrics["false_flags"] = fpr
     ai_levels = {lv: np.array([r.edit_level == lv for r in trained]) & (y == 1) for lv in ("unedited", "light")}
     final_mean, final_scale, final_lr = _fit(X, y)
     metrics["recall"] = {
-        lv: {"windows": int(m.sum()), "rate": float((p[m] > threshold).mean())} for lv, m in ai_levels.items() if m.any()
+        lv: {"windows": int(m.sum()), "rate": float(flag_cf[m].mean())} for lv, m in ai_levels.items() if m.any()
     }
     registers = np.array([r.register for r in trained])
     by_register = {}
     for name, sel in (("email", np.array(["email" in x for x in registers])), ("formal", np.array([bool(x) and "email" not in x for x in registers]))):
         m = sel & (y == 1)
         if m.sum():
-            by_register[name] = {"windows": int(m.sum()), "rate": float((p[m] > threshold).mean())}
+            by_register[name] = {"windows": int(m.sum()), "rate": float(flag_cf[m].mean())}
     if by_register:
         metrics["recall_by_register"] = by_register
     heavy = [r for r in rows if r.label is None]
@@ -389,13 +409,13 @@ def fit_and_evaluate(
         Xh, _ = _matrix(heavy, names, impute)
         ph = iso.predict(final_lr.decision_function((Xh - final_mean) / final_scale))
         metrics["recall"]["heavy"] = {"windows": len(heavy), "rate": float((ph > threshold).mean())}
-    metrics["auroc"] = {"all": float(roc_auc_score(y, p))}
+    metrics["auroc"] = {"all": float(roc_auc_score(y, oof))}
     for label, mask in (("own_vs_ai", own_mask), ("other_vs_ai", strata == "E")):
         sel = (mask & (y == 0)) | (y == 1)
         if (mask & (y == 0)).any():
-            metrics["auroc"][label] = float(roc_auc_score(y[sel], p[sel]))
-    metrics["ece"] = expected_calibration_error(p, y)
-    raw_f1, sm_f1 = splice_f1(p[own_mask], p[y == 1], threshold, stay, seed=seed)
+            metrics["auroc"][label] = float(roc_auc_score(y[sel], oof[sel]))
+    metrics["ece"] = expected_calibration_error(p_cf, y)
+    raw_f1, sm_f1 = splice_f1(p_cf[own_mask], p_cf[y == 1], threshold, stay, seed=seed)
     metrics["splice_f1"] = {"unsmoothed": raw_f1, "smoothed": sm_f1}
 
     # a generator the model never saw: train without its windows, rank them against everyone's held-out human windows
@@ -413,11 +433,11 @@ def fit_and_evaluate(
     # sources that look unlike the rest of your writing
     flagged_sources = []
     by_group: dict[str, list[float]] = defaultdict(list)
-    for g, pi, own in zip(groups, p, own_mask):
+    for g, fl, own in zip(groups, flag_cf, own_mask):
         if own:
-            by_group[g].append(pi)
+            by_group[g].append(float(fl))
     for g, ps in by_group.items():
-        share = float(np.mean(np.array(ps) > threshold))
+        share = float(np.mean(ps))
         if len(ps) >= 3 and share >= 0.3:
             flagged_sources.append({"source": g, "windows": len(ps), "flagged_share": round(share, 2)})
     metrics["confirm_authorship"] = flagged_sources

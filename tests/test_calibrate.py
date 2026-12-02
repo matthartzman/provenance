@@ -207,13 +207,26 @@ def test_threshold_holds_the_false_flag_rate_when_your_own_text_looks_ai_like():
     rng = np.random.default_rng(11)
     own = [Sample(s.stratum, s.source_id, None, ai_text(rng) if i % 10 == 0 else s.text, 0, {}) for i, s in enumerate(own)]
     lex = load_lexicon()
-    cal = fit_and_evaluate(build_rows(own, other, ai, FakeScorer(), lex), "fake", lex.version, seed=2)
+    rows = build_rows(own, other, ai, FakeScorer(), lex)
+    cal = fit_and_evaluate(rows, "fake", lex.version, seed=2)
     own_rate = cal.metrics["false_flags"]["own"]
-    assert own_rate["rate"] <= 0.01, own_rate  # the promise: at most 1% of your held-out windows flagged
-    assert own_rate["upper95"] > 0.01  # and the report says a small sample cannot prove it
+    # held-out folds: with 66 windows one stray flag is 1.5%, so the claim is "very few", and the report says so
+    assert own_rate["flagged"] <= 1 and own_rate["upper95"] > 0.05
     assert cal.threshold > 0.5
+    # the deployed threshold, applied to your own windows, leaves (almost) none flagged; a naive 0.5 would flag the stock-phrased ones
+    own_probs = [cal.probability(r.feats) for r in rows if r.stratum in ("A", "B", "D")]
+    assert np.mean(np.array(own_probs) > cal.threshold) <= 0.03
+    assert np.mean(np.array(own_probs) > 0.5) > 0.05
     # staying quiet on your windows costs recall: the tool says so instead of hiding it
     assert cal.metrics["recall"]["unedited"]["rate"] < 1.0 or not cal.gates_passed
+
+
+def test_calibration_error_is_measured_on_held_out_folds_not_in_sample():
+    """An isotonic fit scored on its own data has an error of exactly zero; that is not evidence of anything."""
+    cal, _ = fitted(hard=True)  # AI and human are indistinguishable, so no honest calibration can be perfect
+    assert cal.metrics["ece"] > 0.01
+    assert "held-out" in cal.metrics["evaluation"]
+
 
 
 def test_formal_human_prose_flagged_as_ai_fails_the_long_form_gate_even_when_email_passes():
@@ -262,3 +275,16 @@ def test_cap_samples_is_even_across_sources_and_repeatable():
         counts = [sum(1 for s in picked if s.source_id == src) for src in {s.source_id for s in picked}]
         assert max(counts) - min(counts) <= 1  # no source dominates
     assert cap_samples(own, None) is own and len(cap_samples(own, 1000)) == len(own)
+
+
+def test_an_unusual_source_is_exposed_when_it_is_held_out():
+    """One document of yours reads like stock AI phrasing. Scored in-sample it hides; held out, it shows."""
+    own, other, ai = samples(seed=8)
+    rng = np.random.default_rng(31)
+    odd = [Sample("D", "odd-document", None, ai_text(rng), 0, {}) for _ in range(6)]
+    lex = load_lexicon()
+    cal = fit_and_evaluate(build_rows(own + odd, other, ai, FakeScorer(), lex), "fake", lex.version, seed=8)
+    d = cal.metrics["false_flags"]["D"]
+    assert d["flagged"] >= 3, d  # the 'odd' windows are flagged when their source is held out
+    assert any(item["source"] == "D:odd-document" for item in cal.metrics["confirm_authorship"])
+    assert not cal.gates_passed
