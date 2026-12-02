@@ -273,7 +273,11 @@ def split_ai(
     if not reply.is_file():
         console.print(f"[red]FAIL[/red] file not found: {reply}")
         raise typer.Exit(1)
-    written = save_split(reply.read_text(encoding="utf-8-sig", errors="replace"), folder, model, edit_level)
+    try:
+        written = save_split(reply.read_text(encoding="utf-8-sig", errors="replace"), folder, model, edit_level)
+    except ValueError as exc:
+        console.print(f"[red]FAIL[/red] {exc} Nothing was saved. Add a line containing only ==== between documents and run again.")
+        raise typer.Exit(1)
     if not written:
         console.print("[red]FAIL[/red] no documents of 120+ words found. Separate documents with a line containing only ====")
         raise typer.Exit(1)
