@@ -80,6 +80,17 @@ uv run provenance generate-ai --model llama3.1 --count 40 --seed 0
 uv run provenance generate-ai --model qwen2.5:7b --count 40 --seed 1
 ```
 
+Calibrate (the trust gate), then scan with it:
+
+```powershell
+uv run provenance sources                       # everything counted, nothing missing?
+uv run provenance calibrate                     # features are cached, so reruns are quick
+uv run provenance scan .\manuscripts\Manuscript.docx   # picks up calibration\model.json automatically
+```
+
+`calibrate` prints the false-flag rate on your own writing by source type, how much AI text it catches,
+passage-level F1 and calibration error, and PASS/FAIL against each gate. Flags are evidence to weigh, never verdicts.
+
 ## Commands
 
 | Command | Purpose | Milestone |
@@ -93,7 +104,7 @@ uv run provenance generate-ai --model qwen2.5:7b --count 40 --seed 1
 | `inventory` | List every Word file in a folder (dates, words, authors, prose hints) to choose your own writing; runs locally | 3 (done) |
 | `import-other` | Check other people's pre-2022 writing for calibration (stratum E) | 3 (done) |
 | `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
-| `calibrate` | Fit thresholds on your own writing | 3 |
+| `calibrate` | Fit calibrated scores on your writing, set the 1% threshold, test the milestone gates | 3 (done) |
 | `scan` | Score every window and write a signals report (comments arrive in milestone 4) | 2 (done), 4 |
 | `rescan` | Re-score edited paragraphs and read comment replies | 4 |
 | `disclose` | Write the disclosure statement and integrity report | 5 |
