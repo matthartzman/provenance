@@ -162,3 +162,14 @@ def test_cli_extract_sent(tmp_path):
     assert "Copied 4 of 11" in " ".join(res.output.split()) and out.exists()
     assert CliRunner().invoke(app, ["extract-sent", str(src), "--out", str(out)]).exit_code == 1  # exists
     assert CliRunner().invoke(app, ["extract-sent", str(tmp_path / "none.mbox")]).exit_code == 1
+
+
+def test_two_strata_read_the_export_only_once(tmp_path, monkeypatch):
+    import mailbox as mb
+
+    msgs = [message(eng(130, "a"), (2019, 3, 1)), message(eng(130, "b"), (2023, 3, 1))]
+    path = write_mbox(tmp_path, msgs)
+    a = load_mail(path, "A", date_limit="2022-01-01")
+    monkeypatch.setattr(mb, "mbox", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("export was read again")))
+    b = load_mail(path, "B", "2022-01-01", "2025-01-01")
+    assert a.messages_kept == 1 and b.messages_kept == 1
