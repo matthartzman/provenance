@@ -130,3 +130,18 @@ def test_a_long_running_header_with_no_punctuation_is_removed(tmp_path):
     pages = [[header, f"Unique content for page {w} follows here and goes on for a while longer, with enough words.", "Another line of real prose continues the thought across the page for the reader."] for w in "abcdefgh"]
     text = " ".join(pdf_paragraphs(make_pdf(tmp_path / "hdr.pdf", pages)))
     assert "Managing Risk for Development" not in text and text.count("Unique content for page") == 8
+
+
+def test_a_page_that_cannot_be_read_is_skipped_not_fatal():
+    from provenance.pdf_io import _page_lines
+
+    class Bad:
+        def extract_text(self):
+            raise ValueError("Reached maximum number of tokens per stream.")
+
+    class Good:
+        def extract_text(self):
+            return " one \n\n two "
+
+    assert _page_lines(Bad()) == []
+    assert _page_lines(Good()) == ["one", "", "two"]

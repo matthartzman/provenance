@@ -176,9 +176,11 @@ def sources(
         c = collect(file)
     s = summarize(c)
     t = Table("Stratum", "Windows", "Words", "Sources")
-    labels = {"A": "A  mail before 2022", "B": "B  mail/docs 2022-2024", "D": "D  your documents", "E": "E  other people's writing", "AI": "AI text"}
-    for k in ("A", "B", "D", "E", "AI"):
+    labels = {"A": "A  mail before 2022", "B": "B  mail/docs 2022-2024", "D": "D  your documents", "E": "E  other people's writing", "AI": "AI text", "B (test only)": "B  mail 2022-24 (test only)", "A (test only)": "A  mail (test only)", "D (test only)": "D  documents (test only)"}
+    for k in ("A", "B", "D", "E", "AI", "A (test only)", "B (test only)", "D (test only)"):
         v = s["strata"].get(k)
+        if v is None and "test" in k:
+            continue
         t.add_row(labels[k], f"{v['windows']:,}" if v else "0", f"{v['words']:,}" if v else "0", str(v["sources"]) if v else "0")
     console.print(t)
     console.print(f"{s['duplicates_removed']} near-duplicate windows removed (versions of one document, repeated mail).")
@@ -367,7 +369,7 @@ def calibrate(
         "Windows by stratum: " + ", ".join(f"{k} {v['windows']} ({v['words']:,} words)" for k, v in sorted(s["strata"].items()))
     )
     if max_per_stratum:
-        c.own, c.other, c.ai = (cap_samples(x, max_per_stratum, seed) for x in (c.own, c.other, c.ai))
+        c.own, c.other, c.ai, c.test = (cap_samples(x, max_per_stratum, seed) for x in (c.own, c.other, c.ai, c.test))
         console.print(f"Using at most {max_per_stratum} windows per stratum (drawn evenly across sources; the same seed gives the same draw).")
     scorer = None
     if not no_model:
@@ -381,7 +383,7 @@ def calibrate(
     fc = FeatureCache(cache, salt=f"{model if scorer else 'none'}|lex{lex.version}")
     with Progress(console=console) as bar:
         task = bar.add_task("Computing features (cached for next time)", total=None)
-        rows = build_rows(c.own, c.other, c.ai, scorer, lex, fc, lambda d, t: bar.update(task, total=t, completed=d))
+        rows = build_rows(c.own, c.other, c.ai, scorer, lex, fc, lambda d, t: bar.update(task, total=t, completed=d), test=c.test)
     try:
         cal = fit_and_evaluate(rows, model if scorer else None, lex.version, folds=folds, seed=seed)
     except CalibrationError as exc:
@@ -409,6 +411,11 @@ def calibrate(
     for k, v in m["false_flags"].items():
         t.add_row(names[k], str(v["windows"]), str(v["flagged"]), f"{v['rate']:.1%}", f"{v['upper95']:.1%}")
     console.print(t)
+    for k, v in m.get("unlabelled", {}).items():
+        console.print(
+            f"Test only, never trained on ({k}): {v['flagged']} of {v['windows']} windows look AI-written ({v['share']:.1%}). "
+            "These are not counted as false flags; review them in held_out_flags.csv."
+        )
     r = Table("AI text", "Windows", "Caught")
     for lv, v in m["recall"].items():
         r.add_row(lv, str(v["windows"]), f"{v['rate']:.0%}")
