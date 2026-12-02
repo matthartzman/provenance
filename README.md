@@ -98,6 +98,7 @@ passage-level F1 and calibration error, and PASS/FAIL against each gate. Flags a
 | `check` | Integrity check: truncation, corruption, cloud-only placeholder | 1 (done) |
 | `inspect` | Show what the parser sees: paragraphs, words, tables, headings, styles | 1 (done) |
 | `roundtrip` | Prove that annotating changes nothing but comments and highlights | 1 (done) |
+| `extract-sent` | Copy only your sent mail out of a big Takeout export, once, so the big file can be deleted | 3 (done) |
 | `import-mail` | Check your sent mail from a Google Takeout MBOX: what is used, what is skipped (local only) | 3 (done) |
 | `sources` | Read every calibration source and report usable words per stratum and what is missing | 3 (done) |
 | `generate-ai` | Make AI-written calibration text from generic topic prompts, with a local Ollama model (`--model`, no key) or the Anthropic API | 3 (done) |

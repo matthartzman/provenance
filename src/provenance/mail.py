@@ -18,8 +18,8 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from email import policy
 from email.message import Message
+from email.parser import BytesHeaderParser
 from email.utils import getaddresses, parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -170,14 +170,19 @@ def load_mail(
     cands: list[_Candidate] = []
     dupes = NearDuplicateIndex()
 
-    for msg in mailbox.mbox(str(path), factory=lambda f: _parse(f)):
-        sent = _sent_by_you(msg, my_addresses)
+    box = mailbox.mbox(str(path))
+    headers = BytesHeaderParser()
+    for key in box.iterkeys():
+        # read only the headers first: most of an all-mail export was not sent by you, and is skipped cheaply
+        with box.get_file(key) as fh:
+            sent = _sent_by_you(headers.parse(fh), my_addresses)
         if sent is None:
             out.skipped["cannot tell it was sent by you (no Gmail label; give your address)"] += 1
             continue
         if not sent:
             out.skipped["not sent by you"] += 1
             continue
+        msg = box.get_message(key)
         subject = str(msg.get("Subject") or "")
         auto = (msg.get("Auto-Submitted") or "no").lower() != "no" or msg.get("X-Autoreply") or msg.get("X-Autorespond")
         if auto or _AUTO_SUBJECT.match(subject.strip()):
@@ -228,7 +233,37 @@ def load_mail(
     return out
 
 
-def _parse(f) -> Message:
-    from email import message_from_binary_file
+def extract_sent(
+    src: str | Path,
+    dst: str | Path,
+    my_addresses: Iterable[str] = (),
+    progress=None,
+) -> tuple[int, int]:
+    """Copy only the messages you sent from a large export into a new MBOX. Returns (copied, scanned).
 
-    return message_from_binary_file(f, policy=policy.compat32)
+    After this you can delete the big file: the copy holds your own mail only.
+    """
+    dst = Path(dst)
+    if dst.exists():
+        raise FileExistsError(f"{dst} already exists")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    box = mailbox.mbox(str(src))
+    out = mailbox.mbox(str(dst), create=True)
+    headers = BytesHeaderParser()
+    copied = scanned = 0
+    try:
+        for key in box.iterkeys():
+            scanned += 1
+            with box.get_file(key) as fh:
+                sent = _sent_by_you(headers.parse(fh), my_addresses)
+            if sent:
+                out.add(box.get_bytes(key))
+                copied += 1
+                if copied % 500 == 0:
+                    out.flush()
+            if progress and scanned % 1000 == 0:
+                progress(scanned, copied)
+        out.flush()
+    finally:
+        out.close()
+    return copied, scanned
