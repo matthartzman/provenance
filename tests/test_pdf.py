@@ -154,3 +154,16 @@ def test_list_and_reference_paragraphs_are_not_prose():
     assert f("———. 2013. Beyond the Annual Budget: Global Experience with Frameworks. Washington, DC: World Bank.")
     assert f("Smith, J. 2006. Public Choice. Oxford: OUP. Jones, K. 2007. Why Cooperate. New York: Oxford 2007.")
     assert not f("The committee met in 2019 and decided that the budget should be reviewed again before the end of the year.")
+
+
+def test_pdf_paragraphs_are_cached(tmp_path, monkeypatch):
+    import provenance.pdf_io as pio
+
+    f = tmp_path / "x.pdf"
+    f.write_bytes(b"not a real pdf")
+    calls = []
+    monkeypatch.setattr(pio, "_extract_paragraphs", lambda p, pages=None: calls.append(1) or ["one two three four five six seven"])
+    assert pio.pdf_paragraphs(f) == pio.pdf_paragraphs(f) and len(calls) == 1
+    f.write_bytes(b"changed file contents")
+    pio.pdf_paragraphs(f)
+    assert len(calls) == 2
