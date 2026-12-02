@@ -269,9 +269,19 @@ def inventory(
     min_words: int = typer.Option(800, help="Shortest file listed as a candidate."),
     out: Path = typer.Option(Path("reports/inventory.csv"), help="Where to write the full list."),
 ) -> None:
-    """List every Word file under a folder with dates, words, authors and prose hints. Runs locally."""
+    """List every Word file under a folder with dates, words, authors and prose hints. Runs locally.
+
+    Example (PowerShell): provenance inventory "$env:OneDrive" --before 2024-01-01 --min-words 1000
+    """
+    import datetime as _dt
+
     from .inventory import DEFAULT_SKIPS, build_inventory, candidates
 
+    try:
+        _dt.date.fromisoformat(before)
+    except ValueError:
+        console.print(f"[red]FAIL[/red] --before must be a date like 2024-01-01, got: {before}")
+        raise typer.Exit(1)
     if not folder.is_dir():
         console.print(f"[red]FAIL[/red] folder not found: {folder}")
         raise typer.Exit(1)
