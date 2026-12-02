@@ -64,8 +64,15 @@ def _windows_from_text(text: str, window_words: int) -> list[str]:
 
 
 def _windows_from_docx(path: Path, window_words: int) -> list[str]:
+    """Windows of prose from a DOCX, pooled across the whole document.
+
+    The segmenter's exclusion rules apply (headings, table of contents, labels, short grid cells),
+    but sections are not kept apart: for calibration a short headed section is just more text.
+    """
     seg = segment(load(path), SegmentConfig(window_words=window_words))
-    return [w.text for w in seg.windows if not w.insufficient]
+    paragraphs = [p for w in seg.windows for p in w.paragraphs]
+    groups, insufficient = pool_into_windows(paragraphs, lambda p: len(p.split()), window_words)
+    return [] if insufficient else ["\n".join(g) for g in groups]
 
 
 def load_other_corpus(folder: str | Path, max_year: int = MAX_YEAR, window_words: int = 150) -> OtherCorpus:
