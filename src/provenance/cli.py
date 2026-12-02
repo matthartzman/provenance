@@ -21,6 +21,18 @@ app = typer.Typer(
 console = Console()
 
 
+@app.callback()
+def _main() -> None:
+    """Set PROVENANCE_STALL=60 to print where a stuck command is waiting, every 60 seconds."""
+    import os
+
+    secs = os.environ.get("PROVENANCE_STALL", "").strip()
+    if secs.isdigit() and int(secs) > 0:
+        import faulthandler
+
+        faulthandler.dump_traceback_later(int(secs), repeat=True)
+
+
 @app.command()
 def check(
     manuscript: Path,
