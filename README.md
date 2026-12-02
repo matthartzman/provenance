@@ -84,7 +84,7 @@ Calibrate (the trust gate), then scan with it:
 
 ```powershell
 uv run provenance sources                       # everything counted, nothing missing?
-uv run provenance calibrate                     # features are cached, so reruns are quick
+uv run provenance calibrate --max-per-stratum 300   # a quick first run; features are cached, so reruns are fast
 uv run provenance scan .\manuscripts\Manuscript.docx   # picks up calibration\model.json automatically
 ```
 

@@ -47,13 +47,14 @@ STYLE_USED = [
 TARGET_FPR = 0.01
 MIN_THRESHOLD = 0.3
 MIN_HUMAN, MIN_AI = 30, 20
-GATES = {
-    "false-flag rate on your writing <= 1% (each of A, B, D and overall)": "fpr",
-    "recall on unedited AI text >= 85%": "recall_unedited",
-    "recall on lightly edited AI text >= 60%": "recall_light",
-    "passage-level F1 (spliced chapters, after smoothing) >= 0.80": "splice_f1",
-    "calibration error (ECE) <= 0.05": "ece",
-}
+G_OWN = "false-flag rate on your own writing <= 1% (mail before 2022, mail 2022-24, and overall)"
+G_LONG = "false-flag rate on long-form human prose (your documents and other people's) <= 1%"
+G_UNEDITED = "recall on unedited AI text >= 85%"
+G_LIGHT = "recall on lightly edited AI text >= 60%"
+G_SPLICE = "passage-level F1 (spliced chapters, after smoothing) >= 0.80"
+G_ECE = "calibration error (ECE) <= 0.05"
+GATES = [G_OWN, G_LONG, G_UNEDITED, G_LIGHT, G_SPLICE, G_ECE]
+MIN_LONGFORM_WINDOWS = 20
 
 REASON = {
     "surp:nll_mean": "the wording is unusually predictable",
@@ -246,6 +247,7 @@ class Row:
     edit_level: str
     model: str
     feats: dict
+    register: str = ""
 
 
 def _names(rows: Sequence[Row]) -> list[str]:
@@ -319,7 +321,7 @@ def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = 
                 cache.put(s.text, feats)
         level = s.meta.get("edit_level", "") if kind == "ai" else ""
         label = 0 if kind != "ai" else (1 if level in ("unedited", "light") else None)
-        rows.append(Row(s.stratum, s.source_id, label, level, s.meta.get("model", "") if kind == "ai" else "", feats))
+        rows.append(Row(s.stratum, s.source_id, label, level, s.meta.get("model", "") if kind == "ai" else "", feats, s.meta.get("register", "") if kind == "ai" else ""))
         if progress:
             progress(i + 1, len(todo))
     if cache:
@@ -362,17 +364,26 @@ def fit_and_evaluate(
 
     metrics: dict = {"folds": k}
     fpr = {}
-    for label, mask in [("A", strata == "A"), ("B", strata == "B"), ("D", strata == "D"), ("E", strata == "E"), ("own", own_mask)]:
+    longform_mask = np.isin(strata, ("D", "E"))
+    for label, mask in [("A", strata == "A"), ("B", strata == "B"), ("D", strata == "D"), ("E", strata == "E"), ("longform", longform_mask), ("own", own_mask)]:
         m = mask & (y == 0)
         if m.sum():
             flagged = int((p[m] > threshold).sum())
-            fpr[label] = {"windows": int(m.sum()), "flagged": flagged, "rate": flagged / m.sum(), "upper95": wilson_upper(flagged, int(m.sum()))}
+            fpr[label] = {"windows": int(m.sum()), "flagged": flagged, "rate": float(flagged / m.sum()), "upper95": wilson_upper(flagged, int(m.sum()))}
     metrics["false_flags"] = fpr
     ai_levels = {lv: np.array([r.edit_level == lv for r in trained]) & (y == 1) for lv in ("unedited", "light")}
     final_mean, final_scale, final_lr = _fit(X, y)
     metrics["recall"] = {
         lv: {"windows": int(m.sum()), "rate": float((p[m] > threshold).mean())} for lv, m in ai_levels.items() if m.any()
     }
+    registers = np.array([r.register for r in trained])
+    by_register = {}
+    for name, sel in (("email", np.array(["email" in x for x in registers])), ("formal", np.array([bool(x) and "email" not in x for x in registers]))):
+        m = sel & (y == 1)
+        if m.sum():
+            by_register[name] = {"windows": int(m.sum()), "rate": float((p[m] > threshold).mean())}
+    if by_register:
+        metrics["recall_by_register"] = by_register
     heavy = [r for r in rows if r.label is None]
     if heavy:
         Xh, _ = _matrix(heavy, names, impute)
@@ -429,12 +440,14 @@ def fit_and_evaluate(
                 q = {str(c): float(np.percentile(dist, c)) for c in (50, 90, 95, 99)}
 
     gates: dict[str, Optional[bool]] = {}
-    own_ok = [fpr[s]["rate"] <= TARGET_FPR for s in ("A", "B", "D", "own") if s in fpr]
-    gates[list(GATES)[0]] = all(own_ok) if own_ok else None
-    gates[list(GATES)[1]] = (metrics["recall"]["unedited"]["rate"] >= 0.85) if "unedited" in metrics["recall"] else None
-    gates[list(GATES)[2]] = (metrics["recall"]["light"]["rate"] >= 0.60) if "light" in metrics["recall"] else None
-    gates[list(GATES)[3]] = sm_f1 >= 0.80
-    gates[list(GATES)[4]] = metrics["ece"] <= 0.05
+    own_ok = [fpr[x]["rate"] <= TARGET_FPR for x in ("A", "B", "own") if x in fpr]
+    gates[G_OWN] = bool(all(own_ok)) if own_ok else None
+    lf = fpr.get("longform")
+    gates[G_LONG] = bool(lf["rate"] <= TARGET_FPR) if lf and lf["windows"] >= MIN_LONGFORM_WINDOWS else None
+    gates[G_UNEDITED] = bool(metrics["recall"]["unedited"]["rate"] >= 0.85) if "unedited" in metrics["recall"] else None
+    gates[G_LIGHT] = bool(metrics["recall"]["light"]["rate"] >= 0.60) if "light" in metrics["recall"] else None
+    gates[G_SPLICE] = bool(sm_f1 >= 0.80)
+    gates[G_ECE] = bool(metrics["ece"] <= 0.05)
 
     counts: dict[str, int] = defaultdict(int)
     for r in rows:
@@ -460,3 +473,30 @@ def fit_and_evaluate(
         counts=dict(counts),
         created=datetime.now().isoformat(timespec="seconds"),
     )
+
+
+def cap_samples(samples: list, cap: Optional[int], seed: int = 0) -> list:
+    """At most ``cap`` samples per stratum, drawn evenly across sources (same seed, same draw)."""
+    if not cap:
+        return samples
+    import random
+
+    rng = random.Random(seed)
+    out = []
+    for stratum in sorted({s.stratum for s in samples}):
+        group = [s for s in samples if s.stratum == stratum]
+        if len(group) <= cap:
+            out += group
+            continue
+        by_source: dict[str, list] = defaultdict(list)
+        for s in group:
+            by_source[s.source_id].append(s)
+        for v in by_source.values():
+            rng.shuffle(v)
+        picked = []
+        while len(picked) < cap:  # one from each source in turn, so no source dominates
+            for v in by_source.values():
+                if v and len(picked) < cap:
+                    picked.append(v.pop())
+        out += picked
+    return out

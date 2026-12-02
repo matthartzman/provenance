@@ -100,7 +100,7 @@ def test_calibration_on_separable_data_passes_every_gate():
     assert m["false_flags"]["own"]["rate"] <= 0.01 and m["recall"]["unedited"]["rate"] >= 0.85
     assert "heavy" in m["recall"] and m["splice_f1"]["smoothed"] >= 0.8
     assert m["auroc_unseen_generator"]  # each generator ranked after training without it
-    assert set(m["false_flags"]) == {"A", "B", "D", "E", "own"} and cal.own_distance_q["99"] >= cal.own_distance_q["50"]
+    assert set(m["false_flags"]) == {"A", "B", "D", "E", "longform", "own"} and cal.own_distance_q["99"] >= cal.own_distance_q["50"]
 
 
 def test_probabilities_order_and_reasons_make_sense():
@@ -214,3 +214,51 @@ def test_threshold_holds_the_false_flag_rate_when_your_own_text_looks_ai_like():
     assert cal.threshold > 0.5
     # staying quiet on your windows costs recall: the tool says so instead of hiding it
     assert cal.metrics["recall"]["unedited"]["rate"] < 1.0 or not cal.gates_passed
+
+
+def test_formal_human_prose_flagged_as_ai_fails_the_long_form_gate_even_when_email_passes():
+    """The trap: casual mail and formal AI text are easy to separate by register alone."""
+    own, other, ai = samples(seed=4)
+    rng = np.random.default_rng(21)
+    formal = lambda stratum, group: Sample(stratum, group, None, ai_text(rng), 0, {})  # human, but formal and stock-phrased
+    own = [s for s in own if s.stratum != "D"] + [formal("D", f"doc{i % 4}") for i in range(24)]
+    other = [formal("E", f"book{i % 4}") for i in range(20)]
+    lex = load_lexicon()
+    cal = fit_and_evaluate(build_rows(own, other, ai, FakeScorer(), lex), "fake", lex.version, seed=4)
+    assert cal.metrics["false_flags"]["A"]["rate"] <= 0.01  # the mail looks fine on its own...
+    from provenance.calibrate import G_LONG
+
+    assert cal.gates[G_LONG] is False or cal.metrics["recall"]["unedited"]["rate"] < 0.85  # ...but the book-like prose exposes it
+    assert not cal.gates_passed
+
+
+def test_missing_long_form_text_means_the_gate_is_not_measured_and_cannot_pass():
+    own, other, ai = samples(seed=5)
+    own = [s for s in own if s.stratum != "D"]
+    lex = load_lexicon()
+    cal = fit_and_evaluate(build_rows(own, [], ai, FakeScorer(), lex), "fake", lex.version, seed=5)
+    from provenance.calibrate import G_LONG
+
+    assert cal.gates[G_LONG] is None and not cal.gates_passed
+
+
+def test_recall_is_reported_by_register():
+    own, other, ai = samples(seed=6)
+    ai = [Sample(s.stratum, s.source_id, None, s.text, s.words, {**s.meta, "register": "an email to a colleague" if i % 2 else "a board briefing memo"}) for i, s in enumerate(ai)]
+    lex = load_lexicon()
+    cal = fit_and_evaluate(build_rows(own, other, ai, FakeScorer(), lex), "fake", lex.version, seed=6)
+    assert set(cal.metrics["recall_by_register"]) == {"email", "formal"}
+
+
+def test_cap_samples_is_even_across_sources_and_repeatable():
+    from provenance.calibrate import cap_samples
+
+    own, _, _ = samples(seed=7)
+    a = cap_samples(own, 12, seed=1)
+    assert a == cap_samples(own, 12, seed=1) and a != cap_samples(own, 12, seed=2)
+    for stratum in ("A", "B", "D"):
+        picked = [s for s in a if s.stratum == stratum]
+        assert len(picked) == 12
+        counts = [sum(1 for s in picked if s.source_id == src) for src in {s.source_id for s in picked}]
+        assert max(counts) - min(counts) <= 1  # no source dominates
+    assert cap_samples(own, None) is own and len(cap_samples(own, 1000)) == len(own)
