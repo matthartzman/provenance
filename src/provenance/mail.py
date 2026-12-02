@@ -155,6 +155,63 @@ def _sent_by_you(msg: Message, my_addresses: Iterable[str]) -> Optional[bool]:
     return any(addr.lower() in mine for _, addr in getaddresses(msg.get_all("From", [])))
 
 
+@dataclass
+class _Scanned:
+    when: date
+    recipient: str
+    text: str
+    words: int
+    status: str  # "ok", "short" or "english"
+
+
+_SCAN_CACHE: dict = {}
+
+
+def _scan_mbox(path: Path, my_addresses: tuple) -> tuple[list[_Scanned], Counter]:
+    """Read every message once. The result is cached so strata A and B do not each re-read a 1 GB export."""
+    st = path.stat()
+    key = (str(path.resolve()), st.st_size, st.st_mtime_ns, tuple(sorted(a.lower() for a in my_addresses)))
+    if key in _SCAN_CACHE:
+        return _SCAN_CACHE[key]
+    skipped: Counter = Counter()
+    found: list[_Scanned] = []
+    box = mailbox.mbox(str(path))
+    headers = BytesHeaderParser()
+    for k in box.iterkeys():
+        # read only the headers first: most of an all-mail export was not sent by you, and is skipped cheaply
+        with box.get_file(k) as fh:
+            sent = _sent_by_you(headers.parse(fh), my_addresses)
+        if sent is None:
+            skipped["cannot tell it was sent by you (no Gmail label; give your address)"] += 1
+            continue
+        if not sent:
+            skipped["not sent by you"] += 1
+            continue
+        msg = box.get_message(k)
+        subject = str(msg.get("Subject") or "")
+        auto = (msg.get("Auto-Submitted") or "no").lower() != "no" or msg.get("X-Autoreply") or msg.get("X-Autorespond")
+        if auto or _AUTO_SUBJECT.match(subject.strip()):
+            skipped["automatic reply or bounce"] += 1
+            continue
+        try:
+            when = parsedate_to_datetime(str(msg.get("Date"))).date()
+        except (TypeError, ValueError):
+            skipped["no readable date"] += 1
+            continue
+        text = clean_body(body_text(msg))
+        words = len(text.split())
+        if words < MIN_WORDS:
+            found.append(_Scanned(when, "", "", words, "short"))
+        elif not looks_english(text):
+            found.append(_Scanned(when, "", "", words, "english"))
+        else:
+            to = getaddresses(msg.get_all("To", []))
+            found.append(_Scanned(when, (to[0][1].lower() if to else "(none)"), text, words, "ok"))
+    _SCAN_CACHE.clear()  # keep one export in memory at a time
+    _SCAN_CACHE[key] = (found, skipped)
+    return found, skipped
+
+
 def load_mail(
     path: str | Path,
     stratum: str = "A",
@@ -170,43 +227,20 @@ def load_mail(
     cands: list[_Candidate] = []
     dupes = NearDuplicateIndex()
 
-    box = mailbox.mbox(str(path))
-    headers = BytesHeaderParser()
-    for key in box.iterkeys():
-        # read only the headers first: most of an all-mail export was not sent by you, and is skipped cheaply
-        with box.get_file(key) as fh:
-            sent = _sent_by_you(headers.parse(fh), my_addresses)
-        if sent is None:
-            out.skipped["cannot tell it was sent by you (no Gmail label; give your address)"] += 1
-            continue
-        if not sent:
-            out.skipped["not sent by you"] += 1
-            continue
-        msg = box.get_message(key)
-        subject = str(msg.get("Subject") or "")
-        auto = (msg.get("Auto-Submitted") or "no").lower() != "no" or msg.get("X-Autoreply") or msg.get("X-Autorespond")
-        if auto or _AUTO_SUBJECT.match(subject.strip()):
-            out.skipped["automatic reply or bounce"] += 1
-            continue
-        try:
-            when = parsedate_to_datetime(str(msg.get("Date"))).date()
-        except (TypeError, ValueError):
-            out.skipped["no readable date"] += 1
-            continue
-        if not (start <= when < end):
+    found, scan_skipped = _scan_mbox(Path(path), tuple(my_addresses))
+    for reason, n in scan_skipped.items():
+        out.skipped[reason] += n
+    for r in found:
+        if not (start <= r.when < end):
             out.skipped["outside the date range"] += 1
-            continue
-        text = clean_body(body_text(msg))
-        words = len(text.split())
-        if words < MIN_WORDS:
+        elif r.status == "short":
             out.skipped[f"under {MIN_WORDS} words of your own text"] += 1
-        elif not looks_english(text):
+        elif r.status == "english":
             out.skipped["not English"] += 1
-        elif dupes.seen(text):
+        elif dupes.seen(r.text):
             out.skipped["near-duplicate"] += 1
         else:
-            to = getaddresses(msg.get_all("To", []))
-            cands.append(_Candidate(when, (to[0][1].lower() if to else "(none)"), text, words))
+            cands.append(_Candidate(r.when, r.recipient, r.text, r.words))
 
     # no recipient may supply more than 10% of the words (only meaningful with enough recipients)
     total = sum(c.words for c in cands)
