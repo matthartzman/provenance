@@ -27,6 +27,28 @@ def guess_register(text: str) -> str:
     return ""
 
 
+LABEL = re.compile(r"^\W*(?:document|email|memo|post|chapter|section|file|sample|item)\s*#?\d{1,2}\s*[:.\-)]\s*(.+)$", re.I)
+
+
+def register_from_label(label: str) -> str:
+    low = label.lower()
+    for key, name in (("email", "an email to a colleague"), ("board", "a board briefing memo"), ("memo", "an executive memo"),
+                      ("blog", "a blog post"), ("chapter", "a chapter of a business book"), ("consultant", "a consultant's report section"),
+                      ("report", "a consultant's report section")):
+        if key in low:
+            return name
+    return ""
+
+
+def strip_label(part: str) -> tuple[str, str]:
+    """A leading 'Document 3: Executive memo - topic' line is the chatbot's label, not part of the text."""
+    first, _, rest = part.partition("\n")
+    m = LABEL.match(first.strip())
+    if m and rest.strip():
+        return rest.strip(), register_from_label(m.group(1))
+    return part, ""
+
+
 def split_reply(text: str, min_words: int = 120) -> list[str]:
     cleaned = text.replace("\r\n", "\n")
     parts = [p.strip() for p in MARK.split(cleaned) if len(p.split()) >= min_words]
@@ -60,8 +82,9 @@ def save_split(text: str, folder: Path, model: str, edit_level: str = "unedited"
             while f"{safe}_{n:02d}.txt" in existing or (folder / f"{safe}_{n:02d}.txt").exists():
                 n += 1
             name = f"{safe}_{n:02d}.txt"
-            (folder / name).write_text(part + "\n", encoding="utf-8")
-            w.writerow([name, model, edit_level, guess_register(part)])
+            body, reg = strip_label(part)
+            (folder / name).write_text(body + "\n", encoding="utf-8")
+            w.writerow([name, model, edit_level, reg or guess_register(body)])
             existing.add(name)
             written.append(name)
     return written

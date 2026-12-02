@@ -35,3 +35,11 @@ def test_manifest_without_trailing_newline(tmp_path):
     save_split(d, tmp_path, "m")
     lines = (tmp_path / "manifest.csv").read_text().splitlines()
     assert lines[1] == "old.txt,x,unedited,a blog post" and lines[2].startswith("m_01.txt,m,unedited")
+
+
+def test_label_line_is_removed_and_used_for_register(tmp_path):
+    d = " ".join(["word"] * 130)
+    save_split(f"Document 1: Blog post — Reducing churn\n{d}\n====\nDocument 2: Chapter from a business book — Delegation\n{d}", tmp_path, "m")
+    assert not (tmp_path / "m_01.txt").read_text().startswith("Document")
+    rows = (tmp_path / "manifest.csv").read_text().splitlines()
+    assert rows[1].endswith("a blog post") and rows[2].endswith("a chapter of a business book")
