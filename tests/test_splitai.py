@@ -27,3 +27,11 @@ def test_other_separators_and_failure(tmp_path):
     with pytest.raises(ValueError):
         save_split(" ".join(["word"] * 1500), tmp_path / "c", "m")
     assert not (tmp_path / "c" / "manifest.csv").exists()
+
+
+def test_manifest_without_trailing_newline(tmp_path):
+    d = " ".join(["word"] * 130)
+    (tmp_path / "manifest.csv").write_text("file,model,edit_level,register\nold.txt,x,unedited,a blog post")
+    save_split(d, tmp_path, "m")
+    lines = (tmp_path / "manifest.csv").read_text().splitlines()
+    assert lines[1] == "old.txt,x,unedited,a blog post" and lines[2].startswith("m_01.txt,m,unedited")
