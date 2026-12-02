@@ -392,6 +392,17 @@ def calibrate(
     (out.parent.parent / "reports" / "calibration.json").write_text(json.dumps(cal.metrics, indent=1), encoding="utf-8")
 
     m = cal.metrics
+    flags_path = out.parent.parent / "reports" / "held_out_flags.csv"
+    import csv as _csv
+
+    with open(flags_path, "w", newline="", encoding="utf-8-sig") as fh:
+        w = _csv.DictWriter(fh, fieldnames=["kind", "stratum", "source", "probability", "detail", "snippet"])
+        w.writeheader()
+        w.writerows(cal.held_out)
+    console.print(
+        f"{len(cal.held_out)} held-out windows to look at (human windows flagged, AI windows missed): {flags_path} "
+        "(contains short snippets of your text; stays on your PC)."
+    )
     console.print(f"[green]Saved[/green] {out}. Default threshold: probability above {cal.threshold:.2f} is flagged.")
     t = Table("Stratum", "Windows", "Flagged", "False-flag rate", "95% upper bound")
     names = {"A": "A  mail before 2022", "B": "B  mail/docs 2022-24", "D": "D  your documents", "E": "E  other people", "longform": "long-form (D + E)", "own": "your writing overall"}

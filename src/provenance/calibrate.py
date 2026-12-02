@@ -248,6 +248,7 @@ class Row:
     model: str
     feats: dict
     register: str = ""
+    snippet: str = ""  # first characters of the window, for the local held-out report only; never saved in the model
 
 
 def _names(rows: Sequence[Row]) -> list[str]:
@@ -321,7 +322,7 @@ def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = 
                 cache.put(s.text, feats)
         level = s.meta.get("edit_level", "") if kind == "ai" else ""
         label = 0 if kind != "ai" else (1 if level in ("unedited", "light") else None)
-        rows.append(Row(s.stratum, s.source_id, label, level, s.meta.get("model", "") if kind == "ai" else "", feats, s.meta.get("register", "") if kind == "ai" else ""))
+        rows.append(Row(s.stratum, s.source_id, label, level, s.meta.get("model", "") if kind == "ai" else "", feats, s.meta.get("register", "") if kind == "ai" else "", " ".join(s.text.split())[:160]))
         if progress:
             progress(i + 1, len(todo))
     if cache:
@@ -472,7 +473,14 @@ def fit_and_evaluate(
     counts: dict[str, int] = defaultdict(int)
     for r in rows:
         counts[r.stratum] += 1
-    return CalibratedModel(
+    held_out = []
+    for r, pi, fl in zip(trained, p_cf, flag_cf):
+        if r.label == 0 and fl:
+            held_out.append({"kind": "human window flagged", "stratum": r.stratum, "source": r.group, "probability": round(float(pi), 3), "detail": "", "snippet": r.snippet})
+        elif r.label == 1 and not fl:
+            held_out.append({"kind": "AI window missed", "stratum": r.stratum, "source": r.group, "probability": round(float(pi), 3), "detail": f"{r.model} / {r.edit_level} / {r.register}", "snippet": r.snippet})
+    held_out.sort(key=lambda d: (d["kind"], -d["probability"]))
+    cal = CalibratedModel(
         version=1,
         surprisal_model=surprisal_model,
         lexicon_version=lexicon_version,
@@ -493,6 +501,8 @@ def fit_and_evaluate(
         counts=dict(counts),
         created=datetime.now().isoformat(timespec="seconds"),
     )
+    cal.held_out = held_out  # not a dataclass field: it holds text snippets, so it is never saved with the model
+    return cal
 
 
 def cap_samples(samples: list, cap: Optional[int], seed: int = 0) -> list:
