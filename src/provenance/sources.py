@@ -9,7 +9,7 @@ true``). Near-duplicate windows (versions of one document, repeated mail) are ke
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional
 
@@ -37,6 +37,7 @@ class Spec:
     only: Optional[str] = None
     my_addresses: list[str] = field(default_factory=list)
     max_year: int = 2021
+    role: str = "train"  # "test": scored and reported, never trained on or counted as known-human
 
 
 @dataclass
@@ -44,6 +45,7 @@ class Collected:
     own: list[Sample] = field(default_factory=list)  # strata A, B, D
     other: list[Sample] = field(default_factory=list)  # stratum E
     ai: list[Sample] = field(default_factory=list)
+    test: list[Sample] = field(default_factory=list)  # your own text of uncertain origin: scored, never trained on
     skipped: list[tuple[str, str]] = field(default_factory=list)  # (source, reason)
     duplicates: int = 0
 
@@ -64,6 +66,7 @@ def load_specs(path: str | Path) -> list[Spec]:
                 only=item.get("only"),
                 my_addresses=list(item.get("my_addresses", [])),
                 max_year=int(item.get("max_year", 2021)),
+                role=str(item.get("role", "train")).lower(),
             )
         )
     return specs
@@ -84,12 +87,12 @@ def collect(sources_file: str | Path) -> Collected:
     out = Collected()
     dupes = NearDuplicateIndex()
 
-    def keep_own(samples: list[Sample]) -> None:
+    def keep_own(samples: list[Sample], role: str = "train") -> None:
         for s in samples:
             if dupes.seen(s.text):
                 out.duplicates += 1
             else:
-                out.own.append(s)
+                (out.test if role == "test" else out.own).append(s)
 
     for spec in load_specs(sources_file):
         path = _resolve(spec.path, sources_file)
@@ -103,7 +106,7 @@ def collect(sources_file: str | Path) -> Collected:
             files = sorted(path.glob("*.mbox")) if path.is_dir() else [path]
             for f in files:
                 m = load_mail(f, spec.stratum, spec.date_from, spec.date_limit, spec.my_addresses)
-                keep_own(m.samples)
+                keep_own(m.samples, spec.role)
                 for reason, n in m.skipped.items():
                     out.skipped.append((f"{spec.id}: {n} messages", reason))
         elif spec.kind == "docx":
@@ -116,7 +119,7 @@ def collect(sources_file: str | Path) -> Collected:
                     continue
                 if not samples:
                     out.skipped.append((f.name, "fewer than 150 usable words" + (" in italics" if spec.only else "")))
-                keep_own(samples)
+                keep_own(samples, spec.role)
         elif spec.kind == "other-human-folder":
             c = load_other_corpus(path, max_year=spec.max_year)
             out.other += c.samples
@@ -133,7 +136,7 @@ def collect(sources_file: str | Path) -> Collected:
 def summarize(c: Collected) -> dict:
     """Windows, words and sources per stratum, and whether each requirement is met."""
     by: dict[str, dict] = defaultdict(lambda: {"windows": 0, "words": 0, "sources": set()})
-    for s in c.own + c.other + c.ai:
+    for s in c.own + c.other + c.ai + [replace(t, stratum=t.stratum + " (test only)") for t in c.test]:
         d = by[s.stratum]
         d["windows"] += 1
         d["words"] += s.words

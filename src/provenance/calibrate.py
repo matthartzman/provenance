@@ -248,6 +248,7 @@ class Row:
     model: str
     feats: dict
     register: str = ""
+    role: str = ""  # "test": your own text of uncertain origin; scored and reported, never trained on
     snippet: str = ""  # first characters of the window, for the local held-out report only; never saved in the model
 
 
@@ -311,8 +312,8 @@ def splice_f1(p_h: np.ndarray, p_a: np.ndarray, threshold: float, stay: float, r
     return float(np.mean(raw)), float(np.mean(sm))
 
 
-def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = None, progress=None) -> list[Row]:
-    todo = [(s, "own") for s in own] + [(s, "other") for s in other] + [(s, "ai") for s in ai]
+def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = None, progress=None, test=()) -> list[Row]:
+    todo = [(s, "own") for s in own] + [(s, "other") for s in other] + [(s, "ai") for s in ai] + [(s, "test") for s in test]
     rows = []
     for i, (s, kind) in enumerate(todo):
         feats = cache.get(s.text) if cache else None
@@ -321,8 +322,8 @@ def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = 
             if cache:
                 cache.put(s.text, feats)
         level = s.meta.get("edit_level", "") if kind == "ai" else ""
-        label = 0 if kind != "ai" else (1 if level in ("unedited", "light") else None)
-        rows.append(Row(s.stratum, s.source_id, label, level, s.meta.get("model", "") if kind == "ai" else "", feats, s.meta.get("register", "") if kind == "ai" else "", " ".join(s.text.split())[:160]))
+        label = None if kind == "test" else (0 if kind != "ai" else (1 if level in ("unedited", "light") else None))
+        rows.append(Row(s.stratum, s.source_id, label, level, s.meta.get("model", "") if kind == "ai" else "", feats, s.meta.get("register", "") if kind == "ai" else "", "test" if kind == "test" else "", " ".join(s.text.split())[:160]))
         if progress:
             progress(i + 1, len(todo))
     if cache:
@@ -405,7 +406,7 @@ def fit_and_evaluate(
             by_register[name] = {"windows": int(m.sum()), "rate": float(flag_cf[m].mean())}
     if by_register:
         metrics["recall_by_register"] = by_register
-    heavy = [r for r in rows if r.label is None]
+    heavy = [r for r in rows if r.label is None and r.role != "test"]
     if heavy:
         Xh, _ = _matrix(heavy, names, impute)
         ph = iso.predict(final_lr.decision_function((Xh - final_mean) / final_scale))
@@ -473,7 +474,18 @@ def fit_and_evaluate(
     counts: dict[str, int] = defaultdict(int)
     for r in rows:
         counts[r.stratum] += 1
+    test_rows = [r for r in rows if r.role == "test"]
     held_out = []
+    if test_rows:
+        Xt, _ = _matrix(test_rows, names, impute)
+        pt = iso.predict(final_lr.decision_function((Xt - final_mean) / final_scale))
+        shares: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+        for r, pi in zip(test_rows, pt):
+            shares[r.stratum][0] += 1
+            if pi > threshold:
+                shares[r.stratum][1] += 1
+                held_out.append({"kind": "test window flagged", "stratum": r.stratum, "source": r.group, "probability": round(float(pi), 3), "detail": "your text of uncertain origin", "snippet": r.snippet})
+        metrics["unlabelled"] = {k: {"windows": n, "flagged": f, "share": f / n} for k, (n, f) in shares.items()}
     for r, pi, fl in zip(trained, p_cf, flag_cf):
         if r.label == 0 and fl:
             held_out.append({"kind": "human window flagged", "stratum": r.stratum, "source": r.group, "probability": round(float(pi), 3), "detail": "", "snippet": r.snippet})

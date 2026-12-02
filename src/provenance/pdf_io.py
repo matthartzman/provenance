@@ -18,8 +18,18 @@ from collections import Counter
 from pathlib import Path
 from typing import Optional
 
+import logging
+
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
+
+try:  # pypdf 7+ caps the work spent on one page; large textbooks exceed the default
+    from pypdf import overwrite_configuration
+except ImportError:  # older pypdf has no such cap
+    overwrite_configuration = None
+
+# pypdf logs one warning per font about missing fontTools; harmless for plain text, and it floods the console
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 
 class PdfUnreadable(ValueError):
@@ -65,13 +75,26 @@ def _could_be_furniture(line: str) -> bool:
     return len(line) <= 70 and len(line.split()) <= 10
 
 
+def _page_lines(page) -> list[str]:
+    """One page's lines; a page that cannot be read is skipped, not fatal for the whole file."""
+    try:
+        return [ln.strip() for ln in (page.extract_text() or "").splitlines()]
+    except Exception:  # noqa: BLE001  pypdf raises many types for odd pages
+        return []
+
+
 def pdf_paragraphs(path: str | Path, pages: Optional[str] = None) -> list[str]:
+    if overwrite_configuration is not None:
+        try:
+            overwrite_configuration(stream_parsing_work_maximum_count=50_000_000)
+        except Exception:  # noqa: BLE001
+            pass
     try:
         reader = PdfReader(str(path))
         if reader.is_encrypted and not reader.decrypt(""):
             raise PdfUnreadable("password-protected")
         selected = parse_pages(pages, len(reader.pages))
-        page_lines = [[ln.strip() for ln in (reader.pages[i].extract_text() or "").splitlines()] for i in selected]
+        page_lines = [_page_lines(reader.pages[i]) for i in selected]
     except PdfUnreadable:
         raise
     except (PyPdfError, ValueError, KeyError, OSError) as exc:

@@ -293,3 +293,47 @@ def test_an_unusual_source_is_exposed_when_it_is_held_out():
     assert len(flagged) >= 3 and all(h["snippet"] and h["stratum"] == "D" for h in flagged)
     saved = json.dumps(asdict(cal))
     assert flagged[0]["snippet"][:40] not in saved  # snippets are for the local report only, never the model file
+
+
+def test_test_only_windows_are_reported_but_never_trained_on_or_counted_as_false_flags():
+    own, other, ai = samples(seed=9)
+    rng = np.random.default_rng(41)
+    # 2022-24 mail that mixes ordinary windows with AI-written ones the author did not know about
+    test = [Sample("B", "mail:2023", None, ai_text(rng) if i % 3 == 0 else human_text(rng), 0, {}) for i in range(30)]
+    own = [s for s in own if s.stratum != "B"]
+    lex = load_lexicon()
+    rows = build_rows(own, other, ai, FakeScorer(), lex, test=test)
+    cal = fit_and_evaluate(rows, "fake", lex.version, seed=9)
+    assert "B" not in cal.metrics["false_flags"]  # not a false-flag stratum: it is not known to be human
+    u = cal.metrics["unlabelled"]["B"]
+    assert u["windows"] == 30 and 8 <= u["flagged"] <= 12  # the ten AI-written windows, and only those, are found
+    kinds = [h["kind"] for h in cal.held_out]
+    assert kinds.count("test window flagged") == u["flagged"]
+    assert cal.counts.get("B") == 30  # counted as seen, but...
+    assert all(r.label is None for r in rows if r.role == "test")  # ...never given a label to train on
+
+
+def test_role_test_in_sources_sends_text_to_the_test_set(tmp_path, monkeypatch):
+    import yaml
+
+    from provenance.sources import collect, load_specs
+    from test_mail import eng, message, write_mbox
+
+    monkeypatch.chdir(tmp_path)
+    cal = tmp_path / "calibration"
+    cal.mkdir()
+    write_mbox(cal, [message(eng(130, f"t{i}"), (2023, 1 + i, 5)) for i in range(4)])
+    spec = {"sources": [{"id": "m", "stratum": "B", "kind": "email-export", "path": "calibration/sent.mbox", "date_from": "2022-01-01", "date_limit": "2025-01-01", "attested_sole_author": True, "role": "test"}]}
+    (cal / "sources.yaml").write_text(yaml.safe_dump(spec), encoding="utf-8")
+    assert load_specs(cal / "sources.yaml")[0].role == "test"
+    c = collect(cal / "sources.yaml")
+    assert not c.own and c.test and all(s.stratum == "B" for s in c.test)
+
+
+def test_the_starter_marks_2022_24_mail_as_test_only():
+    from pathlib import Path
+
+    from provenance.sources import load_specs
+
+    starter = Path(__file__).resolve().parents[1] / "docs" / "sources.starter.yaml"
+    assert {s.id: s.role for s in load_specs(starter)}["mail-2022-2024"] == "test"

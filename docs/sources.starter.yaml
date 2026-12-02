@@ -54,6 +54,7 @@ sources:
     date_from: "2022-01-01"
     date_limit: "2025-01-01"
     attested_sole_author: true
+    role: test               # AI help was possible then (it was found in this mail): scored and reported, never trained on
 
   # ---- E: other people's writing, 2021 or earlier (folder with manifest.csv: file,year,source,license)
   - id: other-people
