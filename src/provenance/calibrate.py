@@ -321,6 +321,8 @@ def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = 
             feats = extract_features(s.text, scorer, lexicon)
             if cache:
                 cache.put(s.text, feats)
+                if len(cache._new) >= 25:
+                    cache.save()  # an interrupted run keeps what it has scored
         level = s.meta.get("edit_level", "") if kind == "ai" else ""
         label = None if kind == "test" else (0 if kind != "ai" else (1 if level in ("unedited", "light") else None))
         rows.append(Row(s.stratum, s.source_id, label, level, s.meta.get("model", "") if kind == "ai" else "", feats, s.meta.get("register", "") if kind == "ai" else "", "test" if kind == "test" else "", " ".join(s.text.split())[:160]))
