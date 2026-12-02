@@ -16,6 +16,7 @@ dependencies = [
     "hmmlearn>=0.3",
     "pyyaml>=6.0",
     "pysbd>=0.3.4",
+    "pypdf>=4.0",
 ]
 
 [project.optional-dependencies]

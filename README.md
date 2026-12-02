@@ -91,6 +91,9 @@ uv run provenance scan .\manuscripts\Manuscript.docx   # picks up calibration\mo
 `calibrate` prints the false-flag rate on your own writing by source type, how much AI text it catches,
 passage-level F1 and calibration error, and PASS/FAIL against each gate. Flags are evidence to weigh, never verdicts.
 
+Other people's writing can be a text PDF (a report or textbook): list it in `calibration\other\manifest.csv`, optionally with a
+`pages` column such as `20-300` to skip front and back matter. A scanned PDF (page images) has no text and needs OCR first.
+
 ## Commands
 
 | Command | Purpose | Milestone |

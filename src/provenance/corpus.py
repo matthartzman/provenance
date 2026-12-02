@@ -7,8 +7,8 @@ rate. Stratum E is therefore stored and tested on its own.
 
 Folder layout (``calibration/other/``)::
 
-    manifest.csv      file,year,source,license
-    chapter1.txt      plain text, Markdown or DOCX files named in the manifest
+    manifest.csv      file,year,source,license[,pages]  (pages is optional, e.g. 15-300, for PDFs)
+    chapter1.txt      plain text, Markdown, DOCX or text PDF files named in the manifest
 
 Rules, each one a reason a file is skipped and reported:
   * the file must be listed in the manifest and exist;
@@ -27,10 +27,11 @@ from pathlib import Path
 from typing import Optional
 
 from .docx_io import DocxIntegrityError, italic_text, load
+from .pdf_io import PdfUnreadable, pdf_paragraphs
 from .segment import SegmentConfig, normalise, pool_into_windows, segment
 
 MAX_YEAR = 2021
-SUPPORTED = {".txt", ".md", ".docx"}
+SUPPORTED = {".txt", ".md", ".docx", ".pdf"}
 
 
 @dataclass
@@ -75,6 +76,20 @@ def _windows_from_docx(path: Path, window_words: int) -> list[str]:
     return [] if insufficient else ["\n".join(g) for g in groups]
 
 
+def _windows_from_pdf(path: Path, window_words: int, pages: Optional[str] = None) -> list[str]:
+    groups, insufficient = pool_into_windows(pdf_paragraphs(path, pages), lambda p: len(p.split()), window_words)
+    return [] if insufficient else ["\n".join(g) for g in groups]
+
+
+def _windows_from_file(path: Path, window_words: int, pages: Optional[str] = None) -> list[str]:
+    suffix = path.suffix.lower()
+    if suffix == ".docx":
+        return _windows_from_docx(path, window_words)
+    if suffix == ".pdf":
+        return _windows_from_pdf(path, window_words, pages)
+    return _windows_from_text(path.read_text(encoding="utf-8", errors="replace"), window_words)
+
+
 def load_other_corpus(folder: str | Path, max_year: int = MAX_YEAR, window_words: int = 150) -> OtherCorpus:
     folder = Path(folder)
     out = OtherCorpus()
@@ -99,7 +114,7 @@ def load_other_corpus(folder: str | Path, max_year: int = MAX_YEAR, window_words
         if not path.is_file():
             out.skipped.append((name, "file not found"))
         elif path.suffix.lower() not in SUPPORTED:
-            out.skipped.append((name, f"unsupported type {path.suffix or '(none)'}; use .txt, .md or .docx"))
+            out.skipped.append((name, f"unsupported type {path.suffix or '(none)'}; use .txt, .md, .docx or .pdf"))
         elif not year_text.isdigit():
             out.skipped.append((name, "year missing; undated text could contain AI help"))
         elif int(year_text) > max_year:
@@ -108,12 +123,9 @@ def load_other_corpus(folder: str | Path, max_year: int = MAX_YEAR, window_words
             out.skipped.append((name, "license missing; state the right you have to use this text"))
         else:
             try:
-                if path.suffix.lower() == ".docx":
-                    texts = _windows_from_docx(path, window_words)
-                else:
-                    texts = _windows_from_text(path.read_text(encoding="utf-8", errors="replace"), window_words)
-            except DocxIntegrityError as exc:
-                out.skipped.append((name, f"damaged file: {exc}"))
+                texts = _windows_from_file(path, window_words, row.get("pages"))
+            except (DocxIntegrityError, PdfUnreadable) as exc:
+                out.skipped.append((name, f"cannot read: {exc}"))
                 continue
             if not texts:
                 out.skipped.append((name, f"fewer than {window_words} usable words"))
@@ -180,12 +192,9 @@ def load_ai_corpus(folder: str | Path, window_words: int = 150) -> OtherCorpus:
             out.skipped.append((name, f"edit_level must be one of {', '.join(EDIT_LEVELS)}"))
         else:
             try:
-                if path.suffix.lower() == ".docx":
-                    texts = _windows_from_docx(path, window_words)
-                else:
-                    texts = _windows_from_text(path.read_text(encoding="utf-8", errors="replace"), window_words)
-            except DocxIntegrityError as exc:
-                out.skipped.append((name, f"damaged file: {exc}"))
+                texts = _windows_from_file(path, window_words, row.get("pages"))
+            except (DocxIntegrityError, PdfUnreadable) as exc:
+                out.skipped.append((name, f"cannot read: {exc}"))
                 continue
             if not texts:
                 out.skipped.append((name, f"fewer than {window_words} usable words"))

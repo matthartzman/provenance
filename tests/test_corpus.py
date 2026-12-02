@@ -51,7 +51,7 @@ def test_only_dated_licensed_pre_2022_text_is_used(tmp_path):
     assert "license missing" in reasons["nolicense.txt"]
     assert "fewer than 150" in reasons["short.txt"]
     assert "unsupported" in reasons["image.png"]
-    assert "damaged" in reasons["bad.docx"]
+    assert "cannot read" in reasons["bad.docx"]
     assert reasons["missing.txt"] == "file not found"
     assert c.unlisted == ["stray.txt"]
 
