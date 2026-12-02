@@ -260,6 +260,26 @@ def generate_ai(
     )
 
 
+@app.command("split-ai")
+def split_ai(
+    reply: Path = typer.Argument(..., help="Text file holding the whole chatbot reply (documents separated by lines of ====)."),
+    model: str = typer.Option(..., help="Who wrote it, e.g. chatgpt or gemini. Used for the held-out-generator test."),
+    folder: Path = typer.Option(Path("calibration/ai"), help="Where the AI samples live."),
+    edit_level: str = typer.Option("unedited", help="unedited, light or heavy."),
+) -> None:
+    """Split one pasted chatbot reply into sample files and add them to the AI manifest."""
+    from .splitai import save_split
+
+    if not reply.is_file():
+        console.print(f"[red]FAIL[/red] file not found: {reply}")
+        raise typer.Exit(1)
+    written = save_split(reply.read_text(encoding="utf-8-sig", errors="replace"), folder, model, edit_level)
+    if not written:
+        console.print("[red]FAIL[/red] no documents of 120+ words found. Separate documents with a line containing only ====")
+        raise typer.Exit(1)
+    console.print(f"[green]Saved {len(written)} files[/green] ({written[0]} to {written[-1]}) in {folder} and added them to manifest.csv.")
+
+
 @app.command()
 def inventory(
     folder: Path = typer.Argument(..., help="Folder to scan, e.g. your synced OneDrive."),
