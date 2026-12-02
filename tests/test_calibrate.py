@@ -1,4 +1,5 @@
 import json
+from dataclasses import asdict
 
 import numpy as np
 import pytest
@@ -288,3 +289,7 @@ def test_an_unusual_source_is_exposed_when_it_is_held_out():
     assert d["flagged"] >= 3, d  # the 'odd' windows are flagged when their source is held out
     assert any(item["source"] == "D:odd-document" for item in cal.metrics["confirm_authorship"])
     assert not cal.gates_passed
+    flagged = [h for h in cal.held_out if h["kind"] == "human window flagged" and h["source"] == "odd-document"]
+    assert len(flagged) >= 3 and all(h["snippet"] and h["stratum"] == "D" for h in flagged)
+    saved = json.dumps(asdict(cal))
+    assert flagged[0]["snippet"][:40] not in saved  # snippets are for the local report only, never the model file
