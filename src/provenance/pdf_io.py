@@ -97,7 +97,7 @@ def _page_lines(page) -> list[str]:
         return []
 
 
-def pdf_paragraphs(path: str | Path, pages: Optional[str] = None) -> list[str]:
+def _extract_paragraphs(path: str | Path, pages: Optional[str] = None) -> list[str]:
     if overwrite_configuration is not None:
         try:
             overwrite_configuration(stream_parsing_work_maximum_count=50_000_000)
@@ -166,3 +166,31 @@ def pdf_paragraphs(path: str | Path, pages: Optional[str] = None) -> list[str]:
 
     cleaned = (re.sub(r"\s+", " ", p) for p in paragraphs)
     return [p for p in cleaned if len(p.split()) >= 6 and not _list_or_reference(p)]
+
+
+CACHE_VERSION = 1  # bump when the extraction or filtering rules change
+
+
+def pdf_paragraphs(path: str | Path, pages: Optional[str] = None) -> list[str]:
+    """Paragraphs of prose from a PDF. pypdf is slow on large files, so the result is cached beside the PDF."""
+    import hashlib
+    import json
+
+    path = Path(path)
+    try:
+        st = path.stat()
+        key = hashlib.sha1(f"{CACHE_VERSION}|{path.resolve()}|{st.st_size}|{st.st_mtime_ns}|{pages or ''}".encode()).hexdigest()[:20]
+        cache = path.parent / ".pdf_text_cache" / f"{path.stem[:40]}-{key}.json"
+    except OSError:
+        return _extract_paragraphs(path, pages)
+    try:
+        return json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    paragraphs = _extract_paragraphs(path, pages)
+    try:
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_text(json.dumps(paragraphs), encoding="utf-8")
+    except OSError:
+        pass  # a read-only folder just means no cache
+    return paragraphs
