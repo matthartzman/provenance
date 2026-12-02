@@ -337,3 +337,31 @@ def test_the_starter_marks_2022_24_mail_as_test_only():
 
     starter = Path(__file__).resolve().parents[1] / "docs" / "sources.starter.yaml"
     assert {s.id: s.role for s in load_specs(starter)}["mail-2022-2024"] == "test"
+
+
+def test_feature_cache_is_saved_during_a_long_run(tmp_path):
+    from provenance.calibrate import FeatureCache, build_rows
+    from provenance.corpus import Sample
+
+    path = tmp_path / "c.jsonl"
+    cache = FeatureCache(path, "x")
+    samples = [Sample("A", "s", 2019, f"text number {i} " * 30, 90, {}) for i in range(60)]
+    seen = []
+
+    def boom(done, total):
+        seen.append(path.exists() and len(path.read_text().splitlines()))
+        if done == 40:
+            raise KeyboardInterrupt
+
+    import provenance.calibrate as cal
+
+    orig = cal.extract_features
+    cal.extract_features = lambda *a, **k: {"v": 1.0}
+    try:
+        try:
+            build_rows(samples, [], [], None, None, cache, boom)
+        except KeyboardInterrupt:
+            pass
+    finally:
+        cal.extract_features = orig
+    assert len(path.read_text().splitlines()) >= 25
