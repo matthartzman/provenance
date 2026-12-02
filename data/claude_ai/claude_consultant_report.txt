@@ -1,0 +1,11 @@
+3.2 Current State Assessment: Procurement Operations
+
+The assessment reveals a procurement function that is capable but constrained by fragmented processes and limited visibility into spend. Interviews with twenty-two stakeholders and a review of eighteen months of transaction data point to several themes that merit attention.
+
+Process fragmentation. Purchasing activity is distributed across seven business units, each of which maintains its own approval thresholds and vendor lists. As a result, the organization purchases similar goods from multiple suppliers at inconsistent prices. Our analysis identified 340 vendors that supply overlapping categories, with unit price variation of up to 18 percent for comparable items.
+
+Limited spend visibility. Approximately 40 percent of spend is processed outside the central system, primarily through purchasing cards and manual requisitions. This limits the organization's ability to negotiate volume discounts and makes it difficult to enforce contract compliance. Finance leaders indicated that reconciling these transactions requires significant manual effort at month end.
+
+Capability gaps. While category managers demonstrate strong supplier knowledge, the team lacks consistent tools for analytics and forecasting. Training investment has been uneven, and several critical roles depend on a small number of experienced individuals.
+
+Implications. Taken together, these findings suggest a meaningful opportunity to consolidate suppliers, standardize approval workflows, and improve data quality. We estimate that a phased approach could yield savings of 6 to 9 percent of addressable spend within the first two years, subject to the assumptions outlined in Section 5.
