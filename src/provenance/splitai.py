@@ -45,6 +45,11 @@ def save_split(text: str, folder: Path, model: str, edit_level: str = "unedited"
             existing = {(r.get("file") or "").strip() for r in csv.DictReader(f)}
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", model).strip("-") or "ai"
     new_file = not manifest.is_file()
+    if not new_file:
+        raw = manifest.read_bytes()
+        if raw and not raw.endswith(b"\n"):
+            with open(manifest, "ab") as mf:
+                mf.write(b"\n")  # an earlier append may have left no line ending
     written: list[str] = []
     with open(manifest, "a", newline="", encoding="utf-8") as mf:
         w = csv.writer(mf)
