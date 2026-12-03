@@ -472,6 +472,8 @@ def calibrate(
         f"AUROC {m['auroc']['all']:.3f}   calibration error {m['ece']:.3f}   passage F1 {m['splice_f1']['smoothed']:.2f} "
         f"(unsmoothed {m['splice_f1']['unsmoothed']:.2f})"
     )
+    if m.get("recall_by_generator"):
+        console.print("Caught, by generator: " + ", ".join(f"{g} {v['rate']:.0%} of {v['windows']}" for g, v in m["recall_by_generator"].items()))
     if m.get("auroc_unseen_generator"):
         console.print("On a generator it never saw (AUROC): " + ", ".join(f"{g} {v:.2f}" for g, v in m["auroc_unseen_generator"].items()))
     for item in m["confirm_authorship"]:
