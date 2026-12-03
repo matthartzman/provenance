@@ -403,3 +403,13 @@ def test_lexicon_v2_structures():
     t = "Hi [Colleague's Name],\n1. Cybersecurity Strategy: what is *key*?\n- a bullet\n"
     f = lexicon_features(t, 20, lex)
     assert f["template_placeholder"] > 0 and f["numbered_item"] > 0 and f["markdown_emphasis"] > 0 and f["bullet_item"] > 0
+
+
+def test_cap_does_not_always_cut_the_last_sources():
+    from provenance.calibrate import cap_samples
+    from provenance.corpus import Sample
+
+    samples = [Sample("AI", f"file{i}", None, f"t{i}", 10, {}) for i in range(20)]
+    kept_last = [any(s.source_id == "file19" for s in cap_samples(samples, 5, seed)) for seed in range(30)]
+    assert any(kept_last) and not all(kept_last)
+    assert all(len(cap_samples(samples, 5, seed)) == 5 for seed in range(3))

@@ -581,8 +581,10 @@ def cap_samples(samples: list, cap: Optional[int], seed: int = 0) -> list:
         for v in by_source.values():
             rng.shuffle(v)
         picked = []
+        order = list(by_source.values())
         while len(picked) < cap:  # one from each source in turn, so no source dominates
-            for v in by_source.values():
+            rng.shuffle(order)  # a random order each round: otherwise the last sources are always the ones cut
+            for v in order:
                 if v and len(picked) < cap:
                     picked.append(v.pop())
         out += picked
