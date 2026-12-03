@@ -77,10 +77,12 @@ def save_split(text: str, folder: Path, model: str, edit_level: str = "unedited"
         w = csv.writer(mf)
         if new_file:
             w.writerow(["file", "model", "edit_level", "register"])
-        n = 1
+        # continue after the highest number already used for this model (files or manifest rows); nothing is a duplicate
+        pat = re.compile(rf"^{re.escape(safe)}_(\d+)\.txt$")
+        used = [int(m.group(1)) for name in list(existing) + [f.name for f in folder.glob(f"{safe}_*.txt")] if (m := pat.match(name))]
+        n = max(used, default=0)
         for part in parts:
-            while f"{safe}_{n:02d}.txt" in existing or (folder / f"{safe}_{n:02d}.txt").exists():
-                n += 1
+            n += 1
             name = f"{safe}_{n:02d}.txt"
             body, reg = strip_label(part)
             (folder / name).write_text(body + "\n", encoding="utf-8")
