@@ -1,0 +1,27 @@
+BOARD BRIEFING MEMORANDUM
+
+Subject: Proposal to outsource first-line customer support
+
+Purpose
+
+Management seeks the Board's guidance on a proposal to transfer first-line customer support, covering chat and email enquiries, to an external provider, while retaining a smaller internal team for complex cases.
+
+Background
+
+Our internal support function has 112 staff and costs $9.4 million a year. Volume has grown 35 percent in two years, and we have struggled to keep pace, with average first response time rising to nineteen hours against a target of four. Turnover in the team is 41 percent, which creates recurring training costs and a steady loss of experience.
+
+The Proposal
+
+Following a competitive process, management has identified a preferred provider with operations in the Philippines and Poland. The provider would handle roughly 70 percent of contacts, covering account questions, order tracking, and basic troubleshooting. Our internal team would shrink to about forty people and focus on escalations, retention, and high-value accounts.
+
+Financial Impact
+
+Annual cost under the proposal is estimated at $6.1 million, a saving of around $3.3 million, after a one-time transition cost of $2.4 million that includes severance. Service levels would be written into the contract, with penalties if response times or customer satisfaction scores fall below agreed thresholds.
+
+Risks
+
+The principal risk is quality. Customer satisfaction scores often dip in the first six months after an outsourcing transition, and our brand depends heavily on the service experience. There is also an employee impact. About seventy roles would be eliminated, and we would aim to redeploy around fifteen of these. Finally, there is dependence on a single provider, which we would address through exit provisions and a requirement to maintain documentation.
+
+Recommendation
+
+Management recommends a phased approach, beginning with email support in the first six months and extending to chat only if agreed quality targets are met. The Board is asked to endorse this approach and to indicate whether it would like to review the contract before signature.

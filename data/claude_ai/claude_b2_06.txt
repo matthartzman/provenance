@@ -1,0 +1,23 @@
+Section 5: Regulatory Change and Its Implications
+
+5.1 Summary of the Change
+
+From January of next year, the revised data retention rules will require financial services firms to keep transaction records for a minimum of seven years, up from five, and to make them retrievable within 48 hours of a regulator's request. The existing standard was retrieval within ten business days. Firms that fail to comply face fines of up to two percent of annual revenue.
+
+5.2 Current State of the Client
+
+We reviewed the client's records management practices through documentation and interviews with eight staff in compliance, IT, and operations. Three weaknesses stand out.
+
+First, retention periods are applied inconsistently. Of the five core systems we reviewed, two automatically purge records after five years, while the others rely on manual processes. We estimate that approximately 12 percent of records older than five years have already been deleted from the two automated systems.
+
+Second, retrieval is slow. In our test of twenty sample requests, the median time to produce a complete record was six business days, and four requests could not be completed at all because data were stored across systems that do not share identifiers.
+
+Third, responsibility is diffuse. No single person owns compliance with retention obligations, and the policy document has not been updated since 2019.
+
+5.3 Implications
+
+The client is not currently compliant and will not become so without investment. Our preliminary estimate of the cost of remediation is $2.2 million, covering storage, system changes, and a data inventory. The deadline leaves approximately nine months, which is tight but achievable if work begins immediately.
+
+5.4 Recommendations
+
+We recommend that the client suspend automated purging in the two affected systems at once, appoint an accountable executive, and commission a complete inventory of records by the end of the first quarter. We also advise early engagement with the regulator to discuss the records already lost, since voluntary disclosure is typically treated more favourably than discovery during an audit.

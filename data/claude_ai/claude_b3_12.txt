@@ -1,0 +1,25 @@
+Section 2: Organisational Restructuring Review
+
+2.1 Background
+
+Eighteen months ago, the client reorganised from a functional structure into four business units, each with its own profit and loss responsibility. The intention was to increase accountability and speed. We were asked to review whether these aims have been met and to recommend adjustments.
+
+2.2 Approach
+
+Our review combined analysis of decision times for a sample of 60 significant decisions, an employee survey with 1,240 responses, and interviews with 28 managers and executives.
+
+2.3 Findings
+
+The restructuring has delivered some of its intended benefits. Business unit leaders report greater clarity about their targets, and 71 percent of surveyed managers agree that they understand how their results are measured. Decisions that sit entirely within a business unit are now made in an average of nine days, compared with nineteen before.
+
+However, we found three significant problems.
+
+Duplication has grown. Each unit has built its own marketing, analytics, and finance teams. Headcount in these functions has risen by 23 percent, and we estimate the cost of duplication at approximately $11 million a year.
+
+Cross-unit work has become harder. Decisions that need agreement from more than one unit now take an average of thirty-four days, compared with twenty-two previously. Customers who buy from several units describe the experience as disjointed, and two major accounts have raised formal concerns about receiving multiple invoices and contacts.
+
+Finally, morale in shared functions has suffered. Staff who remained in central teams report unclear roles and a sense of being treated as a cost.
+
+2.4 Recommendations
+
+We do not recommend reversing the structure. Instead, we suggest consolidating analytics, finance operations, and marketing technology into a single shared service, with service agreements that make the costs visible to units. We also recommend naming an executive owner for each of the top twenty customers who buy across units. We expect these steps to recover about half of the duplication cost within a year, and to reduce cross-unit decision times to around twenty-five days.

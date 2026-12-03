@@ -1,0 +1,20 @@
+Subject: Supply chain delays on the Q1 orders
+
+Hi Dana,
+
+I wanted to give you a quick update before tomorrow's operations call, because the picture has changed since last week.
+
+Our main supplier in Penang has told us that the control boards for the 400 series will arrive about three weeks late. The cause is a shortage of a specific voltage regulator that several of their customers are competing for. They have not given us a firm date, only a range, and I would not plan around the optimistic end of it.
+
+Here is what this means for us. Roughly 60 percent of the January orders depend on those boards. If nothing changes, we will ship late on most of them, and a handful of our largest accounts have penalty clauses that start after ten business days. I have already asked Priya to pull the list so we can see exactly which contracts are exposed.
+
+I see three options. First, we can pay for air freight on the boards once they are available, which costs us about eleven thousand dollars per shipment but protects the delivery dates. Second, we can ask the two exposed customers whether they would accept partial shipments, with the remaining units following in February. Third, we can qualify the alternate regulator that engineering mentioned in November. That would take at least six weeks, so it will not help this quarter, but it would reduce the risk going forward.
+
+My recommendation is to do all three in sequence: open the conversations with customers this week, approve air freight for the first shipment only, and start the qualification work now so we are not in this position again in spring.
+
+I would like your approval on the air freight spend before Thursday, since the supplier needs an answer by then to hold our place in the queue. If you have concerns about the customer conversations, I am happy to handle the first calls myself.
+
+Let me know what you think, or grab me after the call.
+
+Thanks,
+Marcus

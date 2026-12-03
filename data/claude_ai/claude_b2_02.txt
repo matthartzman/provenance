@@ -1,0 +1,17 @@
+MEMORANDUM
+
+To: All Employees
+From: Chief Information Security Officer
+Subject: Security incident affecting customer account data
+
+On Tuesday evening, our security team detected unauthorised access to one of our customer databases. We have contained the incident, and I want to tell you what we know, what we do not yet know, and what we are asking of you.
+
+What happened. An attacker used a stolen credential belonging to a third-party contractor to access a reporting database. The access lasted approximately nineteen hours before our monitoring flagged unusual activity. We disabled the account immediately and have since rotated all related credentials. The affected system held names, email addresses, and order histories for about 38,000 customers. It did not hold payment card numbers, passwords, or government identifiers, and our review so far has found no evidence that those systems were reached.
+
+What we do not know. We are still determining how much data was actually copied, as opposed to simply viewable. An outside forensics firm began work yesterday and we expect an initial report within ten days. We will update this memo when we have it.
+
+What we are doing. We have notified our regulators in line with our legal obligations and will write to affected customers by the end of the week. We are offering them twelve months of credit monitoring at no cost. Our team is also reviewing all contractor access across the company and will require multi-factor authentication for every external account by the end of the month.
+
+What we need from you. Please do not discuss this incident outside the company, and refer any questions from customers, journalists, or partners to the Communications team. If you notice anything unusual, such as unexpected login prompts or suspicious messages that refer to the incident, report it to the security desk straight away. Please also be alert to phishing, which often rises after news of a breach.
+
+I recognise that this is unsettling. The response so far has been strong, and I am grateful to the teams who worked through the night. I will continue to keep you informed.

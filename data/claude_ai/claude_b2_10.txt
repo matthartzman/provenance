@@ -1,0 +1,13 @@
+How We Read Customer Complaints Differently
+
+For years, our customer complaints were handled like a fire drill. A message arrived, someone replied, and if it was serious, someone more senior replied again. We tracked how quickly we responded and whether the customer said thank you. We did not track very much else.
+
+The problem became obvious when a new analyst joined our team and asked a question nobody had considered. What were people actually complaining about? She spent three weeks reading roughly 4,000 complaints from the previous year and sorting them into categories. The results were surprising.
+
+We had assumed that most complaints were about product defects. In fact, only about a fifth were. Nearly a third were about billing, and most of those were not mistakes at all but customers who did not understand a charge. Another quarter concerned delivery, usually a missing update rather than a late parcel. When we looked closer, the great majority of angry messages contained the same sentence in some form: "I did not know."
+
+That changed our view of what a complaint is. It is not mainly a record of failure. It is a record of confusion, and confusion is often cheaper to fix than failure. We rewrote the billing statement so that every charge had a one-line explanation. We added proactive delivery messages at three points in the journey. Neither change required new technology, and together they cost less than a single month of our contact center budget.
+
+Within two quarters, complaint volume fell by 28 percent. More interesting, the complaints we still received were more serious, which meant our team could spend its time on the cases that really needed attention.
+
+My advice is simple. Do not just count the complaints you receive. Read them, sort them, and ask what the customer needed to know that they did not. You may find that the most useful information in your business is already sitting in an inbox that nobody opens.

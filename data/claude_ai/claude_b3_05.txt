@@ -1,0 +1,13 @@
+Chapter 8: When Quality Control Fails
+
+Most companies believe they have a quality control system. They have inspectors, checklists, and standards. They produce reports that show defect rates falling or holding steady. And then one day a serious problem reaches a customer, and everyone is astonished that the system did not catch it.
+
+The astonishment is understandable, but it rests on a misunderstanding about what quality control actually does. An inspection system tells you about the things you decided to look for. It cannot tell you about the things you did not think of, and it cannot tell you whether the people doing the inspecting are telling the truth about what they find.
+
+Take the case of a food packaging firm that supplied several large grocery chains. For years its audits had been clean. Then a customer discovered that a batch of sealed trays had been shipped with seals that failed under moderate pressure, and the company had to recall nearly two million units. An investigation found that the seal test had been carried out as required. The problem was that the test was conducted on the first tray after each shift change, when the machine was freshly adjusted, and not later in the shift, when it drifted. The test was real. It simply measured the wrong moment.
+
+There was a second, more troubling finding. Several operators had noticed that seals were weaker late in the shift. They had not said anything. One explained that raising a concern would have stopped the line, and stopping the line was something supervisors discouraged. The information existed. The organisation had arranged itself so that it did not travel.
+
+This pattern is common. Quality failures are rarely caused by a lack of rules. They arise when the pressure to meet output targets outweighs the incentive to report a problem, and when the people closest to the process are not invited to say what they see.
+
+Fixing this requires two kinds of change. The technical one is to review what is being measured and when, and to ask where a failure could hide. The cultural one is harder. Leaders must make it safe, and even rewarding, to stop a line. A quality system is only as good as the willingness of the people within it to tell the truth.

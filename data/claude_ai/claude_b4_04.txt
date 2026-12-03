@@ -1,0 +1,15 @@
+Four Months Late: What a Delayed Launch Taught Us
+
+We told the world our new scheduling app would launch on June 1. It launched on October 4. This post is an attempt to explain what happened, partly for our own benefit and partly because I suspect many teams will recognise the story.
+
+The delay did not come from one big failure. It came from a series of decisions that each looked reasonable at the time. In March, we found that the calendar sync worked well with two major providers but behaved oddly with a third. We decided to fix it, which took three weeks. In April, a few beta users asked for a feature to share schedules with people outside their organisation. We decided to add it, since it seemed essential and not very hard. It was harder than we thought. In May, a security review turned up two issues that had to be fixed before we could responsibly go live.
+
+None of these choices was foolish. Taken together, they pushed our date by months. The real error was that we never stopped to ask what the launch actually required. We had a long list of things we wanted, and we had no clear line between those we needed and those we merely preferred.
+
+When we finally did draw that line, in July, the list got much shorter. We cut external sharing, postponed two integrations, and stopped working on a redesign of the settings page. The product that shipped in October was smaller than the one we had imagined in March, and, to our surprise, almost nobody noticed.
+
+There was a cost to the delay beyond the calendar. We lost a partner who had planned a joint announcement, and the team was tired. Trust takes longer to rebuild than code does.
+
+Here is what we do now. We write down, before work begins, the three things that must be true for the launch to count, and we treat everything else as optional. We also review the date every two weeks, out loud, with someone whose job is to ask whether it is still believable.
+
+Late launches are not rare. What matters is whether you learn something from them, and whether you are honest with your customers on the way.

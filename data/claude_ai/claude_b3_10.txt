@@ -1,0 +1,15 @@
+The Day We Priced Everything at Ten Percent
+
+Last Tuesday at 6:40 in the morning, a pricing update went out on our website with an error. A formula in the spreadsheet that fed our product catalogue had been changed the night before, and instead of applying a ten percent discount to a small set of promotional items, it set the price of nearly 800 products to ten percent of their normal value. Our online store was effectively giving things away.
+
+It took us fifty-one minutes to notice. In that time we received 1,340 orders, and a few of them were large. One customer had bought thirty of our most expensive espresso machines. By the time an alert from the customer service team reached the right person, our systems had logged a quarter of a million dollars in orders at prices that made no sense.
+
+I would like to tell you what we did, because I think the response mattered more than the error.
+
+First, we stopped the problem. We took the site into maintenance mode, restored the previous catalogue, and put a hold on all fulfilment. That took about twenty minutes. Second, we decided, as a leadership team, that we would not simply cancel the orders and hide behind a terms-of-service clause. Technically we could have done that. But we also knew that many customers were not trying to take advantage of us, and that thousands of them had seen a bargain and clicked a button.
+
+So we honoured a limited version. We cancelled all orders above $500 in the mispriced items and refunded them in full, with a clear apology and a discount code. For smaller orders, we fulfilled them at the mistaken price, absorbing a loss of around $38,000. It was not cheap, but the goodwill has been remarkable.
+
+The technical lessons are straightforward. We now require two people to approve any change to pricing data, and we have added an automatic check that stops a price from going live if it differs from the previous price by more than forty percent.
+
+The broader lesson is about how mistakes test a company. A small error became an opportunity to show what we value. I would rather pay for that lesson once than pretend it did not happen.
