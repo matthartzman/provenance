@@ -216,6 +216,7 @@ def generate_ai(
     list_models: bool = typer.Option(False, "--list-models", help="Show the models installed in Ollama and stop."),
     folder: Path = typer.Option(Path("calibration/ai"), help="Where to save them."),
     seed: int = typer.Option(0, help="Change this to get different topics when you run it again."),
+    timeout: float = typer.Option(900, help="Seconds to wait for one sample (slow CPUs and big models need more)."),
     yes: bool = typer.Option(False, "--yes", help="Do not ask before generating."),
 ) -> None:
     """Make AI-written calibration text from generic topic prompts. No text of yours is used."""
@@ -256,13 +257,13 @@ def generate_ai(
     if not yes and not typer.confirm("Continue?"):
         raise typer.Exit(0)
     try:
-        complete = ollama_completer(model, host) if backend == "ollama" else anthropic_completer(model)
+        complete = ollama_completer(model, host, timeout=timeout) if backend == "ollama" else anthropic_completer(model)
     except ImportError:
         console.print("[red]FAIL[/red] run `uv sync --extra api` to install the Anthropic library")
         raise typer.Exit(1)
     try:
-        with console.status("Generating (one sample at a time)..."):
-            written = generate(folder, count, complete, model, seed)
+        with console.status("Generating (one sample at a time)...") as status:
+            written = generate(folder, count, complete, model, seed, progress=lambda i, n: status.update(f"Generating sample {i + 1} of {n} with {model}..."))
     except OllamaError as exc:
         console.print(f"[red]FAIL[/red] {exc}")
         raise typer.Exit(1)

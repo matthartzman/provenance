@@ -85,6 +85,7 @@ def generate(
     model: str,
     seed: int = 0,
     retries: int = 2,
+    progress: Optional[Callable[[int, int], None]] = None,
 ) -> list[Path]:
     """Write ``n`` generated files to ``folder`` using ``complete(prompt) -> text``; extend the manifest.
 
@@ -101,11 +102,16 @@ def generate(
         if new:
             w.writerow(["file", "model", "edit_level", "register"])
         for i, req in enumerate(build_requests(n, seed)):
-            text = complete(req["prompt"]).strip()
-            for _ in range(retries):
-                if len(text.split()) >= MIN_WORDS:
-                    break
-                text = complete(req["prompt"] + f" It must be at least {MIN_WORDS + 50} words long.").strip()
+            if progress:
+                progress(i, n)
+            try:
+                text = complete(req["prompt"]).strip()
+                for _ in range(retries):
+                    if len(text.split()) >= MIN_WORDS:
+                        break
+                    text = complete(req["prompt"] + f" It must be at least {MIN_WORDS + 50} words long.").strip()
+            except OllamaError as exc:
+                raise OllamaError(f"{exc} Stopped after {len(written)} of {n} samples; those {len(written)} are saved. Run it again to add more.") from exc
             path = folder / f"gen-{start + i + 1:03d}.txt"
             path.write_text(text + "\n", encoding="utf-8")
             w.writerow([path.name, model, "unedited", req["register"]])
@@ -154,7 +160,7 @@ def ollama_models(host: str = "http://localhost:11434", timeout: float = 10) -> 
         raise OllamaError(f"cannot reach Ollama at {host}: {exc}") from exc
 
 
-def ollama_completer(model: str, host: str = "http://localhost:11434", temperature: float = 0.8, timeout: float = 600):
+def ollama_completer(model: str, host: str = "http://localhost:11434", temperature: float = 0.8, timeout: float = 900):
     """A ``complete`` function backed by a local Ollama server (no key, nothing leaves your PC)."""
     url = host.rstrip("/") + "/api/chat"
     counter = {"n": 0}
@@ -166,18 +172,30 @@ def ollama_completer(model: str, host: str = "http://localhost:11434", temperatu
                 "model": model,
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
+                "keep_alive": "30m",  # keep the model in memory between samples
                 "options": {"temperature": temperature, "seed": counter["n"]},
             }
         ).encode()
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                data = json.load(r)
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:200]
-            raise OllamaError(f"Ollama refused the request ({exc.code}): {detail}") from exc
-        except (urllib.error.URLError, OSError) as exc:
-            raise OllamaError(f"cannot reach Ollama at {host}: {exc}") from exc
+        data = None
+        for attempt in (1, 2):  # a timeout is retried once: the first request also loads the model
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    data = json.load(r)
+                break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", "replace")[:200]
+                raise OllamaError(f"Ollama refused the request ({exc.code}): {detail}") from exc
+            except (urllib.error.URLError, OSError) as exc:
+                reason = getattr(exc, "reason", exc)
+                if isinstance(reason, TimeoutError) or isinstance(exc, TimeoutError) or "timed out" in str(exc):
+                    if attempt == 2:
+                        raise OllamaError(
+                            f"{model} did not answer within {int(timeout)} seconds, twice. Ollama is reachable, but the model is too slow here "
+                            "(or still loading, or another model is holding memory). Try --timeout 1800, or close other programs."
+                        ) from exc
+                    continue
+                raise OllamaError(f"cannot reach Ollama at {host}: {exc}") from exc
         text = tidy((data.get("message") or {}).get("content", ""))
         if len(text.split()) < 40:
             raise OllamaError(f"{model} returned almost no text; try another model")
