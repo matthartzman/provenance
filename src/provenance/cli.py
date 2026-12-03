@@ -416,7 +416,7 @@ def calibrate(
         "Windows by stratum: " + ", ".join(f"{k} {v['windows']} ({v['words']:,} words)" for k, v in sorted(s["strata"].items()))
     )
     if max_per_stratum:
-        c.own, c.other, c.ai, c.test = (cap_samples(x, max_per_stratum, seed) for x in (c.own, c.other, c.ai, c.test))
+        c.own, c.other, c.test = (cap_samples(x, max_per_stratum, seed) for x in (c.own, c.other, c.test))  # AI windows are few and are never capped
         console.print(f"Using at most {max_per_stratum} windows per stratum (drawn evenly across sources; the same seed gives the same draw).")
     scorer = None
     if not no_model:
