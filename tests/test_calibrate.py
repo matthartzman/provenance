@@ -365,3 +365,17 @@ def test_feature_cache_is_saved_during_a_long_run(tmp_path):
     finally:
         cal.extract_features = orig
     assert len(path.read_text().splitlines()) >= 25
+
+
+def test_generator_weights_balance_generators():
+    import numpy as np
+
+    from provenance.calibrate import generator_weights
+
+    y = np.array([0, 0] + [1] * 6)
+    models = np.array(["", ""] + ["big"] * 4 + ["small"] * 2)
+    w = generator_weights(y, models)
+    assert w[0] == w[1] == 1
+    assert abs(w[2:6].sum() - w[6:].sum()) < 1e-9  # each generator carries the same total weight
+    assert abs(w[2:].sum() - 6) < 1e-9
+    assert (generator_weights(y, np.array([""] * 8)) == 1).all()

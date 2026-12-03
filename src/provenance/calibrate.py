@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections import defaultdict
+from collections import defaultdict, Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -266,11 +266,30 @@ def _matrix(rows, names, impute=None):
     return np.where(np.isnan(X), impute, X), impute
 
 
-def _fit(X, y):
+def generator_weights(y, models) -> np.ndarray:
+    """Weights that let every AI generator count equally, however many windows it has.
+
+    Without this, the many windows from small local models drown out the few from ChatGPT, Claude or Gemini.
+    AI windows share the same total weight as before; human windows stay at 1.
+    """
+    w = np.ones(len(y))
+    if models is None:
+        return w
+    pos = np.asarray(y) == 1
+    names = [m if m else "(unknown)" for m in np.asarray(models)[pos]]
+    counts = Counter(names)
+    if len(counts) < 2:
+        return w
+    raw = np.array([1.0 / counts[n] for n in names])
+    w[pos] = raw * (pos.sum() / raw.sum())
+    return w
+
+
+def _fit(X, y, models=None):
     mean, scale = X.mean(axis=0), X.std(axis=0)
     scale = np.where(scale < 1e-9, 1.0, scale)
     lr = LogisticRegression(C=0.5, class_weight="balanced", max_iter=2000)
-    lr.fit((X - mean) / scale, y)
+    lr.fit((X - mean) / scale, y, sample_weight=generator_weights(y, models))
     return mean, scale, lr
 
 
@@ -345,6 +364,7 @@ def fit_and_evaluate(
         )
     names = _names(trained)
     X, impute = _matrix(trained, names)
+    models = np.array([r.model for r in trained])
     groups = np.array([f"{r.stratum}:{r.group}" for r in trained])
     n_groups = len(set(groups))
     k = min(folds, n_groups, int((y == 1).sum()), int((y == 0).sum()))
@@ -354,7 +374,7 @@ def fit_and_evaluate(
     oof = np.zeros(len(y))
     fold = np.zeros(len(y), dtype=int)
     for fi, (tr, te) in enumerate(StratifiedGroupKFold(n_splits=k, shuffle=True, random_state=seed).split(X, y, groups)):
-        mean, scale, lr = _fit(X[tr], y[tr])
+        mean, scale, lr = _fit(X[tr], y[tr], models[tr])
         oof[te] = lr.decision_function((X[te] - mean) / scale)
         fold[te] = fi
     iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(oof, y)
@@ -396,11 +416,10 @@ def fit_and_evaluate(
             fpr[label] = {"windows": int(m.sum()), "flagged": flagged, "rate": float(flagged / m.sum()), "upper95": wilson_upper(flagged, int(m.sum()))}
     metrics["false_flags"] = fpr
     ai_levels = {lv: np.array([r.edit_level == lv for r in trained]) & (y == 1) for lv in ("unedited", "light")}
-    final_mean, final_scale, final_lr = _fit(X, y)
+    final_mean, final_scale, final_lr = _fit(X, y, models)
     metrics["recall"] = {
         lv: {"windows": int(m.sum()), "rate": float(flag_cf[m].mean())} for lv, m in ai_levels.items() if m.any()
     }
-    models = np.array([r.model for r in trained])
     by_model = {}
     for name in sorted({x for x in models[y == 1] if x}):
         m = (models == name) & (y == 1)
@@ -435,7 +454,7 @@ def fit_and_evaluate(
         held = np.array([r.model == gen for r in trained]) & (y == 1)
         if held.sum() < 3 or (held.sum() == (y == 1).sum()):
             continue
-        mean, scale, lr = _fit(X[~held], y[~held])
+        mean, scale, lr = _fit(X[~held], y[~held], models[~held])
         s_gen = lr.decision_function((X[held] - mean) / scale)
         lomo[gen] = float(roc_auc_score(np.r_[np.zeros(int((y == 0).sum())), np.ones(int(held.sum()))], np.r_[oof[y == 0], s_gen]))
     if lomo:
