@@ -43,3 +43,12 @@ def test_label_line_is_removed_and_used_for_register(tmp_path):
     assert not (tmp_path / "m_01.txt").read_text().startswith("Document")
     rows = (tmp_path / "manifest.csv").read_text().splitlines()
     assert rows[1].endswith("a blog post") and rows[2].endswith("a chapter of a business book")
+
+
+def test_numbering_continues_after_the_highest_existing_file(tmp_path):
+    d = " ".join(["word"] * 130)
+    (tmp_path / "m_05.txt").write_text("old")  # a gap below it (m_01 to m_04) is not filled
+    got = save_split(f"{d}\n====\n{d}", tmp_path, "m")
+    assert got == ["m_06.txt", "m_07.txt"]
+    assert "m_05.txt" in (tmp_path / "m_05.txt").name  # the existing file is untouched
+    assert (tmp_path / "m_05.txt").read_text() == "old"
