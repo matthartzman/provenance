@@ -395,6 +395,7 @@ def calibrate(
     folds: int = typer.Option(5, help="Cross-validation folds."),
     max_per_stratum: Optional[int] = typer.Option(None, help="Use at most this many windows per stratum (even across sources). 300 is a good first run."),
     seed: int = typer.Option(0),
+    window_words: int = typer.Option(150, help="Words per scored window. Longer windows (for example 300) separate AI from human text better; the scan then uses the same size."),
 ) -> None:
     """Fit calibrated scores on your writing, set the 1% threshold, and test the milestone gates."""
     import json
@@ -410,7 +411,7 @@ def calibrate(
         console.print(f"[red]FAIL[/red] {sources} not found: copy docs/sources.starter.yaml there and edit it")
         raise typer.Exit(1)
     with console.status("Reading sources..."):
-        c = collect(sources)
+        c = collect(sources, window_words=window_words)
     s = summarize(c)
     console.print(
         "Windows by stratum: " + ", ".join(f"{k} {v['windows']} ({v['words']:,} words)" for k, v in sorted(s["strata"].items()))
@@ -432,7 +433,7 @@ def calibrate(
         task = bar.add_task("Computing features (cached for next time)", total=None)
         rows = build_rows(c.own, c.other, c.ai, scorer, lex, fc, lambda d, t: bar.update(task, total=t, completed=d), test=c.test)
     try:
-        cal = fit_and_evaluate(rows, model if scorer else None, lex.version, folds=folds, seed=seed)
+        cal = fit_and_evaluate(rows, model if scorer else None, lex.version, folds=folds, seed=seed, window_words=window_words)
     except CalibrationError as exc:
         console.print(f"[red]FAIL[/red] {exc}")
         raise typer.Exit(1)
@@ -536,6 +537,7 @@ def scan(
         except ScorerUnavailable as exc:
             console.print(f"[yellow]Surprisal skipped:[/yellow] {exc}")
     cfg = SegmentConfig(
+        window_words=cal.window_words if cal else 150,  # the scan uses the window size the calibration was made with
         grid_cell_min_words=grid_min_words,
         include_titles=tuple(include_section or ()),
         exclude_titles=tuple(exclude_section or ()),

@@ -82,7 +82,7 @@ def _resolve(raw: str, sources_file: Path) -> Path:
     return Path.cwd() / p
 
 
-def collect(sources_file: str | Path) -> Collected:
+def collect(sources_file: str | Path, window_words: int = 150) -> Collected:
     sources_file = Path(sources_file)
     out = Collected()
     dupes = NearDuplicateIndex()
@@ -105,7 +105,7 @@ def collect(sources_file: str | Path) -> Collected:
         elif spec.kind == "email-export":
             files = sorted(path.glob("*.mbox")) if path.is_dir() else [path]
             for f in files:
-                m = load_mail(f, spec.stratum, spec.date_from, spec.date_limit, spec.my_addresses)
+                m = load_mail(f, spec.stratum, spec.date_from, spec.date_limit, spec.my_addresses, window_words=window_words)
                 keep_own(m.samples, spec.role)
                 for reason, n in m.skipped.items():
                     out.skipped.append((f"{spec.id}: {n} messages", reason))
@@ -113,7 +113,7 @@ def collect(sources_file: str | Path) -> Collected:
             files = sorted(p for p in path.rglob("*.docx") if not p.name.startswith("~$")) if path.is_dir() else [path]
             for f in files:
                 try:
-                    samples = load_own_docx(f, spec.only, stratum=spec.stratum)
+                    samples = load_own_docx(f, spec.only, window_words=window_words, stratum=spec.stratum)
                 except Exception as exc:  # a damaged file is reported, not fatal
                     out.skipped.append((f.name, f"unreadable: {exc}"))
                     continue
@@ -121,11 +121,11 @@ def collect(sources_file: str | Path) -> Collected:
                     out.skipped.append((f.name, "fewer than 150 usable words" + (" in italics" if spec.only else "")))
                 keep_own(samples, spec.role)
         elif spec.kind == "other-human-folder":
-            c = load_other_corpus(path, max_year=spec.max_year)
+            c = load_other_corpus(path, max_year=spec.max_year, window_words=window_words)
             out.other += c.samples
             out.skipped += [(f"{spec.id}: {n}", r) for n, r in c.skipped]
         elif spec.kind == "ai-folder":
-            c = load_ai_corpus(path)
+            c = load_ai_corpus(path, window_words=window_words)
             out.ai += c.samples
             out.skipped += [(f"{spec.id}: {n}", r) for n, r in c.skipped]
         else:

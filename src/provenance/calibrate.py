@@ -195,6 +195,7 @@ class CalibratedModel:
     gates: dict = field(default_factory=dict)
     counts: dict = field(default_factory=dict)
     created: str = ""
+    window_words: int = 150
 
     @property
     def gates_passed(self) -> bool:
@@ -372,7 +373,8 @@ def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = 
 
 
 def fit_and_evaluate(
-    rows: list[Row], surprisal_model: Optional[str], lexicon_version: int, folds: int = 5, seed: int = 0, stay: float = 0.8
+    rows: list[Row], surprisal_model: Optional[str], lexicon_version: int, folds: int = 5, seed: int = 0, stay: float = 0.8,
+    window_words: int = 150,
 ) -> CalibratedModel:
     trained = [r for r in rows if r.label is not None]
     y = np.array([r.label for r in trained])
@@ -543,6 +545,7 @@ def fit_and_evaluate(
         version=1,
         surprisal_model=surprisal_model,
         lexicon_version=lexicon_version,
+        window_words=window_words,
         feature_names=names,
         impute=impute.tolist(),
         mean=final_mean.tolist(),

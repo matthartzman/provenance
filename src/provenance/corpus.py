@@ -81,6 +81,18 @@ def _windows_from_pdf(path: Path, window_words: int, pages: Optional[str] = None
     return [] if insufficient else ["\n".join(g) for g in groups]
 
 
+def _paragraphs_from_file(path: Path, pages: Optional[str] = None) -> list[str]:
+    """The prose paragraphs of a file, for pooling several short documents into longer windows."""
+    suffix = path.suffix.lower()
+    if suffix == ".docx":
+        seg = segment(load(path), SegmentConfig())
+        return [p for w in seg.windows for p in w.paragraphs]
+    if suffix == ".pdf":
+        return pdf_paragraphs(path, pages)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return [normalise(p) for p in re.split(r"\n\s*\n", text) if len(p.split()) >= 3]
+
+
 def _windows_from_file(path: Path, window_words: int, pages: Optional[str] = None) -> list[str]:
     suffix = path.suffix.lower()
     if suffix == ".docx":
@@ -162,6 +174,7 @@ def load_own_docx(path: str | Path, only: Optional[str] = None, window_words: in
 
 
 EDIT_LEVELS = ("unedited", "light", "heavy")
+POOL_AI_ABOVE = 150  # with longer windows, documents of one generator are pooled (most are shorter than the window)
 
 
 def load_ai_corpus(folder: str | Path, window_words: int = 150) -> OtherCorpus:
@@ -178,6 +191,7 @@ def load_ai_corpus(folder: str | Path, window_words: int = 150) -> OtherCorpus:
         return out
     with open(manifest, newline="", encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
+    pooled: dict[tuple, list[str]] = {}  # long windows: short AI documents are pooled per generator, edit level and register type
     for row in rows:
         name = (row.get("file") or "").strip()
         level = (row.get("edit_level") or "").strip().lower()
@@ -190,6 +204,15 @@ def load_ai_corpus(folder: str | Path, window_words: int = 150) -> OtherCorpus:
             out.skipped.append((name, f"unsupported type {path.suffix or '(none)'}"))
         elif level not in EDIT_LEVELS:
             out.skipped.append((name, f"edit_level must be one of {', '.join(EDIT_LEVELS)}"))
+        elif window_words > POOL_AI_ABOVE:
+            try:
+                paras = _paragraphs_from_file(path, row.get("pages"))
+            except (DocxIntegrityError, PdfUnreadable) as exc:
+                out.skipped.append((name, f"cannot read: {exc}"))
+                continue
+            reg = row.get("register", "")
+            kind = "email" if "email" in reg.lower() else "formal"
+            pooled.setdefault((row.get("model", ""), level, kind), []).append((name, reg, paras))
         else:
             try:
                 texts = _windows_from_file(path, window_words, row.get("pages"))
@@ -200,4 +223,14 @@ def load_ai_corpus(folder: str | Path, window_words: int = 150) -> OtherCorpus:
                 out.skipped.append((name, f"fewer than {window_words} usable words"))
             for t in texts:
                 out.samples.append(Sample("AI", name, None, t, len(t.split()), {"edit_level": level, "model": row.get("model", ""), "register": row.get("register", "")}))
+    for (model, level, kind), docs in pooled.items():
+        paragraphs = [p for _, _, paras in docs for p in paras]
+        groups, insufficient = pool_into_windows(paragraphs, lambda p: len(p.split()), window_words)
+        if insufficient:
+            out.skipped.append((f"{model} {level} {kind}: {len(docs)} files", f"fewer than {window_words} usable words in total"))
+            continue
+        reg = docs[0][1] if kind == "email" else ""
+        for k, g in enumerate(groups, 1):
+            t = "\n".join(g)
+            out.samples.append(Sample("AI", f"{model}:{level}:{kind}#{k}", None, t, len(t.split()), {"edit_level": level, "model": model, "register": reg or "formal documents"}))
     return out
