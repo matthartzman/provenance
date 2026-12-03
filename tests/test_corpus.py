@@ -94,3 +94,33 @@ def test_short_headed_sections_are_pooled_for_calibration(tmp_path):
     from provenance.segment import segment
 
     assert all(w.insufficient for w in segment(load(path)).windows)
+
+
+def test_ai_documents_are_pooled_into_long_windows(tmp_path):
+    from provenance.corpus import load_ai_corpus
+
+    rows = ["file,model,edit_level,register"]
+    for i in range(6):
+        (tmp_path / f"m_{i}.txt").write_text("\n\n".join(" ".join(["alpha"] * 55) for _ in range(4)))  # 220 words each
+        rows.append(f"m_{i}.txt,mm,unedited,a blog post")
+    (tmp_path / "manifest.csv").write_text("\n".join(rows) + "\n")
+    short = load_ai_corpus(tmp_path, window_words=150)
+    assert len(short.samples) == 6 and all(s.source_id.endswith(".txt") for s in short.samples)
+    long = load_ai_corpus(tmp_path, window_words=300)
+    assert len(long.samples) >= 3 and all(s.words >= 300 and s.source_id.startswith("mm:unedited:formal#") for s in long.samples)
+    assert all(s.meta["model"] == "mm" and s.meta["edit_level"] == "unedited" for s in long.samples)
+
+
+def test_old_calibration_files_load_with_the_default_window_size(tmp_path):
+    import dataclasses
+    import json
+
+    from provenance.calibrate import CalibratedModel
+
+    fields = {f.name for f in dataclasses.fields(CalibratedModel)}
+    assert "window_words" in fields
+    data = {f.name: ([] if "list" in str(f.type) else {} if "dict" in str(f.type) else 0) for f in dataclasses.fields(CalibratedModel) if f.name != "window_words" and f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING}
+    data["surprisal_model"] = None
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(data))
+    assert CalibratedModel.load(path).window_words == 150
