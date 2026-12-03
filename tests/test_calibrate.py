@@ -379,3 +379,27 @@ def test_generator_weights_balance_generators():
     assert abs(w[2:6].sum() - w[6:].sum()) < 1e-9  # each generator carries the same total weight
     assert abs(w[2:].sum() - 6) < 1e-9
     assert (generator_weights(y, np.array([""] * 8)) == 1).all()
+
+
+def test_cache_holds_only_model_scores_so_lexicon_edits_stay_free(tmp_path):
+    import provenance.calibrate as cal
+    from provenance.corpus import Sample
+    from provenance.signals.lexicon import load_lexicon
+
+    lex = load_lexicon()
+    text = "It is imperative that we leverage a robust framework. " * 12
+    cache = cal.FeatureCache(tmp_path / "c.jsonl", "m|lex1")
+    cache.put(text, {"surp:nll_mean": 1.5, "lex:stale_category": 9.0, "sty:sent_len_mean": 1.0})
+    rows = cal.build_rows([Sample("A", "s", 2019, text, 100, {})], [], [], None, lex, cache)
+    f = rows[0].feats
+    assert f["surp:nll_mean"] == 1.5 and "lex:stale_category" not in f
+    assert f["lex:ai_vocabulary"] > 0 and f["lex:stock_transitions"] > 0
+
+
+def test_lexicon_v2_structures():
+    from provenance.signals.lexicon import lexicon_features, load_lexicon
+
+    lex = load_lexicon()
+    t = "Hi [Colleague's Name],\n1. Cybersecurity Strategy: what is *key*?\n- a bullet\n"
+    f = lexicon_features(t, 20, lex)
+    assert f["template_placeholder"] > 0 and f["numbered_item"] > 0 and f["markdown_emphasis"] > 0 and f["bullet_item"] > 0

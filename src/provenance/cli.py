@@ -400,7 +400,7 @@ def calibrate(
 
     from rich.progress import Progress
 
-    from .calibrate import CalibrationError, FeatureCache, build_rows, cap_samples, fit_and_evaluate
+    from .calibrate import CACHE_LEXICON_SALT, CalibrationError, FeatureCache, build_rows, cap_samples, fit_and_evaluate
     from .signals.lexicon import load_lexicon
     from .signals.surprisal import HFScorer, ScorerUnavailable
     from .sources import collect, summarize
@@ -426,7 +426,7 @@ def calibrate(
             console.print(f"[red]FAIL[/red] {exc} (or pass --no-model)")
             raise typer.Exit(1)
     lex = load_lexicon()
-    fc = FeatureCache(cache, salt=f"{model if scorer else 'none'}|lex{lex.version}")
+    fc = FeatureCache(cache, salt=f"{model if scorer else 'none'}|lex{CACHE_LEXICON_SALT}")
     with Progress(console=console) as bar:
         task = bar.add_task("Computing features (cached for next time)", total=None)
         rows = build_rows(c.own, c.other, c.ai, scorer, lex, fc, lambda d, t: bar.update(task, total=t, completed=d), test=c.test)
