@@ -75,6 +75,20 @@ class CalibrationError(ValueError):
 # ------------------------------------------------------------------ features
 
 
+CACHE_LEXICON_SALT = 1  # fixed on purpose: only the language-model scores are cached, so lexicon edits never invalidate it
+
+
+def cheap_features(text: str, lexicon: Lexicon) -> dict[str, Optional[float]]:
+    """Style and lexicon numbers: pure text statistics, recomputed on every run (fast)."""
+    spans = text_sentence_spans(text)
+    sentences = [text[s:e] for s, e in spans]
+    out: dict[str, Optional[float]] = {f"sty:{k}": v for k, v in style_features(text, sentences).items()}
+    words = len(text.split())
+    for k, v in lexicon_features(text, words, lexicon).items():
+        out[f"lex:{k}"] = v
+    return out
+
+
 def extract_features(text: str, scorer: Optional[Scorer], lexicon: Lexicon) -> dict[str, Optional[float]]:
     """Every number the tool uses for one window, with prefixes surp:, lex:, sty:."""
     spans = text_sentence_spans(text)
@@ -336,6 +350,9 @@ def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = 
     rows = []
     for i, (s, kind) in enumerate(todo):
         feats = cache.get(s.text) if cache else None
+        if feats is not None:
+            # only the language-model scores come from the cache; style and lexicon numbers are always fresh
+            feats = {**{k: v for k, v in feats.items() if k.startswith("surp:")}, **cheap_features(s.text, lexicon)}
         if feats is None:
             feats = extract_features(s.text, scorer, lexicon)
             if cache:

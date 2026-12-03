@@ -2,7 +2,7 @@
 # many of these too. Counts become rates per 1,000 words, and Milestone 3 learns how much
 # each category matters against YOUR own writing (a phrase you use often gets no weight).
 # Review this list every quarter and add phrases you see in real AI output.
-version: 1
+version: 2
 
 phrases:
   ai_vocabulary:
@@ -31,6 +31,21 @@ phrases:
     - harness the power
     - in the realm of
     - a deeper understanding
+    - robust
+    - comprehensive
+    - holistic
+    - leverage
+    - leveraging
+    - streamline
+    - foster
+    - fostering
+    - imperative
+    - paramount
+    - crucial
+    - landscape
+    - rigorous
+    - actionable
+    - stakeholders
   stock_transitions:
     - it is important to note
     - it's important to note
@@ -48,6 +63,20 @@ phrases:
     - in today's
     - in an era of
     - when it comes to
+    - it is imperative
+    - it is essential
+    - it is crucial
+    - it is critical
+    - this necessitates
+    - this involves
+    - as we navigate
+    - serves as
+    - plays a crucial role
+    - key considerations
+    - key takeaways
+    - to ensure that
+    - a systematic approach
+    - stay ahead
 
 structures:
   # "not just X, but Y" / "it isn't merely X; it's Y"
@@ -60,3 +89,8 @@ structures:
   # a question immediately answered by the writer
   question_answered: '\?\s+(?:The answer|Simply put|In short|Because|It|That)\b'
   colon_lead_in: '\b\w+:\s+[A-Z]'
+  # list-like and chat-formatting leftovers that business prose rarely has
+  numbered_item: '^\s*\d{1,2}[.)]\s+\S'
+  bullet_item: '^\s*[-•*]\s+\S'
+  markdown_emphasis: '\*\*?[^*\n]{2,60}\*\*?'
+  template_placeholder: '\[[A-Z][A-Za-z'' ]{2,30}\]'
