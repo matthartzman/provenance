@@ -400,6 +400,13 @@ def fit_and_evaluate(
     metrics["recall"] = {
         lv: {"windows": int(m.sum()), "rate": float(flag_cf[m].mean())} for lv, m in ai_levels.items() if m.any()
     }
+    models = np.array([r.model for r in trained])
+    by_model = {}
+    for name in sorted({x for x in models[y == 1] if x}):
+        m = (models == name) & (y == 1)
+        by_model[name] = {"windows": int(m.sum()), "rate": float(flag_cf[m].mean())}
+    if by_model:
+        metrics["recall_by_generator"] = by_model
     registers = np.array([r.register for r in trained])
     by_register = {}
     for name, sel in (("email", np.array(["email" in x for x in registers])), ("formal", np.array([bool(x) and "email" not in x for x in registers]))):
