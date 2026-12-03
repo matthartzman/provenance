@@ -1,0 +1,13 @@
+Chapter 6: Migrating Software Without Losing the Business
+
+Few projects in a company generate as much anxiety as a major software migration. The system being replaced is usually old, poorly documented, and entangled with processes that nobody fully remembers. Everyone knows the new system will be better, and everyone is quietly afraid of the day the switch is made.
+
+The fear is justified. Studies of large migrations consistently find that a majority run over budget, and a significant minority cause disruption serious enough to be noticed by customers. What is less often said is that the failures are rarely technical. The code usually works. The trouble comes from things the project plan did not mention.
+
+Consider the hidden work that old systems perform. Over twenty years, a billing platform at a mid-sized utility accumulated dozens of small behaviours that no one had ever written down. It rounded certain charges in a particular way. It suppressed reminder letters for customers in a hardship program. It sent a nightly file to a collections agency. When the new system went live, none of this happened, because nobody had asked for it. Within a week, the utility had sent reminder letters to vulnerable customers and failed to send the file to its collections partner.
+
+The lesson is that you cannot migrate what you have not discovered. Before any new system is built, someone has to find out what the old one actually does, and the best method is not to read documentation but to talk to the people who use it every day and to observe the outputs it produces. I recommend that every migration begin with a catalogue of behaviours, signed off by the people who depend on them.
+
+Second, avoid the single big switch where you can. Running both systems in parallel for a period is expensive and tiring, but it allows you to compare results and catch differences before customers do. Where parallel running is impractical, migrate in slices, by region or product, so that errors are limited in scale.
+
+Finally, plan for the human side. People who have mastered the old system lose status when it disappears. Give them a role in the new one, and they will become its strongest allies.

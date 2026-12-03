@@ -1,0 +1,18 @@
+Subject: Churn numbers for October
+
+Hi Sam,
+
+The October churn figures came in this morning and they are worse than I expected, so I wanted you to see them before the leadership meeting.
+
+We lost 214 customers last month, which is 3.1 percent of the base and the highest monthly figure this year. Our normal range is between 1.8 and 2.4 percent. Revenue churn was a little lower than logo churn at 2.7 percent, which tells me the customers leaving are mostly smaller accounts, but that is only modest comfort.
+
+I looked at the exit survey responses and the cancellation reasons are fairly clear. About 40 percent cited price, 25 percent cited a competitor's feature that we lack, and 20 percent said they simply stopped using the product. The remaining 15 percent gave no reason. The group that stopped using the product is the one that worries me most, because those customers did not decide to leave so much as drift away. Looking back at their activity, most of them never completed onboarding.
+
+That suggests a place to start. If a fifth of our churn comes from people who never got value in the first place, then improving the first thirty days is probably cheaper and faster than changing pricing or building a new feature. I have asked Lena in customer success to propose a revised onboarding sequence, and I would like to pilot it with the November sign-ups.
+
+I do not want to overreact to a single month. Two of the cancellations were large accounts that left for reasons unrelated to us, and September was unusually good. Even so, I think the trend since July is real, and I would rather treat it seriously now than explain it in January.
+
+Could we spend ten minutes before the meeting to agree on what we are going to say? I would like us to present a plan, not just the numbers.
+
+Thanks,
+Jordan

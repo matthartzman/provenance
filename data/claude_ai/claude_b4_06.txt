@@ -1,0 +1,23 @@
+Section 8: Acquisition Integration Progress
+
+8.1 Purpose
+
+This section reviews progress in integrating Calder Systems, which the client acquired nine months ago for $310 million, and identifies the priorities for the remaining integration period.
+
+8.2 Overview of Progress
+
+Measured against the integration plan, the client has completed 58 of 96 planned workstreams. Finance consolidation and legal entity simplification are complete. Technology integration is behind schedule, with the migration of Calder's customer billing system now expected in the second quarter, five months later than planned.
+
+Synergy delivery stands at $9.4 million in annualised savings, compared with a target of $14 million at this point. Cost synergies are largely on track. Revenue synergies are not. The plan assumed that the client's sales force would cross-sell Calder's products to approximately 600 customers by now, and fewer than 90 such sales have been recorded.
+
+8.3 People and Culture
+
+Retention of key staff has been better than anticipated, with 91 percent of the 40 identified critical employees still in role. However, the employee survey shows that Calder staff are considerably less positive than client staff on questions of trust in leadership and clarity of direction, by 22 and 18 points respectively. Interviews suggest that decisions about roles were communicated late, and that Calder employees feel that the larger company has been slow to value their way of working.
+
+8.4 Assessment
+
+Cost integration is proceeding well. Revenue and cultural integration require more attention. The main risk is that the cross-selling shortfall continues, which would reduce the value of the deal and undermine the case for further acquisitions.
+
+8.5 Recommendations
+
+We recommend that the client assign a senior sales leader to own the cross-selling plan, with joint targets and a shared incentive. We also advise establishing a small integration council with equal representation from both organisations to address cultural issues and to make recommendations on process. Finally, the client should accept the new billing date and focus on protecting customers from disruption during the migration.

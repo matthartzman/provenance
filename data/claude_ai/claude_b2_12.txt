@@ -1,0 +1,25 @@
+Section 6: Brand Reputation Assessment
+
+6.1 Scope and Method
+
+This section evaluates the client's brand reputation among its three principal audiences: customers, employees, and the investment community. We drew on a survey of 1,850 customers, review of 14,000 public online reviews from the past eighteen months, and twenty-two interviews with employees, investors, and analysts.
+
+6.2 Customers
+
+Overall customer sentiment is positive but weakening. The net promoter score fell from 41 to 33 over two years. Analysis of review text shows that the decline is concentrated in two themes: difficulty reaching support, and the perception that prices have risen without corresponding improvements. Product quality, by contrast, continues to be rated highly, and mentions of reliability are overwhelmingly favourable.
+
+6.3 Employees
+
+Employees describe the brand as a source of pride, with 78 percent agreeing that the company's reputation is a reason to stay. However, interviewees expressed concern that customer-facing teams lack the authority to fix problems, which they believe is the source of the support complaints. This suggests that the reputational issue has an internal cause that is not visible in external measures.
+
+6.4 Investors and Analysts
+
+Analysts regard the brand as a strength but question whether the company can sustain premium pricing. Two interviewees specifically referred to a product incident two years ago, indicating that the memory of that event has lasted longer than the client may assume.
+
+6.5 Assessment
+
+The brand remains an asset, but its strength rests on past performance of the product rather than current experience of service. If the present trends continue, we expect the score to fall below 28 within eighteen months, at which point the premium the client commands is likely to erode.
+
+6.6 Recommendations
+
+We recommend that the client prioritise improving support access, give frontline teams limited discretion to resolve issues without escalation, and publish clear commitments on response times. We also suggest that the company track reputation using a small set of measures reviewed quarterly by the executive team.

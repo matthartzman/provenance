@@ -1,0 +1,25 @@
+Section 9: Annual Performance Review Process
+
+9.1 Context
+
+The client conducts annual performance reviews for all 2,700 employees, using a five-point rating scale and a forced distribution that limits the share of employees who may receive the top two ratings to thirty percent. We were asked to evaluate whether the process improves performance and to suggest changes.
+
+9.2 Method
+
+We analysed three years of rating data, surveyed 980 employees and 210 managers, and held six focus groups. We also estimated the time spent on the process by sampling calendar and system data.
+
+9.3 Findings
+
+The process is costly. Managers spend an average of eleven hours per direct report each year on preparation, calibration, and documentation, and employees spend about four. At the client's average loaded compensation, this represents more than $9 million in annual time.
+
+It is also poorly trusted. Only 36 percent of employees agree that ratings are fair, and just 29 percent say the process helps them do their job better. Managers are slightly more positive, but 62 percent admit that they adjust ratings to meet the distribution rather than reflecting their actual assessment.
+
+The timing is a problem. Feedback is concentrated in a single annual conversation, and most employees say that nothing in it surprised them or helped them to change. Among those who received a low rating, 44 percent left within eighteen months, including a number the client wished to keep.
+
+9.4 Recommendations
+
+We recommend retiring the forced distribution and replacing the five-point scale with a simpler three-level assessment used mainly for pay decisions. We recommend that development conversations be separated from pay discussions and held at least quarterly, using a brief, structured format. Managers should be trained on giving specific and timely feedback, since the quality of these conversations matters more than the rating scale.
+
+9.5 Implementation
+
+We suggest a pilot with three departments over two cycles, tracking manager time, employee trust scores, and voluntary turnover. If the pilot is successful, the client could extend the new approach company-wide within eighteen months.

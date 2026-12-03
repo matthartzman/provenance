@@ -1,0 +1,25 @@
+BOARD BRIEFING MEMORANDUM
+
+Subject: Proposed pricing change for the Professional subscription tier
+
+Purpose
+
+Management is seeking the Board's guidance on a proposed increase to the Professional tier price, from $49 to $59 per user per month, effective April 1.
+
+Background
+
+The Professional tier accounts for 54 percent of recurring revenue. Its price has not changed in three years, while our cost to serve has risen by roughly 18 percent, driven by cloud hosting and support staffing. Competitor pricing for comparable plans now ranges from $55 to $70. Gross margin on this tier has fallen from 78 percent to 71 percent over the same period.
+
+Analysis
+
+Our modelling assumes that a 20 percent price increase will raise average revenue per user, but that some customers will leave or downgrade. Using the response seen after our 2022 increase, we estimate that between 4 and 7 percent of Professional accounts will churn as a result. Even at the upper end of that range, annual recurring revenue would rise by approximately $3.1 million, and gross margin would recover to about 76 percent.
+
+The main risk is concentration among small customers, who are the most price sensitive. Roughly 30 percent of Professional accounts have fewer than five seats. We propose to protect them with a transitional discount of 15 percent for the first twelve months, which reduces the net revenue gain by about $400,000 but should lower churn in that group.
+
+A second risk is timing. Our largest competitor is expected to announce a new release in the second quarter, and a price increase that arrives just before that could be used against us in sales conversations.
+
+Recommendation
+
+Management recommends proceeding with the increase, with the transitional discount for small accounts and at least sixty days of notice to all customers. We ask the Board to confirm that it has no objection to this approach, and to indicate whether it would like to review churn data after the first ninety days.
+
+A detailed financial model is available from the Chief Financial Officer on request.

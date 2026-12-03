@@ -1,0 +1,20 @@
+Subject: Wage pressure and the 2026 budget
+
+Hi Tessa,
+
+I have been thinking about how we handle pay in next year's budget, and I wanted to get your thoughts before Thursday's finance meeting.
+
+The problem, in short, is that inflation has been running at about five percent for eighteen months, and our merit increases have averaged three and a half. In real terms, most of our employees have taken a pay cut. The market data from the compensation survey suggests that competitors are budgeting around 4.5 percent for next year, and in some roles, particularly in engineering and customer operations, the figure is higher. We have already seen the effect. Voluntary turnover in the technical teams has risen from 11 to 16 percent, and three of our recent offers were declined because of salary.
+
+Our current budget allows for a 3 percent increase, which costs about $5.1 million. Moving to 4.5 percent would add roughly $2.5 million. That is a meaningful sum, and I understand the concern, since revenue is growing more slowly than costs.
+
+However, I think we should look at the other side of the ledger too. Each departure in the technical teams costs us around $60,000 when you include recruiting and lost productivity. If we avoid forty departures a year, which is not unrealistic given recent trends, we recover most of the additional spending.
+
+My suggestion is a targeted approach. We would provide a general increase of 3.5 percent and set aside an additional pool of about $1.4 million for roles where we are clearly below the market and where attrition is highest. Managers would need to justify allocations from this pool using data.
+
+This is not a perfect answer, and it will leave some people disappointed. Still, I think it is fairer and more sustainable than either an across-the-board rise or holding the line.
+
+Could you look at the numbers and tell me if the pool is large enough?
+
+Thanks,
+Daniel

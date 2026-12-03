@@ -1,0 +1,14 @@
+Chapter 10: Privacy as a Business Decision
+
+For most of the last two decades, companies treated customer data as a free resource. It cost little to collect, little to store, and could be used for purposes nobody had thought of yet. The sensible approach, it seemed, was to gather as much as possible and decide later what to do with it.
+
+That attitude is now a liability. Regulators in Europe, California, and a growing number of other places have set rules about what companies may collect, how long they may keep it, and what they must tell people. Penalties can reach several percent of global revenue. But I would argue that the more important change has not been legal. It is that customers have started to care, and to notice when a company has failed them.
+
+Treating privacy as a compliance task, to be handled by lawyers and forgotten, misses the opportunity. Privacy is a business decision with consequences for cost, risk, and trust, and it should be made like any other.
+
+Begin with cost. Every piece of data you hold has to be secured, tracked, and eventually deleted, and the larger your holdings, the greater the exposure when something goes wrong. One retailer I worked with discovered it was storing the birth dates of eleven million customers, collected years earlier for a promotion that had ended. No one was using them. Deleting them reduced its risk and its storage bill, and the company lost nothing.
+
+Then consider trust. Surveys consistently show that a majority of consumers say they would stop doing business with a company that misused their information, and a smaller but significant group say they have already done so. A company that explains plainly what it collects and why, and that gives people real control, can turn privacy into a reason to be chosen.
+
+The practical advice follows from this. Know what you collect and why. Collect less. Set a retention period for everything and enforce it. Make it simple for customers to see and delete their data. And place a named senior person in charge, with the authority to say no to a request, even from the sales team.
+

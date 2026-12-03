@@ -1,0 +1,13 @@
+Chapter 9: When the Vendor Is Not the Enemy
+
+Disputes with vendors tend to follow a pattern. A deliverable is late or defective, an invoice is questioned, and within a few weeks both sides have stopped talking to each other and started talking to their lawyers. By that point the original problem has usually become the smallest part of the conflict.
+
+The first thing worth understanding is that most vendor disputes are not really about the contract. They are about expectations that were never made explicit. A software supplier believes that a vague requirement was clear. A customer believes that a promise made in a sales meeting is part of the agreement. Neither is lying, and neither is entirely right. The contract is simply silent where the real argument lives.
+
+I watched this unfold at a mid-sized manufacturer that was in a dispute with the company that built its inventory system. The project was four months late and the manufacturer had withheld its final payment of about three hundred thousand dollars. The vendor threatened to stop support. Each side had a long email trail proving the other was at fault.
+
+What changed things was a decision by the manufacturer's operations chief to ask a different question. Instead of asking who was to blame, she asked what each side needed in order to be able to move forward. The answer from the vendor turned out to be a partial payment to cover its costs, and a written acceptance of a short list of known defects. The answer from the manufacturer was a firm completion date and a credit against future support fees. Neither of these needs had appeared in the legal correspondence.
+
+They reached an agreement in two meetings. It was not a victory for either side, which is probably why it worked.
+
+There are cases where a firm legal position is the right answer, particularly when fraud or serious negligence is involved. But most disputes are not like that. In most, the vendor is a business trying to survive, just like yours, and the cheapest way to resolve the matter is to understand its interests early, before the positions harden. Time spent on that conversation is almost always returned many times over.

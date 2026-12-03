@@ -1,0 +1,13 @@
+Chapter 14: Negotiating a Partnership
+
+A partnership between two companies is a strange kind of agreement. It is written like a contract, but it behaves like a relationship, and the parties often discover, long after signing, that they never really agreed on what they were doing together.
+
+Most advice on negotiation focuses on the moment of the deal: how to open, when to concede, how to hold firm. These skills matter, but they are less important in partnerships than in a simple sale. In a sale, the transaction ends when the money changes hands. In a partnership, the real work starts at signing, and the quality of that work depends on how well the two sides understood each other before they began.
+
+Let me illustrate with a story. A regional bank, hoping to expand its digital offering, negotiated an alliance with a young payments technology company. The terms were generous to both. The bank would market the company's tools to its small business customers, and the company would share revenue and provide white-label support. The negotiation took four months and ended with warm handshakes.
+
+Within a year the arrangement was in trouble. The bank had assumed that the technology company would adapt its product to the bank's compliance requirements. The technology company had assumed that the bank would take the product as it was. Neither had written this down, because neither had thought to ask. Each side saw the other's behaviour as a breach of good faith, and the personal relationships, once friendly, became tense.
+
+The lesson is that the most valuable part of a partnership negotiation is not the bargaining. It is the discovery. Before signing, each side should state, in plain language, what it believes the partnership is for, what each party will contribute, how decisions will be made, and what will happen if the arrangement does not work. These conversations feel awkward, particularly when everyone is optimistic. They are also the cheapest insurance available.
+
+Finally, plan the exit. Partnerships that include a clear and fair way to end are more likely to last, because neither side feels trapped. Companies that agree on how to part tend to find it easier to stay together.

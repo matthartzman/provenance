@@ -1,0 +1,13 @@
+Chapter 12: The Pilot That Failed
+
+Every organisation that tries anything new will eventually run a pilot that fails. How it handles that failure says more about its culture than any success story could.
+
+Let me describe a case. A national retailer decided to test a same-day delivery service in three cities. The idea was sound and the logic persuasive: customers wanted speed, competitors were moving, and the company already had stores close to most of its customers. The pilot ran for six months, cost about nine million dollars, and lost money on every order. At the end, the executive team voted to end it.
+
+What interested me was what happened next. In many companies, a failed pilot triggers a search for someone to blame. The project lead is quietly moved, the data is explained away, and the matter is not mentioned again. People learn that the safest course is to avoid anything risky. The retailer did something different. It asked the pilot team to write a short account of what they had learned, and it asked them to present it to the whole leadership group.
+
+The account was revealing. The team had designed the pilot to prove the idea would work, not to find out whether it would. It had chosen the three cities where demand was most likely to be strong, and it had set a delivery window so tight that couriers were often sent out with a single parcel. Costs per order were therefore double what had been modelled. Nobody had planned in advance what result would count as a failure, so after the fact, every number could be argued either way.
+
+These are common mistakes. A pilot is an experiment, and an experiment needs a hypothesis, a clear measure, and a threshold decided before the results arrive. Without these, a pilot becomes a demonstration, and demonstrations rarely fail on paper even when they fail in practice.
+
+The retailer's leaders did not punish the team. They changed the way pilots were approved, requiring a written statement of what would cause them to stop. Two years later, a second delivery test, much smaller and better designed, produced a model that worked in dense neighbourhoods. The first failure had not been wasted. It had been paid for, and the company had finally collected what it bought.

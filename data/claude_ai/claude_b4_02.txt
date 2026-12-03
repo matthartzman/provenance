@@ -1,0 +1,19 @@
+MEMORANDUM
+
+To: Sales, Marketing, and Customer Success Teams
+From: Vice President, Revenue Operations
+Subject: Rollout of the new CRM on March 3
+
+After a year of preparation, we will switch from our current customer database to the new CRM platform on Monday, March 3. This memo explains what will change, what you need to do, and where to get help.
+
+Why we are doing this. The current system has served us well, but it was designed for a much smaller company. Data is duplicated across teams, reports take days to assemble, and our forecast depends on spreadsheets that people maintain by hand. The new platform will give us a single record for each customer, a shared view of every conversation, and dashboards that update in real time.
+
+What will happen. Beginning Friday, February 28 at 6 pm, the old system will be locked while we transfer data. Please do not enter new records during the weekend. On Monday morning, you will log in to the new platform using your existing company credentials. Your accounts, contacts, and open opportunities will already be there. Some fields have been renamed or merged, and a guide to these differences is available on the intranet.
+
+What we need from you. Please complete the two-hour online training course by February 21. Managers should also set aside time in their weekly meeting to review how their teams will use the platform. We will hold optional practice sessions on February 24 and 26, and I strongly recommend that anyone who works with accounts attend one.
+
+Please also check your records. Between now and February 21, take a few minutes to review your top twenty accounts and flag anything that looks wrong. Fixing errors now is far easier than after the move.
+
+Expect some friction in the first two weeks. We have set up a help desk and a team of colleagues, called champions, who have been trained in advance and can answer questions in each department. A short list of known issues will be updated daily.
+
+Thank you for your patience and cooperation.

@@ -1,0 +1,13 @@
+What We Learned From Launching Our First Hardware Product
+
+Last month we shipped Tern, our first physical product, after two years of building software only. People keep asking what surprised us. The honest answer is that almost nothing went wrong where we expected it to, and almost everything went wrong somewhere else.
+
+We worried about the electronics. They were fine. The prototype worked, the certification process was slow but predictable, and our contract manufacturer was excellent. What we did not worry about was the box.
+
+The packaging arrived six weeks late and the printed color was visibly off from the approved sample. Our first reaction was to treat it as a cosmetic problem. Then a friend who runs a retail business pointed out that the box is the first thing a customer touches, and for a product with no history, it is the only evidence of quality they have. We reprinted it. That cost us a month and a good deal of money, and I would do it again.
+
+The second lesson was about inventory. In software, a launch that goes better than expected is a pleasant problem. In hardware, it is a crisis. We ordered 3,000 units based on a conservative forecast, sold out in nine days, and then spent two months explaining to customers why their orders were delayed. Next time we will order closer to the optimistic number and accept the risk of having some left over.
+
+Third, support looks different when there is a product in someone's home. A bug in an app can be patched overnight. A faulty power adapter has to be shipped back. We had to build a returns process from nothing, and for the first few weeks our founders were answering support emails at midnight.
+
+None of this means we regret the decision. Customers who received Tern have been generous with feedback, and the early reviews have been better than we dared to hope. But if you are a software team thinking about hardware, plan for the boring parts. The boxes, the warehouse, and the returns desk will take more of your time than the circuit board ever does.

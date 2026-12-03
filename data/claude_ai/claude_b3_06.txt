@@ -1,0 +1,25 @@
+Section 7: Sales Commission Plan Redesign
+
+7.1 Background
+
+The client's current commission plan was introduced eight years ago and has been adjusted only modestly since. It pays account executives a flat 8 percent of new bookings, with a quarterly accelerator of 12 percent above quota. The client has asked us to assess whether the plan supports its strategy, which now emphasises multi-year contracts and expansion within existing accounts.
+
+7.2 Findings
+
+Our review of compensation data for 64 account executives over six quarters, together with interviews with twelve sales leaders and representatives, produced four main findings.
+
+The plan rewards the wrong behaviour. Because commission is paid on first-year bookings only, representatives have little incentive to pursue multi-year agreements, which are worth more to the company. In the sample, only 19 percent of new contracts exceeded one year.
+
+Payment is concentrated at quarter end. Forty-four percent of bookings occur in the final two weeks of each quarter, and discounting is heaviest in that period. Average discount in the last two weeks was 14 percent, compared with 7 percent earlier.
+
+Expansion is neglected. Account managers who grow existing customers are paid at half the rate of those who win new ones, and they report that this contributes to turnover of 27 percent a year.
+
+Finally, the plan is difficult to explain. Representatives could correctly describe their own earnings in only about half of the cases we tested.
+
+7.3 Recommendations
+
+We recommend a simpler structure with three elements: a base commission on annual contract value, a multiplier for contracts of three years or more, and an equal rate for new and expansion revenue. We also suggest replacing the quarterly accelerator with an annual one to reduce the incentive for late discounting.
+
+7.4 Cost and Transition
+
+Modelling on last year's results indicates that total payout would rise by about four percent under the new plan, offset by an estimated increase in contract length. We advise a two-quarter parallel run, in which representatives see both calculations, before the new plan takes effect.

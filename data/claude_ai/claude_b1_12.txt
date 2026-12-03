@@ -1,0 +1,25 @@
+Section 3: Annual Planning Process Review
+
+3.1 Context
+
+The client's annual planning cycle begins in July and concludes in December, involving nearly all senior leaders and a significant share of finance staff time. We were asked to assess whether the process produces timely, credible plans and to recommend improvements.
+
+3.2 Findings
+
+Our review identified four principal issues.
+
+First, the process is too long. From initial guidance to final approval it takes twenty-six weeks, which is roughly double the duration seen at comparable firms. By the time budgets are approved, many of the underlying assumptions are out of date. In the last two years, the revenue forecast was revised within ninety days of approval.
+
+Second, the process encourages negotiation rather than analysis. Business units submit requests that exceed their expectations, anticipating that corporate finance will cut them. Finance, in turn, applies cuts that are not tied to explicit priorities. Interviews with eleven unit leaders confirmed that most regard the exercise as a game.
+
+Third, targets are weakly connected to strategy. Of the fourteen strategic initiatives in the current plan, only six have dedicated budget lines. The remainder depend on funds from unit budgets, which are rarely protected when priorities compete.
+
+Fourth, there is limited use of scenarios. The plan rests on a single forecast, and no contingency triggers have been defined.
+
+3.3 Recommendations
+
+We recommend that the client shorten the cycle to fourteen weeks by reducing the number of review rounds from five to two and by setting top-down envelopes early in the process. Units should then be asked to allocate within their envelope, with visible trade-offs. We further recommend that each strategic initiative receive its own funded line, owned by a named executive, and that finance prepare three scenarios with agreed triggers for revisiting spending.
+
+3.4 Next Steps
+
+We propose a pilot with two business units in the coming cycle, followed by a decision on full adoption in the second quarter. The finance team has indicated willingness to participate, and we expect the pilot to require roughly four weeks of dedicated analyst time.

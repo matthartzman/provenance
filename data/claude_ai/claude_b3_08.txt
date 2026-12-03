@@ -1,0 +1,21 @@
+MEMORANDUM
+
+To: Chief Financial Officer; Chief Technology Officer
+From: Head of Procurement
+Subject: Renewal of the Meridian Cloud services contract
+
+The contract with Meridian for cloud hosting expires on March 31. Under its terms, we must give notice of any non-renewal by January 31, so we have about eight weeks to decide how to proceed. This memo sets out the options and my recommendation.
+
+Background. We currently spend $7.8 million a year with Meridian. The contract was signed four years ago, when our usage was about a third of what it is today. We have been paying list rates for growth above the committed volume, and our effective discount has slipped from 22 percent to 14 percent. Service has been generally reliable, with 99.95 percent availability last year, although support response times have been a persistent complaint from the engineering team.
+
+Options. There are three paths.
+
+The first is to renew on the standard terms Meridian has offered, which include a modest 3 percent price rise and a one-year term. This is the simplest option and carries the least risk of disruption, but it leaves us with an unfavourable discount.
+
+The second is to negotiate a three-year commitment in return for a deeper discount. Meridian's account team has indicated that a commitment of $24 million over three years could secure a discount of around 25 percent, which would save approximately $1.1 million a year. The risk is lock-in, as our needs may change.
+
+The third is to run a competitive process with two alternative providers. This would give us leverage, but a real migration would take at least nine months and cost an estimated $2 million, so the alternatives are credible mainly as bargaining tools.
+
+Recommendation. I recommend the second option, combined with a request for named support engineers and a clause allowing us to reduce commitment by up to fifteen percent after eighteen months. I would also like permission to open exploratory talks with one competitor, so that Meridian knows we have options.
+
+Please let me know by December 15 if you have objections.
