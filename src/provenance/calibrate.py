@@ -39,7 +39,7 @@ from .signals.style import FEATURE_NAMES as STYLE_ALL, StyleProfile, style_featu
 from .signals.surprisal import Scorer, surprisal_features
 
 OWN = ("A", "B", "D")
-SURP = ["nll_mean", "nll_token_sd", "nll_sentence_sd"]
+SURP = ["nll_mean", "nll_token_sd", "nll_sentence_sd", "bino", "xent_mean"]
 STYLE_USED = [
     "sent_len_mean", "sent_len_sd", "mattr", "word_len_mean", "long_word_frac",
     "comma_rate", "semicolon_rate", "colon_rate", "dash_rate", "paren_rate", "question_rate",
@@ -57,6 +57,8 @@ GATES = [G_OWN, G_LONG, G_UNEDITED, G_LIGHT, G_SPLICE, G_ECE]
 MIN_LONGFORM_WINDOWS = 20
 
 REASON = {
+    "surp:bino": "two language models agree the text is unusually predictable",
+    "surp:xent_mean": "the wording matches what a language model would expect",
     "surp:nll_mean": "the wording is unusually predictable",
     "surp:nll_token_sd": "predictability is unusually uniform",
     "surp:nll_sentence_sd": "very even rhythm from sentence to sentence",
@@ -267,7 +269,7 @@ class Row:
 
 
 def _names(rows: Sequence[Row]) -> list[str]:
-    names = [f"surp:{k}" for k in SURP] if any(r.feats.get("surp:nll_mean") is not None for r in rows) else []
+    names = [f"surp:{k}" for k in SURP if any(r.feats.get(f"surp:{k}") is not None for r in rows)]
     lex = sorted(k for k in rows[0].feats if k.startswith("lex:") and k != "lex:total")
     return names + lex + [f"sty:{k}" for k in STYLE_USED]
 
