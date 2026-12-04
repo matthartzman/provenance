@@ -501,6 +501,14 @@ def calibrate(
         console.print("On a generator it never saw (AUROC): " + ", ".join(f"{g} {v:.2f}" for g, v in m["auroc_unseen_generator"].items()))
     for item in m["confirm_authorship"]:
         console.print(f"[yellow]Confirm authorship:[/yellow] {item['source']} has {item['flagged_share']:.0%} of {item['windows']} windows flagged; re-confirm it or remove it.")
+    info = (m.get("informational") or {}).get("longform_false_flags")
+    if info:
+        console.print(
+            f"Informational (not graded): other people's and your long-form prose flagged {info['strict']:.1%} at strict and "
+            f"{info['balanced']:.1%} at balanced ({info['windows']} windows). Polished professional writing can look like AI text."
+        )
+    if m.get("recall_balanced"):
+        console.print("Recall at the balanced setting: " + ", ".join(f"{k} {v['rate']:.0%} of {v['windows']}" for k, v in m["recall_balanced"].items()))
     for gate, ok in cal.gates.items():
         console.print(("[green]PASS[/green]     " if ok else "[yellow]not measured[/yellow] " if ok is None else "[red]FAIL[/red]     ") + gate)
     if not cal.gates_passed:
