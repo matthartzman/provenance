@@ -16,6 +16,10 @@ overrule it):
     least ``window_words`` words. A short remainder joins the previous window; a section
     with fewer than ``window_words`` words in total gives one window marked
     ``insufficient`` (reported, not scored).
+  * With ``table_passages``, the short grid cells skipped above are also pooled, section by
+    section and in row order, into a separate list of table windows. A table's first row is
+    taken as its header and left out, as are cells with a label's worth of words besides URLs.
+    The prose windows are the same with the option on or off.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ with warnings.catch_warnings():
     import pysbd
 
 _SEGMENTER = None
+_URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
 
 DEFAULT_EXCLUDED_SECTIONS: tuple[tuple[str, str], ...] = (
     (r"copyright", "boilerplate"),
@@ -49,6 +54,7 @@ class SegmentConfig:
     window_words: int = 150
     min_window_words: int = 0  # a section with at least this many words is scored as one short window (0: window_words)
     grid_cell_min_words: int = 20
+    table_passages: bool = False  # also pool short grid cells into separate table windows
     label_max_words: int = 2
     quote_min_words: int = 8
     excluded_sections: tuple[tuple[str, str], ...] = DEFAULT_EXCLUDED_SECTIONS
@@ -91,6 +97,7 @@ class Segmentation:
     excluded_tables: list[dict]
     total_words: int
     scored_words: int
+    table_windows: list[Window] = field(default_factory=list)  # ids follow the prose windows
 
 
 # ---------------------------------------------------------------- text helpers
@@ -235,6 +242,10 @@ def segment(parsed: ParsedDocument, cfg: Optional[SegmentConfig] = None) -> Segm
     for s in sections:
         s.excluded_reason = _section_exclusion(s.title, cfg)
 
+    # a table's first row is its header when it has more rows below it
+    headers = {t: min(r for r, _ in v) for t, v in cells.items() if len({r for r, _ in v}) > 1}
+    table_kept: dict[int, list[Block]] = defaultdict(list)
+
     excluded: dict[str, Counter] = defaultdict(Counter)
     table_excl: dict[int, dict] = {}
     kept: dict[int, list[Block]] = defaultdict(list)
@@ -267,18 +278,20 @@ def segment(parsed: ParsedDocument, cfg: Optional[SegmentConfig] = None) -> Segm
             )
             t["paragraphs"] += 1
             t["words"] += b.word_count
+            if (
+                cfg.table_passages
+                and headers.get(b.table.table_index) != b.table.row
+                and len(_URL.sub(" ", b.text).split()) > cfg.label_max_words
+            ):
+                table_kept[sec.index].append(b)
         else:
             kept[sec.index].append(b)
 
-    windows: list[Window] = []
-    for sec in sections:
-        blocks = kept.get(sec.index, [])
-        if not blocks:
-            continue
+    def pool(sec: Section, blocks: list[Block], first_id: int) -> list[Window]:
         groups, insufficient = pool_into_windows(blocks, lambda b: b.word_count, cfg.window_words, cfg.min_window_words or None)
-        for g in groups:
-            w = Window(
-                id=len(windows),
+        return [
+            Window(
+                id=first_id + n,
                 section=sec.index,
                 section_title=sec.title,
                 block_indexes=[b.index for b in g],
@@ -286,10 +299,19 @@ def segment(parsed: ParsedDocument, cfg: Optional[SegmentConfig] = None) -> Segm
                 words=sum(b.word_count for b in g),
                 insufficient=insufficient,
             )
+            for n, g in enumerate(groups)
+        ]
+
+    windows: list[Window] = []
+    for sec in sections:
+        for w in pool(sec, kept.get(sec.index, []), len(windows)):
             windows.append(w)
             sec.windows += 1
-            if not insufficient:
+            if not w.insufficient:
                 sec.scored_words += w.words
+    table_windows: list[Window] = []
+    for sec in sections:
+        table_windows += pool(sec, table_kept.get(sec.index, []), len(windows) + len(table_windows))
 
     scored = sum(w.words for w in windows if not w.insufficient)
     return Segmentation(
@@ -299,4 +321,5 @@ def segment(parsed: ParsedDocument, cfg: Optional[SegmentConfig] = None) -> Segm
         excluded_tables=sorted(table_excl.values(), key=lambda t: -t["words"]),
         total_words=total_words,
         scored_words=scored,
+        table_windows=table_windows,
     )

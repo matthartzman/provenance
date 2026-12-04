@@ -205,10 +205,13 @@ def second_read(passage: str, first_paragraph: str, complete: Callable[[str], st
 
 def comment_text(flag: dict) -> str:
     opts = flag["options"]
+    table = flag.get("table")
     lines = [
-        f"Provenance {flag['id']}: this passage resembles AI text "
+        f"{'Table (untested): ' if table else ''}Provenance {flag['id']}: this {'table text' if table else 'passage'} resembles AI text "
         f"(score {flag['probability']:.2f}; {flag['sensitivity']} setting).",
     ]
+    if table:
+        lines.append("The detector's checks cover ordinary prose only, so treat this as a place to look, not a result.")
     n = len(flag.get("block_indexes", []))
     if n > 1:
         lines.append(f"This flag covers {n} paragraphs ({flag['words']} words, all highlighted). A rescan scores them together, so edit all of them.")
@@ -234,15 +237,18 @@ def comment_text(flag: dict) -> str:
 # ---------------------------------------------------------------- flags and ledger
 
 
-def build_flags(report, parsed, sensitivity: str, lexicon=None) -> list[dict]:
-    """One flag per flagged window. ``report`` is a ScanReport; ``parsed`` the parsed manuscript."""
+def build_flags(report, parsed, sensitivity: str, lexicon=None, table: bool = False) -> list[dict]:
+    """One flag per flagged window. ``report`` is a ScanReport; ``parsed`` the parsed manuscript.
+
+    With ``table`` the flags come from the table passages (ids ``T-001``), which the calibration has not tested.
+    """
     from .signals.lexicon import load_lexicon
 
     lexicon = lexicon or load_lexicon()
     by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
     heading_of = _headings_by_block(parsed)
     flags = []
-    for row in report.windows:
+    for row in report.tables if table else report.windows:
         score = row.get("score")
         if not score or not score.get("flagged"):
             continue
@@ -252,7 +258,8 @@ def build_flags(report, parsed, sensitivity: str, lexicon=None) -> list[dict]:
         findings = analyze_passage([b.text for b in blocks], lexicon)
         flags.append(
             {
-                "id": f"P-{len(flags) + 1:03d}",
+                "id": f"{'T' if table else 'P'}-{len(flags) + 1:03d}",
+                **({"table": True} if table else {}),
                 "window": row["id"],
                 "section": row["section"],
                 "anchors": [b.anchor for b in blocks],
@@ -274,11 +281,11 @@ def build_flags(report, parsed, sensitivity: str, lexicon=None) -> list[dict]:
     return flags
 
 
-def build_uncertain(report, parsed) -> list[dict]:
+def build_uncertain(report, parsed, table: bool = False) -> list[dict]:
     """Windows the scan could not clearly call human or AI-like: worth a look, but not flagged."""
     by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
     out = []
-    for row in report.windows:
+    for row in report.tables if table else report.windows:
         score = row.get("score")
         if not score or score.get("flagged") or score.get("label") != "uncertain":
             continue
@@ -286,7 +293,7 @@ def build_uncertain(report, parsed) -> list[dict]:
         if blocks:
             out.append(
                 {
-                    "id": f"U-{len(out) + 1:03d}",
+                    "id": f"{'TU' if table else 'U'}-{len(out) + 1:03d}",
                     "window": row["id"],
                     "section": row["section"],
                     "anchors": [b.anchor for b in blocks],
@@ -320,7 +327,14 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def new_ledger(report, flags: list[dict], sensitivity: str, uncertain: Optional[list[dict]] = None) -> dict:
+def new_ledger(
+    report,
+    flags: list[dict],
+    sensitivity: str,
+    uncertain: Optional[list[dict]] = None,
+    table_flags: Optional[list[dict]] = None,
+    table_uncertain: Optional[list[dict]] = None,
+) -> dict:
     cal = report.meta.get("calibration", {})
     return {
         "version": LEDGER_VERSION,
@@ -334,6 +348,8 @@ def new_ledger(report, flags: list[dict], sensitivity: str, uncertain: Optional[
         "sections": report.sections,
         "flags": flags,
         "uncertain": uncertain or [],
+        "table_flags": table_flags or [],  # kept apart: untested, and they do not count or block
+        "table_uncertain": table_uncertain or [],
     }
 
 
@@ -348,9 +364,9 @@ def load_ledger(path: str | Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def ledger_counts(ledger: dict) -> dict[str, int]:
+def ledger_counts(ledger: dict, key: str = "flags") -> dict[str, int]:
     out: dict[str, int] = {}
-    for f in ledger["flags"]:
+    for f in ledger.get(key, []):
         out[f["status"]] = out.get(f["status"], 0) + 1
     return out
 
@@ -400,7 +416,7 @@ def replies_by_anchor(parsed) -> dict[str, list[str]]:
     return {ordered[p].anchor: [c.text or "" for c in cs if (c.author or "") != AUTHOR] for p, cs in by_pos.items() if any((c.author or "") != AUTHOR for c in cs)}
 
 
-_OWN_ID = re.compile(r"^\s*Provenance (P-\d+)\b")
+_OWN_ID = re.compile(r"^\s*(?:Table \(untested\):\s*)?Provenance ([PT]-\d+)\b")
 
 
 def _typed_into_ours(comment_text_now: str, flag: dict) -> str:
@@ -446,7 +462,7 @@ def rescan_ledger(
     for pos, b in enumerate(ordered):
         if b.heading_level in (1, 2) and not b.is_toc and b.text.strip():
             headings.setdefault(_norm(b.text), []).append(pos)
-    for f in ledger["flags"]:
+    for f in ledger["flags"] + ledger.get("table_flags", []):
         if f["status"] not in RECHECK_STATES:
             continue
         was_removed = f["status"] == "removed"
@@ -530,13 +546,30 @@ def html_report(report, ledger: dict, snippets: dict[str, str], path: str | Path
     cal = m.get("calibration", {})
     counts = ledger_counts(ledger)
     esc = html.escape
-    rows = []
-    for f in ledger["flags"]:
-        rows.append(
-            "<tr><td>{id}</td><td>{sec}</td><td class=n>{w}</td><td class=n>{p:.2f}</td><td>{st}</td><td>{why}</td><td class=snip>{snip}</td></tr>".format(
-                id=esc(f["id"]), sec=esc(f["section"] or ""), w=f["words"], p=f["probability"],
-                st=esc(STATE_TEXT.get(f["status"], f["status"])), why=esc("; ".join(f["reasons"])),
-                snip=esc(snippets.get(f["id"], "")),
+    def row(f: dict, status: str) -> str:
+        return "<tr><td>{id}</td><td>{sec}</td><td class=n>{w}</td><td class=n>{p:.2f}</td><td>{st}</td><td>{why}</td><td class=snip>{snip}</td></tr>".format(
+            id=esc(f["id"]), sec=esc(f["section"] or ""), w=f["words"], p=f["probability"],
+            st=esc(status), why=esc("; ".join(f["reasons"])), snip=esc(snippets.get(f["id"], "")),
+        )
+
+    rows = [row(f, STATE_TEXT.get(f["status"], f["status"])) for f in ledger["flags"]]
+    table_rows = [row(f, STATE_TEXT.get(f["status"], f["status"])) for f in ledger.get("table_flags", [])]
+    table_rows += [row(u, "worth a look") for u in ledger.get("table_uncertain", [])]
+    tm = m.get("tables") or {}
+    table_block = ""
+    if table_rows or tm.get("windows"):
+        counted = (
+            f"{tm.get('windows_scored', 0)} table passages scored ({tm.get('words_scored', 0):,} words), "
+            f"{tm.get('windows') - tm.get('windows_scored', 0)} too short to score. " if tm.get("windows") else ""
+        )
+        table_block = (
+            "<h2>Tables (untested)</h2><p class=sub>Short table cells joined into passages. The detector was calibrated and "
+            "checked on ordinary prose only, so these scores show where to look and are not counted above. "
+            f"{counted}</p>"
+            + (
+                '<div class="wrap"><table><tr><th>ID</th><th>Section</th><th>Words</th><th>Score</th><th>Status</th><th>Why</th>'
+                f"<th>Start of passage</th></tr>{''.join(table_rows)}</table></div>"
+                if table_rows else "<p>No table passage was flagged.</p>"
             )
         )
     unc_rows = "".join(
@@ -580,6 +613,7 @@ td.n{{text-align:right;white-space:nowrap}} td.snip{{color:var(--mut);max-width:
 <h2>Flagged passages</h2><div class="wrap"><table>
 <tr><th>ID</th><th>Section</th><th>Words</th><th>Score</th><th>Status</th><th>Why</th><th>Start of passage</th></tr>{''.join(rows)}</table></div>
 {unc_block}
+{table_block}
 <h2>Sections</h2><div class="wrap"><table><tr><th>Section</th><th>Status</th><th>Words</th><th>Windows</th></tr>{sec_rows}</table></div>
 </main></body></html>"""
     path = Path(path)
@@ -610,9 +644,13 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
     meta = ledger.get("scan_meta") or {}
     cal = meta.get("calibration", {})
     flags = ledger["flags"]
+    table_flags = ledger.get("table_flags", [])
     by_status: dict[str, list[dict]] = {}
     for f in flags:
         by_status.setdefault(f["status"], []).append(f)
+    for f in table_flags:  # what you declared about a table passage belongs in the statement; unanswered ones do not
+        if f["status"] in ("disclosed", "kept"):
+            by_status.setdefault(f["status"], []).append(f)
     total_words = meta.get("words_total") or 0
     ai_words = sum(f["words"] for f in by_status.get("disclosed", []))
     pending = unresolved(ledger)
@@ -635,13 +673,20 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
         lines.append("The author states that this manuscript is their own work and that no passages were written with the assistance of an AI tool.")
     lines += ["", "_This statement is a draft built from the author's own replies in the review. Edit it to match your publisher's wording._", ""]
     lines += ["## What the scan found", "", f"- Scanned: {meta.get('words_scored', 0):,} of {total_words:,} words in {meta.get('windows_scored', 0)} windows",
-              f"- Passages flagged: {len(flags)} (setting: {ledger.get('sensitivity')}, threshold {ledger.get('threshold')})", ""]
+              f"- Passages flagged: {len(flags)} (setting: {ledger.get('sensitivity')}, threshold {ledger.get('threshold')})"]
+    if table_flags:
+        waiting = sum(1 for f in table_flags if f["status"] in OPEN_STATES)
+        lines.append(
+            f"- Table passages flagged by an untested check: {len(table_flags)} ({waiting} unanswered). "
+            "Any you marked AI-assisted or kept are included below."
+        )
+    lines.append("")
     lines += ["| Outcome | Passages | Words |", "| --- | ---: | ---: |"]
     for key in ("disclosed", "kept", "resolved", "removed", "still_flagged", "open"):
         items = by_status.get(key, [])
         if items:
             lines.append(f"| {STATE_TEXT[key]} | {len(items)} | {sum(f['words'] for f in items):,} |")
-    if not flags:
+    if not any(by_status.values()):
         lines.append("| (nothing was flagged) | 0 | 0 |")
     for key, title in (("disclosed", "Declared AI-assisted by the author"), ("kept", "Kept: the author states it is their own writing"), ("resolved", "Resolved by the author's edit"), ("still_flagged", "Unresolved: still flagged after an edit"), ("open", "Unresolved: not yet reviewed")):
         items = by_status.get(key, [])
