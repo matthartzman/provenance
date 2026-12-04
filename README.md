@@ -111,8 +111,8 @@ Other people's writing can be a text PDF (a report or textbook): list it in `cal
 | `calibrate` | Fit calibrated scores on your writing, set the 1% threshold, test the milestone gates | 3 (done) |
 | `scan` | Score every window; with a calibration, also write a commented copy, a ledger and an HTML report (`--sensitivity strict\|balanced\|sensitive`) | 2, 4 (done) |
 | `rescan` | Re-score only the paragraphs you edited and read your KEEP / AI-ASSISTED replies; updates the ledger and HTML report | 4 (done) |
-| `disclose` | Write the disclosure statement and integrity report | 5 |
-| `check-ready` | Fail while any flag is unresolved | 5 |
+| `disclose` | Write the disclosure statement and integrity report (Markdown) from your KEEP / AI-ASSISTED replies | 5 (done) |
+| `check-ready` | Fail while any flag is unresolved or any edited flagged passage has not been re-scored | 5 (done) |
 
 ## Layout
 

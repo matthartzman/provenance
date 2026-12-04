@@ -697,16 +697,70 @@ def rescan(
     )
 
 
+def _load_for_review(reviewed: Path, ledger: Optional[Path], out: Path):
+    """Shared by check-ready and disclose: read the ledger and update it from the replies in the reviewed copy."""
+    from .remediate import load_ledger, rescan_ledger, save_ledger
+
+    stem = reviewed.stem[: -len(".reviewed")] if reviewed.stem.endswith(".reviewed") else reviewed.stem
+    ledger_path = ledger or out / f"{stem}.ledger.json"
+    if not reviewed.is_file() or not ledger_path.is_file():
+        console.print(f"[red]FAIL[/red] need the reviewed copy and its ledger ({ledger_path}); run `provenance scan` first")
+        raise typer.Exit(1)
+    check = check_docx(reviewed)
+    if not check.ok:
+        for problem in check.problems:
+            console.print(f"[red]FAIL[/red] {problem}")
+        raise typer.Exit(1)
+    data = load_ledger(ledger_path)
+    counts = rescan_ledger(reviewed, data, None)  # reads KEEP / AI-ASSISTED replies; re-scoring is `rescan`'s job
+    save_ledger(data, ledger_path)
+    return stem, ledger_path, data, counts
+
+
 @app.command()
-def disclose(reviewed: Path) -> None:
-    """Write the disclosure statement and integrity report."""
-    _planned("milestone 5")
+def disclose(
+    reviewed: Path,
+    ledger: Optional[Path] = typer.Option(None, help="Ledger from the scan (default: reports/<name>.ledger.json)."),
+    out: Path = typer.Option(Path("reports"), help="Folder for the disclosure file."),
+) -> None:
+    """Write the disclosure statement and integrity report (Markdown) from your review."""
+    from .remediate import disclosure_markdown, file_sha256, unresolved
+
+    stem, ledger_path, data, counts = _load_for_review(reviewed, ledger, out)
+    text = disclosure_markdown(data, reviewed.name, file_sha256(reviewed), counts.get("edited_unscored", 0))
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / f"{stem}.disclosure.md"
+    target.write_text(text, encoding="utf-8")
+    pending = len(unresolved(data))
+    console.print(f"[green]Wrote[/green] {target}")
+    if pending or counts.get("edited_unscored"):
+        console.print(f"[yellow]Not ready:[/yellow] {pending} unresolved passage(s). The report says so at the top.")
 
 
 @app.command("check-ready")
-def check_ready(reviewed: Path) -> None:
-    """Fail while any flag is unresolved."""
-    _planned("milestone 5")
+def check_ready(
+    reviewed: Path,
+    ledger: Optional[Path] = typer.Option(None, help="Ledger from the scan (default: reports/<name>.ledger.json)."),
+    out: Path = typer.Option(Path("reports"), help="Folder with the ledger."),
+) -> None:
+    """Fail while any flag is unresolved or any edited flagged passage has not been re-scored."""
+    from .remediate import STATE_TEXT, unresolved
+
+    stem, ledger_path, data, counts = _load_for_review(reviewed, ledger, out)
+    pending = unresolved(data)
+    edited = counts.get("edited_unscored", 0)
+    if not pending and not edited:
+        console.print(f"[green]READY[/green] {len(data['flags'])} flagged passage(s), all settled. Run `provenance disclose` for the statement.")
+        return
+    t = Table("ID", "Section", "Words", "Score", "Status")
+    for f in pending:
+        t.add_row(f["id"], (f["section"] or "")[:40], str(f["words"]), f"{f['probability']:.2f}", STATE_TEXT.get(f["status"], f["status"]))
+    if pending:
+        console.print(t)
+    if edited:
+        console.print(f"[yellow]{edited} edited passage(s) have not been re-scored.[/yellow] Run `provenance rescan` first.")
+    console.print(f"[red]NOT READY[/red] {len(pending)} unresolved. Reply KEEP or AI-ASSISTED in each comment, or rewrite the passage and run `provenance rescan`.")
+    raise typer.Exit(1)
 
 
 if __name__ == "__main__":

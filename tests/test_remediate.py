@@ -266,3 +266,62 @@ def test_deleting_a_comment_marks_the_flag_removed(book_docx, tmp_path):
             dst.writestr(item, data)
     rescan_ledger(edited, ledger, model)
     assert ledger["flags"][0]["status"] == "removed" and ledger["flags"][1]["status"] == "open"
+
+
+def _reviewed_with_replies(book_docx, tmp_path, replies):
+    """A reviewed copy where the author replied to some flags: {flag index: reply text}."""
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    d = Document(str(out))
+    reviewed = load(out)
+    for i, text in replies.items():
+        p = _para(d, reviewed, flags[i]["anchors"][0])
+        d.add_comment(runs=[p.runs[0], p.runs[-1]], text=text, author="Matt", initials="M")
+    edited = tmp_path / "x2.reviewed.docx"
+    d.save(str(edited))
+    return model, ledger, edited
+
+
+def test_check_ready_and_disclose_cli(book_docx, tmp_path):
+    from provenance.remediate import file_sha256, unresolved
+
+    model, ledger, edited = _reviewed_with_replies(book_docx, tmp_path, {0: "KEEP"})
+    out = tmp_path / "reports"
+    ledger_file = out / "x.ledger.json"
+    save_ledger(ledger, ledger_file)
+    runner = CliRunner()
+    res = runner.invoke(app, ["check-ready", str(edited), "--ledger", str(ledger_file), "--out", str(out)])
+    assert res.exit_code == 1 and "NOT READY" in res.output and "P-002" in res.output  # one flag is still open
+    res = runner.invoke(app, ["disclose", str(edited), "--ledger", str(ledger_file), "--out", str(out)])
+    assert res.exit_code == 0
+    md = (out / "x2.disclosure.md").read_text(encoding="utf-8")
+    assert "NOT READY" in md and "Kept: the author states" in md and "P-002" in md and file_sha256(edited) in md
+
+    # settle the second flag as AI-assisted: now ready, and the statement discloses it
+    (tmp_path / "b").mkdir()
+    model, ledger2, edited2 = _reviewed_with_replies(book_docx, tmp_path / "b", {0: "KEEP", 1: "AI-ASSISTED"})
+    ledger_file2 = out / "y.ledger.json"
+    save_ledger(ledger2, ledger_file2)
+    res = runner.invoke(app, ["check-ready", str(edited2), "--ledger", str(ledger_file2), "--out", str(out)])
+    assert res.exit_code == 0 and "READY" in res.output
+    runner.invoke(app, ["disclose", str(edited2), "--ledger", str(ledger_file2), "--out", str(out)])
+    md2 = (out / "x2.disclosure.md").read_text(encoding="utf-8")
+    assert "NOT READY" not in md2 and "written with the assistance of an AI tool: 1 passage" in md2 and "Declared AI-assisted" in md2
+    from provenance.remediate import load_ledger
+
+    assert not unresolved(load_ledger(ledger_file2))  # the command settled both flags in the saved ledger
+
+
+def test_check_ready_asks_for_a_rescan_after_edits(book_docx, tmp_path):
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    d = Document(str(out))
+    p = _para(d, load(out), flags[0]["anchors"][0])
+    p.runs[0].text = p.runs[0].text + " edited"
+    edited = tmp_path / "e.reviewed.docx"
+    d.save(str(edited))
+    assert rescan_ledger(edited, ledger, None)["edited_unscored"] == 1

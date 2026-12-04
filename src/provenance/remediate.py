@@ -375,8 +375,11 @@ def rescan_ledger(
             _set(f, "removed", "comment or paragraph no longer found")
         else:
             now_hash = text_hash([b.text for b in blocks])
-            if now_hash == f["hash"] or model is None:
+            if now_hash == f["hash"]:
                 counts["unchanged"] += 1
+                continue
+            if model is None:
+                counts["edited_unscored"] = counts.get("edited_unscored", 0) + 1  # edited, but nothing to re-score it with
                 continue
             if not scorer_ready:
                 scorer = scorer_factory() if scorer_factory else None
@@ -463,3 +466,75 @@ td.n{{text-align:right;white-space:nowrap}} td.snip{{color:var(--mut);max-width:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(page, encoding="utf-8")
     return path
+
+
+# ---------------------------------------------------------------- milestone 5: ready check and disclosure
+
+
+def unresolved(ledger: dict) -> list[dict]:
+    """Flags still waiting for the author: open, or still flagged after an edit."""
+    return [f for f in ledger["flags"] if f["status"] in OPEN_STATES]
+
+
+def file_sha256(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, edited_unscored: int = 0) -> str:
+    """The disclosure statement and integrity report. It states what the author declared and what the tool did,
+    and claims nothing about authorship that the author did not attest."""
+    meta = ledger.get("scan_meta") or {}
+    cal = meta.get("calibration", {})
+    flags = ledger["flags"]
+    by_status: dict[str, list[dict]] = {}
+    for f in flags:
+        by_status.setdefault(f["status"], []).append(f)
+    total_words = meta.get("words_total") or 0
+    ai_words = sum(f["words"] for f in by_status.get("disclosed", []))
+    pending = unresolved(ledger)
+    lines = [f"# Disclosure and integrity report", "", f"Manuscript: **{ledger['manuscript']}**  ", f"Reviewed copy: `{reviewed_name}` (SHA-256 `{reviewed_sha256}`)  ", f"Generated: {_now()} by Provenance {__version__}", ""]
+    if pending or edited_unscored:
+        lines += [
+            "> **NOT READY.** " + (f"{len(pending)} flagged passage(s) are unresolved. " if pending else "")
+            + (f"{edited_unscored} edited passage(s) have not been re-scored; run `provenance rescan`. " if edited_unscored else "")
+            + "This report describes the current state only.",
+            "",
+        ]
+    lines += ["## Draft disclosure statement", ""]
+    if by_status.get("disclosed"):
+        pct = f" ({100 * ai_words / total_words:.1f}% of the manuscript)" if total_words else ""
+        lines.append(
+            f"Portions of this manuscript were written with the assistance of an AI tool: {len(by_status['disclosed'])} passage(s), "
+            f"about {ai_words:,} words{pct}, listed below. The author reviewed and edited them. The author states that all other text is their own work."
+        )
+    else:
+        lines.append("The author states that this manuscript is their own work and that no passages were written with the assistance of an AI tool.")
+    lines += ["", "_This statement is a draft built from the author's own replies in the review. Edit it to match your publisher's wording._", ""]
+    lines += ["## What the scan found", "", f"- Scanned: {meta.get('words_scored', 0):,} of {total_words:,} words in {meta.get('windows_scored', 0)} windows",
+              f"- Passages flagged: {len(flags)} (setting: {ledger.get('sensitivity')}, threshold {ledger.get('threshold')})", ""]
+    lines += ["| Outcome | Passages | Words |", "| --- | ---: | ---: |"]
+    for key in ("disclosed", "kept", "resolved", "removed", "still_flagged", "open"):
+        items = by_status.get(key, [])
+        if items:
+            lines.append(f"| {STATE_TEXT[key]} | {len(items)} | {sum(f['words'] for f in items):,} |")
+    if not flags:
+        lines.append("| (nothing was flagged) | 0 | 0 |")
+    for key, title in (("disclosed", "Declared AI-assisted by the author"), ("kept", "Kept: the author states it is their own writing"), ("resolved", "Resolved by the author's edit"), ("still_flagged", "Unresolved: still flagged after an edit"), ("open", "Unresolved: not yet reviewed")):
+        items = by_status.get(key, [])
+        if items:
+            lines += ["", f"### {title}", ""]
+            lines += [f"- {f['id']} - {f['section'] or '(no heading)'}, {f['words']} words, score {f['probability']:.2f}" for f in items]
+    lines += [
+        "", "## How to read this", "",
+        "- Scores compare each passage with calibration text. They are statistical evidence, not proof of who wrote anything.",
+        "- 'Kept' and 'declared AI-assisted' are the author's own statements, recorded from their replies in the Word comments.",
+        f"- Calibration: made {cal.get('created') or ledger.get('calibration_created') or 'unknown'}; "
+        + ("it passed all its quality gates." if cal.get("gates_passed") else "it did not pass all its quality gates, so scores are indicative only."),
+        "- The tool changes no text of the manuscript. It adds comments and highlights to a copy.",
+        "",
+    ]
+    return "\n".join(lines)
