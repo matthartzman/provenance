@@ -86,6 +86,20 @@ def test_smoother_merges_isolated_flags_but_keeps_runs():
     assert len(smooth([], 0.5)) == 0
 
 
+def test_smoothing_can_add_flags_but_never_removes_one():
+    """A lone window above the threshold among your own text is exactly what an AI paragraph pasted into
+    a chapter looks like; the smoother called a 0.95 window there noise. The calibrated false-flag budget is
+    measured on windows before smoothing, so keeping them costs nothing it promised."""
+    from provenance.calibrate import window_flags
+
+    p = [0.02, 0.02, 0.95, 0.02, 0.02, 0.6, 0.97, 0.98, 0.6, 0.02]
+    flags = window_flags(p, threshold=0.65, stay=0.8)
+    assert flags[2]  # the lone high window stays flagged
+    assert list(flags[6:8]) == [True, True]
+    assert not flags[0] and not flags[-1]
+    assert smooth(p, 0.65, 0.8)[2] < 0.5  # (the smoother alone would have dropped it)
+
+
 def test_wilson_bound_and_ece():
     assert wilson_upper(0, 200) == pytest.approx(0.019, abs=0.002)  # 0 of 200 is not "0%": up to about 1.9%
     assert wilson_upper(0, 0) == 1.0
@@ -465,3 +479,40 @@ def test_recall_gates_are_judged_at_the_balanced_setting():
     assert "unedited" in rb and cal.gates[G_UNEDITED] == (rb["unedited"]["rate"] >= 0.85)
     assert "(at the balanced setting)" in G_UNEDITED and "(at the balanced setting)" in G_LIGHT
     assert rb["unedited"]["rate"] >= cal.metrics["recall"]["unedited"]["rate"] - 1e-9  # balanced never catches less than strict
+
+
+def test_settings_use_their_whole_false_flag_budget_despite_isotonic_steps():
+    """A step-shaped calibration ties many of your windows at one probability, and `>` then skips the whole tie,
+    so a setting flags fewer of your windows (and catches less AI text) than its budget allows.
+    The deployed probability must rise strictly with the score, so each setting lands on its budget;
+    and the tilt must not pull probabilities off 0 and 1, which the passage smoother relies on."""
+    from provenance.calibrate import STYLE_ALL, MODES, Row, fit_and_evaluate
+
+    rng = np.random.default_rng(5)
+
+    def feats(shift):
+        f = {f"sty:{n}": float(rng.normal(10, 2)) for n in STYLE_ALL}
+        f["sty:sent_len_mean"] += shift
+        return f
+
+    rows = [Row("A", f"s{i % 10}", 0, "", "", feats(0), "", "", "x") for i in range(400)]
+    rows += [Row("AI", f"g{i % 8}", 1, "unedited", f"gen{i % 4}", feats(2.5), "", "", "x") for i in range(200)]
+    cal = fit_and_evaluate(rows, None, 1)
+    own = np.array([cal.probability(r.feats) for r in rows if r.label == 0])
+    # thresholds come from held-out scores and the deployed model is refit on everything, so the share lands
+    # near the budget rather than exactly on it; the staircase left balanced at 0.75% here
+    for name, rate in MODES.items():
+        flagged = float(np.mean(own > cal.threshold_for(name)))
+        assert rate - 0.01 <= flagged <= rate + 0.01, (name, flagged)
+    # no plateau: distinct logits in the scored range give distinct probabilities
+    logits = np.linspace(np.min(cal.iso_x), np.max(cal.iso_x), 50)
+    probs = np.interp(logits, cal.iso_x, cal.iso_y)
+    assert np.all(np.diff(probs) > 0)
+    # the staircase's own values survive to within a millionth, so 0s and 1s stay 0s and 1s for the smoother
+    from sklearn.isotonic import IsotonicRegression
+    from provenance.calibrate import _calibrate, _calibration_curve
+
+    scores = np.r_[rng.normal(-2, 1, 300), rng.normal(2, 1, 100)]
+    labels = np.r_[np.zeros(300), np.ones(100)]
+    plain = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(scores, labels).predict(scores)
+    assert np.max(np.abs(_calibrate(_calibration_curve(scores, labels), scores) - plain)) <= 1e-6
