@@ -170,3 +170,19 @@ def test_scan_and_rescan_cli_round_trip(book_docx, tmp_path, monkeypatch):
     res = runner.invoke(app, ["rescan", str(out / "book.reviewed.docx"), "--calibration", str(cal_file), "--out", str(out)])
     assert res.exit_code == 0, res.output
     assert "open" in res.output and "0 edited passages" not in res.output or "Re-scored 0" in res.output
+
+
+def test_uncertain_windows_are_listed_in_the_report_not_flagged(book_docx, tmp_path):
+    from provenance.remediate import build_uncertain
+
+    model, report, parsed, flags = _scan(book_docx)
+    for row in report.windows[:]:
+        if row.get("score"):
+            row["score"].update({"flagged": False, "label": "uncertain", "probability": 0.62})
+    assert build_flags(report, parsed, "balanced") == []
+    unc = build_uncertain(report, parsed)
+    assert len(unc) == 2 and unc[0]["id"] == "U-001" and unc[0]["probability"] == 0.62
+    ledger = new_ledger(report, [], "balanced", unc)
+    anchor = unc[0]["anchors"][0]
+    h = html_report(report, ledger, {"U-001": "A <b>quoted</b> start"}, tmp_path / "u.html").read_text(encoding="utf-8")
+    assert "Worth a look" in h and "U-001" in h and "&lt;b&gt;" in h and anchor not in h

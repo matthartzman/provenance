@@ -593,13 +593,16 @@ def scan(
         )
         if "warning" in c:
             console.print(f"[yellow]Warning:[/yellow] {c['warning']}")
-        from .remediate import build_flags, html_report, new_ledger, save_ledger, write_commented_copy
+        from .remediate import build_flags, build_uncertain, html_report, new_ledger, save_ledger, write_commented_copy
 
         parsed = load(manuscript)
         by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
         flags = build_flags(report, parsed, sensitivity)
-        ledger = new_ledger(report, flags, sensitivity)
+        uncertain = build_uncertain(report, parsed)
+        ledger = new_ledger(report, flags, sensitivity, uncertain)
+        by_anchor = parsed.by_anchor()
         snippets = {f["id"]: " ".join(by_index[f["block_indexes"][0]].text.split())[:180] for f in flags}
+        snippets.update({u["id"]: " ".join(by_anchor[u["anchors"][0]].text.split())[:180] for u in uncertain})
         save_ledger(ledger, out / f"{manuscript.stem}.ledger.json")
         page = html_report(report, ledger, snippets, out / f"{manuscript.stem}.report.html")
         console.print(f"Ledger: {out / (manuscript.stem + '.ledger.json')}   HTML report: {page}")
@@ -614,6 +617,8 @@ def scan(
                 console.print(f"[yellow]{len(res.skipped)} paragraphs could not carry a comment[/yellow] (for example inside text boxes).")
         elif not flags:
             console.print("No passages flagged at this setting.")
+        if uncertain:
+            console.print(f"{len(uncertain)} passages are not flagged but could not be called clearly human: see 'Worth a look' in the HTML report.")
 
 
 @app.command()
@@ -661,7 +666,7 @@ def rescan(
     save_ledger(data, ledger_path)
     parsed = load(reviewed)
     by_anchor = parsed.by_anchor()
-    snippets = {f["id"]: " ".join(by_anchor[f["anchors"][0]].text.split())[:180] for f in data["flags"] if f["anchors"] and f["anchors"][0] in by_anchor}
+    snippets = {f["id"]: " ".join(by_anchor[f["anchors"][0]].text.split())[:180] for f in data["flags"] + data.get("uncertain", []) if f["anchors"] and f["anchors"][0] in by_anchor}
     shell = ScanReport(
         meta=data.get("scan_meta") or {"file": data["manuscript"], "words_scored": 0, "words_total": 0, "windows_scored": 0},
         trail={}, sections=data.get("sections", []), excluded={}, excluded_tables=[],
