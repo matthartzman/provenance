@@ -333,7 +333,10 @@ def test_rescan_reports_the_score_before_and_after(book_docx, tmp_path, monkeypa
     out = tmp_path / "x.reviewed.docx"
     write_commented_copy(book_docx, flags, out)
     d = Document(str(out))
-    p = _para(d, load(out), flags[1]["anchors"][-1])  # edit only the LAST paragraph of a multi-paragraph flag
+    reviewed = load(out)
+    texts = {p.text: p for p in d.paragraphs}
+    last = next(a for a in reversed(flags[1]["anchors"]) if reviewed.by_anchor()[a].text in texts)  # a body paragraph, not a table cell
+    p = texts[reviewed.by_anchor()[last].text]  # edit only a LATER paragraph of a multi-paragraph flag
     p.runs[0].text = "A different last paragraph."
     edited = tmp_path / "e.docx"
     d.save(str(edited))
