@@ -325,3 +325,20 @@ def test_check_ready_asks_for_a_rescan_after_edits(book_docx, tmp_path):
     edited = tmp_path / "e.reviewed.docx"
     d.save(str(edited))
     assert rescan_ledger(edited, ledger, None)["edited_unscored"] == 1
+
+
+def test_rescan_reports_the_score_before_and_after(book_docx, tmp_path, monkeypatch):
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    d = Document(str(out))
+    p = _para(d, load(out), flags[1]["anchors"][-1])  # edit only the LAST paragraph of a multi-paragraph flag
+    p.runs[0].text = "A different last paragraph."
+    edited = tmp_path / "e.docx"
+    d.save(str(edited))
+    monkeypatch.setattr(cal_mod, "extract_features", lambda text, scorer, lex: {})
+    counts = rescan_ledger(edited, ledger, model)
+    detail = counts["details"][0]
+    assert detail["id"] == "P-002" and detail["before"] == 0.99 and detail["after"] == 0.99 and detail["paragraphs"] == 4
+    assert "covers 4 paragraphs" in comment_text(flags[1]) and "covers" not in comment_text({**flags[0], "block_indexes": [1]})
