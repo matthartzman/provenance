@@ -434,3 +434,27 @@ def test_recall_tradeoff_is_reported():
     t = cal.metrics["recall_tradeoff"]
     assert list(t) == ["1%", "2%", "5%", "10%"]
     assert t["10%"]["recall"] >= t["1%"]["recall"] and set(t["5%"]["by_generator"]) == {"gen0", "gen1", "gen2"}
+
+
+def test_sensitivity_settings_are_ordered_and_old_models_fall_back():
+    import numpy as np
+
+    from provenance.calibrate import STYLE_ALL, CalibratedModel, Row, fit_and_evaluate
+
+    rng = np.random.default_rng(2)
+
+    def feats(shift):
+        f = {f"sty:{n}": float(rng.normal(10, 2)) for n in STYLE_ALL}
+        f["sty:sent_len_mean"] += shift
+        return f
+
+    rows = [Row("A", f"s{i % 8}", 0, "", "", feats(0), "", "", "x") for i in range(200)]
+    rows += [Row("AI", f"g{i % 6}", 1, "unedited", f"gen{i % 3}", feats(3), "", "", "x") for i in range(80)]
+    cal = fit_and_evaluate(rows, None, 1)
+    t = cal.thresholds
+    assert t["strict"] >= t["balanced"] >= t["sensitive"] and cal.threshold == t["strict"]
+    assert cal.threshold_for("balanced") == t["balanced"]
+    m = cal.metrics["modes"]
+    assert m["sensitive"]["recall"] >= m["strict"]["recall"] and set(m) == {"strict", "balanced", "sensitive"}
+    cal.thresholds = {}
+    assert cal.threshold_for("balanced") == cal.threshold

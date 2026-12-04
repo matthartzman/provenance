@@ -474,6 +474,11 @@ def calibrate(
         f"AUROC {m['auroc']['all']:.3f}   calibration error {m['ece']:.3f}   passage F1 {m['splice_f1']['smoothed']:.2f} "
         f"(unsmoothed {m['splice_f1']['unsmoothed']:.2f})"
     )
+    if m.get("modes"):
+        mt = Table("Setting", "Your own windows flagged", "AI text caught", "Claude", "Threshold")
+        for name, v in m["modes"].items():
+            mt.add_row(name, f"{v['own_false_flag_rate']:.1%}", f"{v['recall']:.0%}", f"{v['by_generator'].get('claude', float('nan')):.0%}", f"{v['threshold']:.2f}")
+        console.print(mt)
     if m.get("recall_tradeoff"):
         console.print("If you accept more false flags on your own writing -> AI text caught: " + "; ".join(
             f"{k} flagged: {v['recall']:.0%} (Claude {v['by_generator'].get('claude', float('nan')):.0%})" for k, v in m["recall_tradeoff"].items()))
@@ -501,6 +506,7 @@ def scan(
     include_section: Optional[list[str]] = typer.Option(None, help="Score sections whose title contains this text, even if normally skipped."),
     exclude_section: Optional[list[str]] = typer.Option(None, help="Skip sections whose title contains this text."),
     grid_min_words: int = typer.Option(20, help="Smallest table-grid cell (in words) that counts as prose."),
+    sensitivity: str = typer.Option("balanced", help="strict (about 1% of your own passages flagged), balanced (2%) or sensitive (5%)."),
 ) -> None:
     """Score every window of the manuscript and write a signals report (no comments yet)."""
     from rich.progress import Progress
@@ -510,6 +516,9 @@ def scan(
     from .signals.style import StyleProfile
     from .signals.surprisal import HFScorer, ScorerUnavailable
 
+    if sensitivity not in ("strict", "balanced", "sensitive"):
+        console.print("[red]FAIL[/red] --sensitivity must be strict, balanced or sensitive")
+        raise typer.Exit(1)
     if mode != "fast":
         console.print("[yellow]Deep mode is planned for milestone 5; running fast mode.[/yellow]")
     check = check_docx(manuscript)
@@ -552,6 +561,7 @@ def scan(
             scorer=scorer,
             profile=StyleProfile.load(profile) if profile else None,
             model=cal,
+            sensitivity=sensitivity,
             config=cfg,
             progress=lambda done, total: bar.update(task, total=total, completed=done),
         )

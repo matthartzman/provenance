@@ -45,6 +45,7 @@ STYLE_USED = [
     "comma_rate", "semicolon_rate", "colon_rate", "dash_rate", "paren_rate", "question_rate",
 ]
 TARGET_FPR = 0.01
+MODES = {"strict": 0.01, "balanced": 0.02, "sensitive": 0.05}  # share of YOUR windows each setting may flag
 MIN_THRESHOLD = 0.3
 MIN_HUMAN, MIN_AI = 30, 20
 G_OWN = "false-flag rate on your own writing <= 1% (mail before 2022, mail 2022-24, and overall)"
@@ -196,6 +197,11 @@ class CalibratedModel:
     counts: dict = field(default_factory=dict)
     created: str = ""
     window_words: int = 150
+    thresholds: dict = field(default_factory=dict)  # strict / balanced / sensitive
+
+    def threshold_for(self, sensitivity: str) -> float:
+        """The flagging threshold for a named setting; calibrations made before the settings existed only have one."""
+        return float(self.thresholds.get(sensitivity, self.threshold))
 
     @property
     def gates_passed(self) -> bool:
@@ -413,6 +419,7 @@ def fit_and_evaluate(
     own_p = np.sort(p[own_mask])[::-1]
     allowed = int(TARGET_FPR * len(own_p))
     threshold = max(float(own_p[allowed]), MIN_THRESHOLD)
+    thresholds = {name: max(float(own_p[int(rate * len(own_p))]), MIN_THRESHOLD) for name, rate in MODES.items()}
 
     # ... and each fold's threshold is set from the own windows of the other folds, then applied to the held-out fold,
     # so the reported false-flag rates are not the same windows that chose the threshold.
@@ -427,6 +434,20 @@ def fit_and_evaluate(
             t_f = threshold
         flag_cf[te] = p_cf[te] > t_f
 
+    mode_flags = {}
+    for name, rate in MODES.items():  # the same honest held-out procedure, for each setting
+        fl = np.zeros(len(y), dtype=bool)
+        for fi in range(k):
+            te = fold == fi
+            rest = own_mask & ~te
+            if rest.sum() >= 10:
+                srt = np.sort(p_cf[rest])[::-1]
+                t_f = max(float(srt[int(rate * len(srt))]), MIN_THRESHOLD)
+            else:
+                t_f = thresholds[name]
+            fl[te] = p_cf[te] > t_f
+        mode_flags[name] = fl
+
     metrics: dict = {"folds": k, "evaluation": "held-out folds: thresholds and calibration are fitted on other folds"}
     fpr = {}
     longform_mask = np.isin(strata, ("D", "E"))
@@ -438,6 +459,15 @@ def fit_and_evaluate(
     metrics["false_flags"] = fpr
     ai_levels = {lv: np.array([r.edit_level == lv for r in trained]) & (y == 1) for lv in ("unedited", "light")}
     final_mean, final_scale, final_lr = _fit(X, y, models)
+    metrics["modes"] = {
+        name: {
+            "threshold": thresholds[name],
+            "own_false_flag_rate": float(fl[own_mask].mean()),
+            "recall": float(fl[y == 1].mean()),
+            "by_generator": {n: float(fl[(models == n) & (y == 1)].mean()) for n in sorted({x for x in models[y == 1] if x})},
+        }
+        for name, fl in mode_flags.items()
+    }
     metrics["recall"] = {
         lv: {"windows": int(m.sum()), "rate": float(flag_cf[m].mean())} for lv, m in ai_levels.items() if m.any()
     }
@@ -566,6 +596,7 @@ def fit_and_evaluate(
         iso_x=[float(v) for v in iso.X_thresholds_],
         iso_y=[float(v) for v in iso.y_thresholds_],
         threshold=threshold,
+        thresholds=thresholds,
         stay=stay,
         profile=asdict(profile) if profile else None,
         own_distance_q=q,
