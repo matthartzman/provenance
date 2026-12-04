@@ -142,7 +142,7 @@ class ParsedDocument:
 
 @dataclass
 class Annotation:
-    comment: str
+    comment: Optional[str]  # None: highlight only, no comment
     highlight: bool = True
     author: str = "Provenance"
     initials: str = "PV"
@@ -421,9 +421,10 @@ def annotate(
         if ann.highlight:
             for run in wrapped:
                 run.font.highlight_color = WD_COLOR_INDEX.YELLOW
-        doc.add_comment(
-            runs=[wrapped[0], wrapped[-1]], text=ann.comment, author=ann.author, initials=ann.initials
-        )
+        if ann.comment:
+            doc.add_comment(
+                runs=[wrapped[0], wrapped[-1]], text=ann.comment, author=ann.author, initials=ann.initials
+            )
         result.applied.append(block.index)
     out.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out))

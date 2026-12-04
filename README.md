@@ -109,8 +109,8 @@ Other people's writing can be a text PDF (a report or textbook): list it in `cal
 | `import-other` | Check other people's pre-2022 writing for calibration (stratum E) | 3 (done) |
 | `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
 | `calibrate` | Fit calibrated scores on your writing, set the 1% threshold, test the milestone gates | 3 (done) |
-| `scan` | Score every window and write a signals report (comments arrive in milestone 4) | 2 (done), 4 |
-| `rescan` | Re-score edited paragraphs and read comment replies | 4 |
+| `scan` | Score every window; with a calibration, also write a commented copy, a ledger and an HTML report (`--sensitivity strict\|balanced\|sensitive`) | 2, 4 (done) |
+| `rescan` | Re-score only the paragraphs you edited and read your KEEP / AI-ASSISTED replies; updates the ledger and HTML report | 4 (done) |
 | `disclose` | Write the disclosure statement and integrity report | 5 |
 | `check-ready` | Fail while any flag is unresolved | 5 |
 

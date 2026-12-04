@@ -507,8 +507,9 @@ def scan(
     exclude_section: Optional[list[str]] = typer.Option(None, help="Skip sections whose title contains this text."),
     grid_min_words: int = typer.Option(20, help="Smallest table-grid cell (in words) that counts as prose."),
     sensitivity: str = typer.Option("balanced", help="strict (about 1% of your own passages flagged), balanced (2%) or sensitive (5%)."),
+    comments: bool = typer.Option(True, "--comments/--no-comments", help="Write a copy with Word comments on flagged passages (needs a calibration)."),
 ) -> None:
-    """Score every window of the manuscript and write a signals report (no comments yet)."""
+    """Score every window, write a signals report, and (with a calibration) a commented copy, a ledger and an HTML report."""
     from rich.progress import Progress
 
     from .scan import run_scan
@@ -587,16 +588,93 @@ def scan(
         c = report.meta["calibration"]
         console.print(
             f"Calibrated scan: {c['windows_flagged']} of {m['windows_scored']} windows resemble AI text "
-            f"({c['words_flagged']:,} words) at threshold {c['threshold']}. These are evidence to weigh, not verdicts."
+            f"({c['words_flagged']:,} words) at the {sensitivity} setting (threshold {c['threshold']}). "
+            "These are evidence to weigh, not verdicts."
         )
         if "warning" in c:
             console.print(f"[yellow]Warning:[/yellow] {c['warning']}")
+        from .remediate import build_flags, html_report, new_ledger, save_ledger, write_commented_copy
+
+        parsed = load(manuscript)
+        by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
+        flags = build_flags(report, parsed, sensitivity)
+        ledger = new_ledger(report, flags, sensitivity)
+        snippets = {f["id"]: " ".join(by_index[f["block_indexes"][0]].text.split())[:180] for f in flags}
+        save_ledger(ledger, out / f"{manuscript.stem}.ledger.json")
+        page = html_report(report, ledger, snippets, out / f"{manuscript.stem}.report.html")
+        console.print(f"Ledger: {out / (manuscript.stem + '.ledger.json')}   HTML report: {page}")
+        if comments and flags:
+            reviewed = out / f"{manuscript.stem}.reviewed.docx"
+            res = write_commented_copy(manuscript, flags, reviewed)
+            console.print(
+                f"[green]{len(flags)} comments added[/green] to a copy: {reviewed}. Your manuscript is unchanged. "
+                "Reply KEEP or AI-ASSISTED in a comment to settle it, edit the text, then run `provenance rescan`."
+            )
+            if res.skipped:
+                console.print(f"[yellow]{len(res.skipped)} paragraphs could not carry a comment[/yellow] (for example inside text boxes).")
+        elif not flags:
+            console.print("No passages flagged at this setting.")
 
 
 @app.command()
-def rescan(reviewed: Path) -> None:
-    """Re-score edited paragraphs and read your comment replies."""
-    _planned("milestone 4")
+def rescan(
+    reviewed: Path,
+    ledger: Optional[Path] = typer.Option(None, help="Ledger from the scan (default: reports/<name>.ledger.json)."),
+    calibration: Optional[Path] = typer.Option(None, help="Calibration file (default: calibration/model.json)."),
+    out: Path = typer.Option(Path("reports"), help="Folder with the ledger and report."),
+    sensitivity: Optional[str] = typer.Option(None, help="strict, balanced or sensitive (default: the setting used for the scan)."),
+) -> None:
+    """Re-score edited paragraphs and read your KEEP / AI-ASSISTED replies. Only edited paragraphs are re-scored."""
+    import time
+
+    from .calibrate import CalibratedModel
+    from .remediate import STATE_TEXT, html_report, ledger_counts, load_ledger, rescan_ledger, save_ledger
+    from .scan import ScanReport
+    from .signals.surprisal import HFScorer, ScorerUnavailable
+
+    started = time.perf_counter()
+    stem = reviewed.stem[: -len(".reviewed")] if reviewed.stem.endswith(".reviewed") else reviewed.stem
+    ledger_path = ledger or out / f"{stem}.ledger.json"
+    if not reviewed.is_file() or not ledger_path.is_file():
+        console.print(f"[red]FAIL[/red] need the reviewed copy and its ledger ({ledger_path}); run `provenance scan` first")
+        raise typer.Exit(1)
+    check = check_docx(reviewed)
+    if not check.ok:
+        for problem in check.problems:
+            console.print(f"[red]FAIL[/red] {problem}")
+        raise typer.Exit(1)
+    cal_path = calibration or Path("calibration/model.json")
+    cal = CalibratedModel.load(cal_path) if cal_path.is_file() else None
+    data = load_ledger(ledger_path)
+
+    def scorer_factory():
+        if cal and cal.surprisal_model:
+            try:
+                with console.status(f"Loading {cal.surprisal_model}..."):
+                    return HFScorer(cal.surprisal_model)
+            except ScorerUnavailable as exc:
+                console.print(f"[red]FAIL[/red] {exc}")
+                raise typer.Exit(1)
+        return None
+
+    counts = rescan_ledger(reviewed, data, cal, scorer_factory, sensitivity=sensitivity)
+    save_ledger(data, ledger_path)
+    parsed = load(reviewed)
+    by_anchor = parsed.by_anchor()
+    snippets = {f["id"]: " ".join(by_anchor[f["anchors"][0]].text.split())[:180] for f in data["flags"] if f["anchors"] and f["anchors"][0] in by_anchor}
+    shell = ScanReport(
+        meta=data.get("scan_meta") or {"file": data["manuscript"], "words_scored": 0, "words_total": 0, "windows_scored": 0},
+        trail={}, sections=data.get("sections", []), excluded={}, excluded_tables=[],
+    )
+    page = html_report(shell, data, snippets, out / f"{stem}.report.html")
+    t = Table("Status", "Passages")
+    for k, v in sorted(ledger_counts(data).items()):
+        t.add_row(STATE_TEXT.get(k, k), str(v))
+    console.print(t)
+    console.print(
+        f"Re-scored {counts['rescored']} edited passages, {counts['unchanged']} unchanged, in {time.perf_counter() - started:.1f}s. "
+        f"Ledger: {ledger_path}   HTML report: {page}"
+    )
 
 
 @app.command()

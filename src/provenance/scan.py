@@ -82,6 +82,7 @@ def run_scan(
             "section": w.section_title,
             "words": w.words,
             "paragraphs": len(w.block_indexes),
+            "blocks": list(w.block_indexes),
             "first_anchor": by_index[w.block_indexes[0]].anchor,
             "last_anchor": by_index[w.block_indexes[-1]].anchor,
             "insufficient": w.insufficient,
