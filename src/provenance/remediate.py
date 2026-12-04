@@ -440,7 +440,10 @@ def rescan_ledger(
             feats = extract_features("\n".join(b.text for b in blocks), scorer, lexicon)
             p = round(float(model.probability(feats)), 3)
             counts["rescored"] += 1
-            counts.setdefault("details", []).append({"id": f["id"], "before": f["probability"], "after": p, "threshold": round(float(threshold), 3), "paragraphs": len(blocks)})
+            detail = {"id": f["id"], "before": f["probability"], "after": p, "threshold": round(float(threshold), 3), "paragraphs": len(blocks)}
+            if p >= threshold:  # say what still stands out in the NEW text
+                detail["options"] = fix_options([], None, analyze_passage([b.text for b in blocks], lexicon))
+            counts.setdefault("details", []).append(detail)
             f["hash"], f["probability"] = now_hash, p
             f["words"] = sum(b.word_count for b in blocks)
             _set(f, "resolved" if p < threshold else "still_flagged", f"re-scored after edit: {p:.2f}", p)

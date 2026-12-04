@@ -710,6 +710,10 @@ def rescan(
     for d in counts.get("details", []):
         verdict = "below the threshold: resolved" if d["after"] < d["threshold"] else "still at or above the threshold"
         console.print(f"  {d['id']}: score {d['before']:.2f} -> {d['after']:.2f} over {d['paragraphs']} paragraph(s); threshold {d['threshold']}: {verdict}")
+        if d.get("options"):
+            console.print("    What still stands out in your new text:")
+            for n, o in enumerate(d["options"], 1):
+                console.print(f"    {n}. {o}")
     console.print(
         f"Re-scored {counts['rescored']} edited passages, {counts['unchanged']} unchanged, in {time.perf_counter() - started:.1f}s. "
         f"Ledger: {ledger_path}   HTML report: {page}"
