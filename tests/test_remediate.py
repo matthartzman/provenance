@@ -246,7 +246,7 @@ def test_keep_typed_into_our_own_comment_counts(book_docx, tmp_path):
     assert {f["id"]: f["status"] for f in ledger["flags"]} == {"P-001": "kept", "P-002": "open"}  # our own instruction line does not count
 
 
-def test_deleting_a_comment_marks_the_flag_removed(book_docx, tmp_path):
+def test_deleting_only_the_comment_leaves_an_unchanged_passage_open(book_docx, tmp_path):
     model, report, parsed, flags = _scan(book_docx)
     ledger = new_ledger(report, flags, "balanced")
     out = tmp_path / "x.reviewed.docx"
@@ -265,7 +265,7 @@ def test_deleting_a_comment_marks_the_flag_removed(book_docx, tmp_path):
                 data = text.encode("utf-8")
             dst.writestr(item, data)
     rescan_ledger(edited, ledger, model)
-    assert ledger["flags"][0]["status"] == "removed" and ledger["flags"][1]["status"] == "open"
+    assert ledger["flags"][0]["status"] == "open" and ledger["flags"][1]["status"] == "open"  # the passage is still there, unchanged
 
 
 def _reviewed_with_replies(book_docx, tmp_path, replies):
@@ -345,3 +345,57 @@ def test_rescan_reports_the_score_before_and_after(book_docx, tmp_path, monkeypa
     detail = counts["details"][0]
     assert detail["id"] == "P-002" and detail["before"] == 0.99 and detail["after"] == 0.99 and detail["paragraphs"] == 4
     assert "covers 4 paragraphs" in comment_text(flags[1]) and "covers" not in comment_text({**flags[0], "block_indexes": [1]})
+
+
+def test_replacing_the_commented_paragraph_is_found_again_by_its_heading(book_docx, tmp_path, monkeypatch):
+    """Word deletes a comment with the paragraph it sits on; the passage is then located under its heading."""
+    import re as _re
+    import zipfile as z
+
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    assert flags[0]["heading"] and flags[0]["heading_offset"] >= 1
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    d = Document(str(out))
+    p = _para(d, load(out), flags[0]["anchors"][0])
+    cid = _re.search(r'w:id="(\d+)"', p._p.xml).group(1)
+    for tag in ("commentRangeStart", "commentRangeEnd"):
+        for el in list(p._p.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}" + tag)):
+            el.getparent().remove(el)
+    for r in list(p._p.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}r")):
+        if r.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}commentReference") is not None:
+            r.getparent().remove(r)
+    for r in p.runs[1:]:
+        r._r.getparent().remove(r._r)
+    p.runs[0].text = "A completely rewritten paragraph that replaces the commented one."
+    edited = tmp_path / "e.docx"
+    d.save(str(edited))
+    monkeypatch.setattr(cal_mod, "extract_features", lambda text, scorer, lex: {})
+    model.probability = lambda feats: 0.2
+    rescan_ledger(edited, ledger, model)
+    assert ledger["flags"][0]["status"] == "resolved"  # not "removed": it was rescored after being found under its heading
+
+
+def test_a_flag_whose_heading_and_comment_are_both_gone_is_removed(book_docx, tmp_path):
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    for f in ledger["flags"]:
+        f["heading"] = "a heading that does not exist"
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    d = Document(str(out))
+    for c in list(d.comments):
+        pass
+    import zipfile as z
+    import re as _re
+
+    gone = tmp_path / "gone.docx"
+    with z.ZipFile(out) as src, z.ZipFile(gone, "w", z.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = _re.sub(rb"<w:commentRangeStart[^>]*/>", b"", data)
+            dst.writestr(item, data)
+    rescan_ledger(gone, ledger, model)
+    assert {f["status"] for f in ledger["flags"]} == {"removed"}
