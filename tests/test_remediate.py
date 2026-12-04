@@ -68,8 +68,27 @@ def _scan(book_docx):
 
 def test_fix_options_follow_the_reasons_and_need_no_key():
     opts = fix_options(["the wording is unusually predictable"], {"ai_vocabulary": 3})
-    assert 2 <= len(opts) <= 3 and any("stock phrasing" in o for o in opts) and opts[0].startswith("Rewrite it from memory")
-    assert 1 <= len(fix_options([], {})) <= 3
+    assert len(opts) == 3 and any("stock phrasing" in o for o in opts)
+    assert 2 <= len(fix_options([], {})) <= 3
+
+
+def test_fix_options_quote_the_passage_itself():
+    from provenance.remediate import analyze_passage
+    from provenance.signals.lexicon import load_lexicon
+
+    text = (
+        "It is imperative that we leverage a robust framework. It is clear that trust matters. It is also true that "
+        "places matter. It is worth saying that neighbours matter too. Trust, safety, and fairness all depend on contact. "
+        "The result is a community that works."
+    )
+    f = analyze_passage([text], load_lexicon())
+    assert "robust" in f["phrases"] and f["repeated_opener"][0] == "it" and not f["specifics"]
+    opts = fix_options([], None, f)
+    joined = " ".join(opts)
+    assert len(opts) == 3 and "'robust'" in joined or "'it is imperative'" in joined
+    assert any("open with 'it'" in o for o in opts) or any("Nothing here is specific" in o for o in opts)
+    other = analyze_passage(["On 4 March 2019 Dana Okafor opened the Leeds depot and counted 212 parcels."], load_lexicon())
+    assert other["specifics"] is True and not other["phrases"]
 
 
 def test_flags_comments_and_the_commented_copy(book_docx, tmp_path):
@@ -186,3 +205,64 @@ def test_uncertain_windows_are_listed_in_the_report_not_flagged(book_docx, tmp_p
     anchor = unc[0]["anchors"][0]
     h = html_report(report, ledger, {"U-001": "A <b>quoted</b> start"}, tmp_path / "u.html").read_text(encoding="utf-8")
     assert "Worth a look" in h and "U-001" in h and "&lt;b&gt;" in h and anchor not in h
+
+
+def _open_with_changes(book_docx, tmp_path, flags, edit):
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    d = Document(str(out))
+    edit(d, load(out))
+    edited = tmp_path / "edited.docx"
+    d.save(str(edited))
+    return edited
+
+
+def test_rescan_survives_word_renumbering_paragraphs(book_docx, tmp_path):
+    """Word re-saves with new paragraph IDs and the author may add paragraphs: flags are found through their comments."""
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+
+    def edit(d, reviewed):
+        first = d.paragraphs[0]
+        first.insert_paragraph_before("A new paragraph added above everything, shifting every index in the document.")
+        for p in d.paragraphs:
+            p._p.set("{http://schemas.microsoft.com/office/word/2010/wordml}paraId", "ABCD0123")
+
+    edited = _open_with_changes(book_docx, tmp_path, flags, edit)
+    counts = rescan_ledger(edited, ledger, model)
+    assert ledger_counts(ledger) == {"open": 2} and counts["unchanged"] == 2  # nothing is wrongly reported as removed
+
+
+def test_keep_typed_into_our_own_comment_counts(book_docx, tmp_path):
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+
+    def edit(d, reviewed):
+        c = list(d.comments)[0]
+        c.add_paragraph("KEEP")
+
+    edited = _open_with_changes(book_docx, tmp_path, flags, edit)
+    rescan_ledger(edited, ledger, model)
+    assert {f["id"]: f["status"] for f in ledger["flags"]} == {"P-001": "kept", "P-002": "open"}  # our own instruction line does not count
+
+
+def test_deleting_a_comment_marks_the_flag_removed(book_docx, tmp_path):
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    import zipfile as z
+    import re as _re
+
+    edited = tmp_path / "nocomment.docx"
+    with z.ZipFile(out) as src, z.ZipFile(edited, "w", z.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename == "word/document.xml":
+                text = data.decode("utf-8")
+                first_id = _re.search(r'<w:commentRangeStart w:id="(\d+)"', text).group(1)
+                text = _re.sub(rf'<w:commentRangeStart w:id="{first_id}"\s*/>', "", text)
+                data = text.encode("utf-8")
+            dst.writestr(item, data)
+    rescan_ledger(edited, ledger, model)
+    assert ledger["flags"][0]["status"] == "removed" and ledger["flags"][1]["status"] == "open"
