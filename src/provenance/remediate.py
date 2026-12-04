@@ -95,47 +95,75 @@ def analyze_passage(texts: Sequence[str], lexicon=None) -> dict:
     return out
 
 
+# General advice, used to fill up to three or four options after the passage-specific ones. Each has a theme so it
+# is skipped when a specific option on the same theme is already there.
+_GENERAL = [
+    ("memory", "Rewrite it from memory: read the paragraph, close it, and write what you meant in your own words."),
+    ("detail", "Add a detail only you know: a name, a date, a number, a place, or what happened next."),
+    ("rhythm", "Vary the rhythm: join two short sentences, split one long one, and let one sentence run very short."),
+    ("example", "Replace a general claim with a concrete example in the first two sentences, then keep the claim short."),
+    ("opening", "If the opening sentence only announces what the paragraph will do, cut it and start with the point."),
+    ("aloud", "Read it aloud. Wherever you would not say it that way to a colleague, change it."),
+]
+
+
 def fix_options(reasons: Sequence[str], lexicon: Optional[dict] = None, findings: Optional[dict] = None) -> list[str]:
-    """Up to three fixes. With ``findings`` (from :func:`analyze_passage`) they quote the passage itself; without,
-    they follow the reasons. Templates only: no model and no key."""
-    options: list[str] = []
+    """Three or four fixes. With ``findings`` (from :func:`analyze_passage`) the first ones quote the passage itself and
+    general advice fills the rest; without, they follow the reasons. Templates only: no model and no key."""
+    specific: list[tuple[str, str]] = []
     if findings:
         f = findings
         if f.get("phrases"):
             quoted = ", ".join(f"'{p}'" for p in f["phrases"][:3])
-            options.append(f"Stock phrasing: {quoted}. Say each one plainly, or cut it.")
+            specific.append(("phrases", f"Stock phrasing: {quoted}. Say each one plainly, or cut it."))
         if f.get("contrast"):
-            options.append(f"The 'not just ... but ...' frame (\"{f['contrast']}...\"): state the one claim you actually mean.")
+            specific.append(("contrast", f"The 'not just ... but ...' frame (\"{f['contrast']}...\"): state the one claim you actually mean."))
         if f.get("repeated_opener"):
             w, n = f["repeated_opener"]
-            options.append(f"{n} of {f['sentences']} sentences open with '{w}'. Change at least {max(1, n // 2)} of them.")
+            specific.append(("opener", f"{n} of {f['sentences']} sentences open with '{w}'. Change at least {max(1, n // 2)} of them."))
         if f.get("sentences", 0) >= 5 and f.get("sd_len", 99) < 0.4 * f.get("mean_len", 1):
-            options.append(
-                f"The sentences are evenly sized ({f['min_len']} to {f['max_len']} words, average {f['mean_len']:.0f}). "
-                "Make one very short and let one run long."
-            )
+            specific.append((
+                "rhythm",
+                f"The sentences are evenly sized ({f['min_len']} to {f['max_len']} words, average {f['mean_len']:.0f}). Make one very short and let one run long.",
+            ))
         if f.get("triplet"):
             ex, n = f["triplet"]
-            options.append(f"Lists of three ('{ex}', and {n - 1} more): keep only the item that matters most.")
+            specific.append(("triplet", f"Lists of three ('{ex}', and {n - 1} more): keep only the item that matters most."))
         if not f.get("specifics"):
-            options.append("Nothing here is specific to you: no number, name, date or place. Add one detail only you know first-hand.")
+            specific.append(("detail", "Nothing here is specific to you: no number, name, date or place. Add one detail only you know first-hand."))
         if f.get("max_len", 0) >= 35:
-            options.append(f"The longest sentence runs {f['max_len']} words and starts '{f['longest_start']}...'. Split it in two.")
+            specific.append(("split", f"The longest sentence runs {f['max_len']} words and starts '{f['longest_start']}...'. Split it in two."))
     else:
         reasons_text = " ".join(reasons).lower()
         lex = lexicon or {}
         if lex.get("ai_vocabulary", 0) > 0 or lex.get("stock_transitions", 0) > 0 or lex.get("opener_transition", 0) > 0:
-            options.append("Cut the stock phrasing (for example 'it is important to note', 'moreover', 'robust', 'leverage') and say the point plainly.")
+            specific.append(("phrases", "Cut the stock phrasing (for example 'it is important to note', 'moreover', 'robust', 'leverage') and say the point plainly."))
         if "predictable" in reasons_text or "uniform" in reasons_text:
-            options.append("Replace general statements with something only you would know: a name, a date, a number, what happened next.")
+            specific.append(("detail", "Replace general statements with something only you would know: a name, a date, a number, what happened next."))
         if "rhythm" in reasons_text or "even" in reasons_text or "length" in reasons_text:
-            options.append("Vary the rhythm: join two short sentences, split one long one, and let one sentence run very short.")
-    options = options[:3]
-    if len(options) < 3:
-        options.append("Rewrite it from memory: read the paragraph, close it, and write what you meant in your own words.")
-    if len(options) < 3:
-        options.append("Shorten it: delete the sentence that only restates the one before.")
-    return options[:3]
+            specific.append(("rhythm", "Vary the rhythm: join two short sentences, split one long one, and let one sentence run very short."))
+    options = [text for _, text in specific[:4]]
+    used = {key for key, _ in specific[:4]}
+    for key, text in _GENERAL:
+        if len(options) >= 3:
+            break
+        if key not in used:
+            options.append(text)
+            used.add(key)
+    return options[:4]
+
+
+def measured_line(findings: dict) -> str:
+    """What the scan measured in the passage, in plain words (shown in the comment)."""
+    if not findings or not findings.get("sentences"):
+        return ""
+    parts = [f"{findings['sentences']} sentences, average {findings['mean_len']:.0f} words (range {findings['min_len']} to {findings['max_len']})"]
+    parts.append(f"{len(findings.get('phrases', []))} stock phrase(s)" if findings.get("phrases") else "no stock phrases")
+    if findings.get("repeated_opener"):
+        w, n = findings["repeated_opener"]
+        parts.append(f"{n} sentences start with '{w}'")
+    parts.append("with at least one number or name" if findings.get("specifics") else "no numbers, names or dates")
+    return "Measured: " + "; ".join(parts) + "."
 
 
 def suggest_rewrite(text: str, complete: Callable[[str], str], max_words: int = 200) -> str:
@@ -160,6 +188,10 @@ def comment_text(flag: dict) -> str:
         lines.append(f"This flag covers {n} paragraphs ({flag['words']} words, all highlighted). A rescan scores them together, so edit all of them.")
     if flag.get("reasons"):
         lines.append("Why: " + "; ".join(flag["reasons"]) + ".")
+    else:
+        lines.append("Why: the wording and the sentence rhythm are statistically close to the AI text this tool was calibrated on.")
+    if flag.get("measured"):
+        lines.append(flag["measured"])
     lines.append("Fix options:")
     lines += [f"{i}. {o}" for i, o in enumerate(opts, 1)]
     if flag.get("rewrite"):
@@ -188,6 +220,7 @@ def build_flags(report, parsed, sensitivity: str, lexicon=None) -> list[dict]:
         blocks = [by_index[i] for i in row.get("blocks", []) if i in by_index]
         if not blocks:
             continue
+        findings = analyze_passage([b.text for b in blocks], lexicon)
         flags.append(
             {
                 "id": f"P-{len(flags) + 1:03d}",
@@ -203,7 +236,8 @@ def build_flags(report, parsed, sensitivity: str, lexicon=None) -> list[dict]:
                 "probability": score["probability"],
                 "sensitivity": sensitivity,
                 "reasons": score.get("reasons", []),
-                "options": fix_options(score.get("reasons", []), row.get("lexicon"), analyze_passage([b.text for b in blocks], lexicon)),
+                "options": fix_options(score.get("reasons", []), row.get("lexicon"), findings),
+                "measured": measured_line(findings),
                 "status": "open",
                 "history": [{"when": _now(), "event": "flagged", "probability": score["probability"]}],
             }

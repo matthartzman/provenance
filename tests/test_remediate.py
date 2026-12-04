@@ -85,7 +85,7 @@ def test_fix_options_quote_the_passage_itself():
     assert "robust" in f["phrases"] and f["repeated_opener"][0] == "it" and not f["specifics"]
     opts = fix_options([], None, f)
     joined = " ".join(opts)
-    assert len(opts) == 3 and "'robust'" in joined or "'it is imperative'" in joined
+    assert 3 <= len(opts) <= 4 and "'robust'" in joined
     assert any("open with 'it'" in o for o in opts) or any("Nothing here is specific" in o for o in opts)
     other = analyze_passage(["On 4 March 2019 Dana Okafor opened the Leeds depot and counted 212 parcels."], load_lexicon())
     assert other["specifics"] is True and not other["phrases"]
@@ -474,3 +474,20 @@ def test_pasted_text_that_took_the_heading_style_is_still_rescored(book_docx, tm
     model.probability = lambda feats: 0.2
     rescan_ledger(edited, ledger, model)
     assert ledger["flags"][0]["status"] == "resolved", ledger["flags"][0]["history"]
+
+
+def test_a_plain_passage_still_gets_a_full_comment():
+    """A flagged passage with no distinctive patterns used to get two general options and no reasons."""
+    from provenance.remediate import analyze_passage, measured_line
+    from provenance.signals.lexicon import load_lexicon
+
+    text = ("Our town has changed since the mill closed. Shops shut one by one. Families left for other places. "
+            "The school lost pupils each year. Fewer people knew their neighbours. The park grew quiet.")
+    f = analyze_passage([text], load_lexicon())
+    opts = fix_options([], None, f)
+    assert 3 <= len(opts) <= 4 and len(set(opts)) == len(opts)
+    flag = {"id": "P-009", "probability": 0.91, "sensitivity": "balanced", "reasons": [], "options": opts,
+            "measured": measured_line(f), "block_indexes": [1], "words": 40}
+    c = comment_text(flag)
+    assert "Why: the wording and the sentence rhythm" in c and "Measured: 6 sentences" in c and "no stock phrases" in c
+    assert c.count("\n") >= 8 and all(f"{i}. " in c for i in range(1, len(opts) + 1))
