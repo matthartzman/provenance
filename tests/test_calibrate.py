@@ -413,3 +413,24 @@ def test_cap_does_not_always_cut_the_last_sources():
     kept_last = [any(s.source_id == "file19" for s in cap_samples(samples, 5, seed)) for seed in range(30)]
     assert any(kept_last) and not all(kept_last)
     assert all(len(cap_samples(samples, 5, seed)) == 5 for seed in range(3))
+
+
+def test_recall_tradeoff_is_reported():
+    import numpy as np
+
+    from provenance.calibrate import STYLE_ALL, Row, fit_and_evaluate
+
+    rng = np.random.default_rng(1)
+
+    def feats(shift):
+        f = {f"sty:{n}": float(rng.normal(10, 2)) for n in STYLE_ALL}
+        f["sty:sent_len_mean"] += shift
+        f["sty:sent_len_sd"] -= shift / 2
+        return f
+
+    rows = [Row("A", f"s{i % 8}", 0, "", "", feats(0), "", "", "x") for i in range(120)]
+    rows += [Row("AI", f"g{i % 6}", 1, "unedited", f"gen{i % 3}", feats(4), "", "", "x") for i in range(60)]
+    cal = fit_and_evaluate(rows, None, 1)
+    t = cal.metrics["recall_tradeoff"]
+    assert list(t) == ["1%", "2%", "5%", "10%"]
+    assert t["10%"]["recall"] >= t["1%"]["recall"] and set(t["5%"]["by_generator"]) == {"gen0", "gen1", "gen2"}
