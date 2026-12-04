@@ -445,3 +445,31 @@ def test_a_repeated_heading_picks_the_one_nearest_where_the_flag_was(book_docx, 
     model.probability = lambda feats: 0.2
     rescan_ledger(edited, ledger, model)
     assert ledger["flags"][0]["status"] == "resolved", ledger["flags"][0]["history"]
+
+
+def test_pasted_text_that_took_the_heading_style_is_still_rescored(book_docx, tmp_path, monkeypatch):
+    """Word gave the pasted paragraphs the style of the heading above them, and the comment went with the old text."""
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    d = Document(str(out))
+    W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    for blk in [b for b in load(out).blocks if b.anchor in flags[0]["anchors"]]:
+        p = next(x for x in d.paragraphs if x.text == blk.text)
+        for tag in ("commentRangeStart", "commentRangeEnd"):
+            for el in list(p._p.iter(W_NS + tag)):
+                el.getparent().remove(el)
+        for r in list(p._p.iter(W_NS + "r")):
+            if r.find(W_NS + "commentReference") is not None:
+                r.getparent().remove(r)
+        for r in p.runs[1:]:
+            r._r.getparent().remove(r._r)
+        p.runs[0].text = "Pasted replacement prose " * 14  # 42 words: more than a heading could be
+        p.style = d.styles["Heading 1"]
+    edited = tmp_path / "heading-style.docx"
+    d.save(str(edited))
+    monkeypatch.setattr(cal_mod, "extract_features", lambda text, scorer, lex: {})
+    model.probability = lambda feats: 0.2
+    rescan_ledger(edited, ledger, model)
+    assert ledger["flags"][0]["status"] == "resolved", ledger["flags"][0]["history"]

@@ -63,6 +63,9 @@ _SKIP_IN_TEXT = {
 }
 
 
+MAX_HEADING_WORDS = 30  # longer than this and a heading-styled paragraph is treated as prose
+
+
 class DocxIntegrityError(ValueError):
     """Raised when a file fails the integrity checks and so is not parsed."""
 
@@ -261,13 +264,16 @@ class _Walker:
             m = re.fullmatch(r"[Hh]eading (\d)", style_name)
             if m:
                 level = int(m.group(1))
+        text = paragraph_text(p)
+        if level is not None and len(text.split()) > MAX_HEADING_WORDS:
+            level = None  # Word often gives pasted prose the heading's style; a paragraph this long is body text
         self.blocks.append(
             Block(
                 index=len(self.blocks),
                 part=self.part,
                 kind=kind,
                 para_id=p.get(PARA_ID),
-                text=paragraph_text(p),
+                text=text,
                 style_id=style_id,
                 style_name=style_name,
                 heading_level=level,
