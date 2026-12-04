@@ -24,6 +24,7 @@ from .segment import text_sentence_spans
 LEDGER_VERSION = 1
 AUTHOR = "Provenance"
 OPEN_STATES = ("open", "still_flagged")
+RECHECK_STATES = OPEN_STATES + ("removed",)  # a removed flag is looked for again (the passage may have been restored)
 STATE_TEXT = {
     "open": "open",
     "still_flagged": "still flagged after your edit",
@@ -382,8 +383,9 @@ def rescan_ledger(
         if b.heading_level in (1, 2) and not b.is_toc and b.text.strip():
             headings.setdefault(_norm(b.text), []).append(pos)
     for f in ledger["flags"]:
-        if f["status"] not in OPEN_STATES:
+        if f["status"] not in RECHECK_STATES:
             continue
+        was_removed = f["status"] == "removed"
         found = own_pos.get(f["id"])
         blocks, thread = [], ""
         if found:
@@ -407,8 +409,12 @@ def rescan_ledger(
         elif _KEEP.search(thread):
             _set(f, "kept", "reply: keep")
         elif not found or not blocks:
-            _set(f, "removed", "comment or paragraph no longer found")
+            if not was_removed:
+                _set(f, "removed", "comment or paragraph no longer found")
         else:
+            if was_removed:
+                f["status"] = "open"
+                f["history"].append({"when": _now(), "event": "found again"})
             now_hash = text_hash([b.text for b in blocks])
             if now_hash == f["hash"]:
                 counts["unchanged"] += 1

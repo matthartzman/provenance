@@ -399,3 +399,20 @@ def test_a_flag_whose_heading_and_comment_are_both_gone_is_removed(book_docx, tm
             dst.writestr(item, data)
     rescan_ledger(gone, ledger, model)
     assert {f["status"] for f in ledger["flags"]} == {"removed"}
+
+
+def test_a_removed_flag_is_found_again_and_not_logged_twice(book_docx, tmp_path):
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    ledger["flags"][0]["status"] = "removed"  # as an old rescan might have left it
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    rescan_ledger(out, ledger, model)
+    assert ledger["flags"][0]["status"] == "open" and ledger["flags"][0]["history"][-1]["event"] == "found again"
+    for f in ledger["flags"]:
+        f["heading"], f["status"] = "no such heading", "removed"
+    bare = tmp_path / "bare.docx"
+    Document(str(book_docx)).save(str(bare))  # no comments at all
+    rescan_ledger(bare, ledger, model)
+    rescan_ledger(bare, ledger, model)
+    assert all(f["status"] == "removed" and sum(h["event"].startswith("comment") for h in f["history"]) == 0 for f in ledger["flags"])
