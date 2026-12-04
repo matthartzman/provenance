@@ -1,0 +1,301 @@
+"""Milestone 4: Word comments with fix options, the ledger, the re-scan and the HTML report.
+
+Everything here is local and needs no API key. A flagged window gets one Word comment on its first
+paragraph (and a highlight on all of its paragraphs). The comment gives the score, the reasons and
+fix options written from templates. The ledger (a JSON file of hashes, scores and statuses, never
+manuscript text) remembers each flag, so a later ``rescan`` can re-score only the paragraphs you edited
+and read your replies ("KEEP" or "AI-ASSISTED") in the Word comment threads.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Optional, Sequence
+
+from . import __version__
+from .docx_io import Annotation, W, _w, annotate, load
+
+LEDGER_VERSION = 1
+AUTHOR = "Provenance"
+OPEN_STATES = ("open", "still_flagged")
+STATE_TEXT = {
+    "open": "open",
+    "still_flagged": "still flagged after your edit",
+    "resolved": "resolved by your edit",
+    "kept": "kept: you say it is your own writing",
+    "disclosed": "disclosed as AI-assisted",
+    "removed": "paragraph removed",
+}
+_KEEP = re.compile(r"\bkeep\b", re.I)
+_DISCLOSE = re.compile(r"\bai[- ]assisted\b", re.I)
+
+
+def text_hash(texts: Sequence[str]) -> str:
+    """A short fingerprint of paragraph text, so an edit can be noticed without storing the text."""
+    norm = "\n".join(" ".join(t.split()) for t in texts)
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------- comment text
+
+
+def fix_options(reasons: Sequence[str], lexicon: Optional[dict] = None) -> list[str]:
+    """Three ways to deal with a flagged passage, chosen from the reasons. Templates only: no model, no key."""
+    reasons_text = " ".join(reasons).lower()
+    lex = lexicon or {}
+    options = ["Rewrite it from memory: read the paragraph, close it, and write what you meant in your own words."]
+    if lex.get("ai_vocabulary", 0) > 0 or lex.get("stock_transitions", 0) > 0 or lex.get("opener_transition", 0) > 0:
+        options.append("Cut the stock phrasing (for example 'it is important to note', 'moreover', 'robust', 'leverage') and say the point plainly.")
+    if "predictable" in reasons_text or "uniform" in reasons_text:
+        options.append("Replace general statements with something only you would know: a name, a date, a number, what happened next.")
+    if "rhythm" in reasons_text or "even" in reasons_text or "length" in reasons_text:
+        options.append("Vary the rhythm: join two short sentences, split one long one, and let one sentence run very short.")
+    if lex.get("numbered_item", 0) > 0 or lex.get("bullet_item", 0) > 0 or lex.get("triplet_series", 0) > 3:
+        options.append("Turn the list or the 'A, B and C' pattern into a sentence that makes one clear claim.")
+    options.append("Shorten it: delete the sentence that only restates the one before.")
+    return options[:3]
+
+
+def comment_text(flag: dict) -> str:
+    opts = flag["options"]
+    lines = [
+        f"Provenance {flag['id']}: this passage resembles AI text "
+        f"(score {flag['probability']:.2f}; {flag['sensitivity']} setting).",
+    ]
+    if flag.get("reasons"):
+        lines.append("Why: " + "; ".join(flag["reasons"]) + ".")
+    lines.append("Fix options:")
+    lines += [f"{i}. {o}" for i, o in enumerate(opts, 1)]
+    lines.append("If this is your own writing, reply KEEP. If AI helped, reply AI-ASSISTED (it will be listed in your disclosure).")
+    lines.append("This is evidence to weigh, not a verdict.")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- flags and ledger
+
+
+def build_flags(report, parsed, sensitivity: str) -> list[dict]:
+    """One flag per flagged window. ``report`` is a ScanReport; ``parsed`` the parsed manuscript."""
+    by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
+    flags = []
+    for row in report.windows:
+        score = row.get("score")
+        if not score or not score.get("flagged"):
+            continue
+        blocks = [by_index[i] for i in row.get("blocks", []) if i in by_index]
+        if not blocks:
+            continue
+        flags.append(
+            {
+                "id": f"P-{len(flags) + 1:03d}",
+                "window": row["id"],
+                "section": row["section"],
+                "anchors": [b.anchor for b in blocks],
+                "block_indexes": [b.index for b in blocks],
+                "hash": text_hash([b.text for b in blocks]),
+                "words": row["words"],
+                "probability": score["probability"],
+                "sensitivity": sensitivity,
+                "reasons": score.get("reasons", []),
+                "options": fix_options(score.get("reasons", []), row.get("lexicon")),
+                "status": "open",
+                "history": [{"when": _now(), "event": "flagged", "probability": score["probability"]}],
+            }
+        )
+    return flags
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def new_ledger(report, flags: list[dict], sensitivity: str) -> dict:
+    cal = report.meta.get("calibration", {})
+    return {
+        "version": LEDGER_VERSION,
+        "tool_version": __version__,
+        "manuscript": report.meta["file"],
+        "created": _now(),
+        "sensitivity": sensitivity,
+        "threshold": cal.get("threshold"),
+        "calibration_created": cal.get("created"),
+        "scan_meta": report.meta,  # counts and timings only
+        "sections": report.sections,
+        "flags": flags,
+    }
+
+
+def save_ledger(ledger: dict, path: str | Path) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(ledger, indent=1, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def load_ledger(path: str | Path) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def ledger_counts(ledger: dict) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for f in ledger["flags"]:
+        out[f["status"]] = out.get(f["status"], 0) + 1
+    return out
+
+
+# ---------------------------------------------------------------- the annotated copy
+
+
+def write_commented_copy(manuscript: str | Path, flags: list[dict], out_path: str | Path):
+    """Save a copy of the manuscript with one comment per flag and every flagged paragraph highlighted."""
+    parsed = load(manuscript)
+    by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
+    targets = []
+    for f in flags:
+        blocks = [by_index[i] for i in f["block_indexes"] if i in by_index]
+        for k, b in enumerate(blocks):
+            targets.append((b, Annotation(comment=comment_text(f) if k == 0 else None, author=AUTHOR, initials="PV")))
+    return annotate(parsed, targets, out_path, overwrite=True)
+
+
+# ---------------------------------------------------------------- re-scan
+
+
+def replies_by_anchor(parsed) -> dict[str, list[str]]:
+    """Text of every comment not written by this tool, by the paragraph it is attached to."""
+    comments = {c.comment_id: c for c in parsed.document.comments}
+    out: dict[str, list[str]] = {}
+    start = _w("commentRangeStart")
+    cid = f"{{{W}}}id"
+    for b in parsed.blocks:
+        if b.part != "body" or b.element is None:
+            continue
+        for el in b.element.iter(start):
+            try:
+                c = comments.get(int(el.get(cid)))
+            except (TypeError, ValueError):
+                c = None
+            if c is not None and (c.author or "") != AUTHOR:
+                out.setdefault(b.anchor, []).append(c.text or "")
+    return out
+
+
+def rescan_ledger(
+    reviewed: str | Path,
+    ledger: dict,
+    model,
+    scorer_factory: Optional[Callable[[], object]] = None,
+    lexicon=None,
+    sensitivity: Optional[str] = None,
+) -> dict:
+    """Update every open flag from the edited manuscript. Returns counts of what happened.
+
+    Order of checks per flag: your reply (AI-ASSISTED, then KEEP), then a removed paragraph, then an edit
+    (re-scored with the saved calibration), else nothing changes. Only edited windows are re-scored.
+    """
+    from .calibrate import extract_features
+    from .signals.lexicon import load_lexicon
+
+    parsed = load(reviewed)
+    anchors = {b.anchor: b for b in parsed.blocks if b.part == "body"}
+    replies = replies_by_anchor(parsed)
+    sens = sensitivity or ledger.get("sensitivity", "balanced")
+    threshold = model.threshold_for(sens) if model else None
+    scorer = None
+    scorer_ready = False
+    lexicon = lexicon or load_lexicon()
+    counts = {"rescored": 0, "unchanged": 0}
+    for f in ledger["flags"]:
+        if f["status"] not in OPEN_STATES:
+            continue
+        blocks = [anchors[a] for a in f["anchors"] if a in anchors]
+        thread = " ".join(t for a in f["anchors"] for t in replies.get(a, []))
+        if _DISCLOSE.search(thread):
+            _set(f, "disclosed", "reply: AI-assisted")
+        elif _KEEP.search(thread):
+            _set(f, "kept", "reply: keep")
+        elif not blocks:
+            _set(f, "removed", "paragraphs no longer found")
+        else:
+            now_hash = text_hash([b.text for b in blocks])
+            if now_hash == f["hash"]:
+                counts["unchanged"] += 1
+                continue
+            if model is None:
+                counts["unchanged"] += 1
+                continue
+            if not scorer_ready:
+                scorer = scorer_factory() if scorer_factory else None
+                scorer_ready = True
+            feats = extract_features("\n".join(b.text for b in blocks), scorer, lexicon)
+            p = round(float(model.probability(feats)), 3)
+            counts["rescored"] += 1
+            f["hash"], f["probability"] = now_hash, p
+            f["words"] = sum(b.word_count for b in blocks)
+            _set(f, "resolved" if p < threshold else "still_flagged", f"re-scored after edit: {p:.2f}", p)
+    return counts
+
+
+def _set(flag: dict, status: str, event: str, probability: Optional[float] = None) -> None:
+    flag["status"] = status
+    entry = {"when": _now(), "event": event}
+    if probability is not None:
+        entry["probability"] = probability
+    flag["history"].append(entry)
+
+
+# ---------------------------------------------------------------- HTML report
+
+
+def html_report(report, ledger: dict, snippets: dict[str, str], path: str | Path) -> Path:
+    """A single self-contained HTML page: what was scanned, what was flagged, and where each flag stands."""
+    m = report.meta
+    cal = m.get("calibration", {})
+    counts = ledger_counts(ledger)
+    esc = html.escape
+    rows = []
+    for f in ledger["flags"]:
+        rows.append(
+            "<tr><td>{id}</td><td>{sec}</td><td class=n>{w}</td><td class=n>{p:.2f}</td><td>{st}</td><td>{why}</td><td class=snip>{snip}</td></tr>".format(
+                id=esc(f["id"]), sec=esc(f["section"] or ""), w=f["words"], p=f["probability"],
+                st=esc(STATE_TEXT.get(f["status"], f["status"])), why=esc("; ".join(f["reasons"])),
+                snip=esc(snippets.get(f["id"], "")),
+            )
+        )
+    sec_rows = "".join(
+        f"<tr><td>{esc(s['title'][:70])}</td><td>{esc(s['status'])}</td><td class=n>{s['words']:,}</td><td class=n>{s['windows']}</td></tr>"
+        for s in report.sections
+    )
+    summary = "".join(f"<li>{esc(STATE_TEXT.get(k, k))}: <b>{v}</b></li>" for k, v in sorted(counts.items())) or "<li>No passages flagged.</li>"
+    page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Provenance report</title>
+<style>
+:root{{color-scheme:light dark;--bg:#fff;--fg:#1d2330;--mut:#5b6575;--line:#d9dde5;--acc:#2456c7}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#14171d;--fg:#e6e9ef;--mut:#9aa4b5;--line:#2c3340;--acc:#7da2ff}}}}
+body{{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;margin:0;padding:24px 16px}}
+main{{max-width:1100px;margin:0 auto}} h1{{font-size:1.5rem;margin:0 0 4px}} h2{{font-size:1.1rem;margin:28px 0 8px}}
+p.sub{{color:var(--mut);margin:0 0 16px}} table{{border-collapse:collapse;width:100%;font-size:.9rem}}
+th,td{{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}} th{{color:var(--mut);font-weight:600}}
+td.n{{text-align:right;white-space:nowrap}} td.snip{{color:var(--mut);max-width:34ch}} .wrap{{overflow-x:auto}}
+.note{{border-left:3px solid var(--acc);padding:6px 12px;margin:16px 0;color:var(--mut)}}
+</style></head><body><main>
+<h1>Provenance report</h1>
+<p class="sub">{esc(m['file'])} &middot; scanned {esc(ledger['created'])} &middot; {esc(ledger['sensitivity'])} setting (threshold {cal.get('threshold', '?')})</p>
+<p class="note">Scores compare each passage with calibration text. They are evidence for you to weigh, not a statement about who wrote it.</p>
+<h2>Summary</h2>
+<ul><li>{m['words_scored']:,} of {m['words_total']:,} words scored in {m['windows_scored']} windows</li>
+<li>{cal.get('windows_flagged', 0)} windows flagged ({cal.get('words_flagged', 0):,} words)</li>{summary}</ul>
+<h2>Flagged passages</h2><div class="wrap"><table>
+<tr><th>ID</th><th>Section</th><th>Words</th><th>Score</th><th>Status</th><th>Why</th><th>Start of passage</th></tr>{''.join(rows)}</table></div>
+<h2>Sections</h2><div class="wrap"><table><tr><th>Section</th><th>Status</th><th>Words</th><th>Windows</th></tr>{sec_rows}</table></div>
+</main></body></html>"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(page, encoding="utf-8")
+    return path

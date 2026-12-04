@@ -1,0 +1,172 @@
+import numpy as np
+from docx import Document
+from typer.testing import CliRunner
+
+import provenance.calibrate as cal_mod
+from provenance.cli import app
+from provenance.docx_io import load
+from provenance.integrity import check_docx
+from provenance.remediate import (
+    build_flags, comment_text, fix_options, html_report, ledger_counts, new_ledger, rescan_ledger,
+    replies_by_anchor, save_ledger, text_hash, write_commented_copy,
+)
+from provenance.scan import run_scan
+from provenance.signals.surprisal import TokenNLL
+
+
+class FakeScorer:
+    def score(self, text):
+        starts, nll, pos = [], [], 0
+        for word in text.split(" "):
+            starts.append(pos)
+            nll.append(1.0 + len(word.strip()) % 5)
+            pos += len(word) + 1
+        return TokenNLL(np.array(nll), np.array(starts))
+
+
+class StubModel:
+    """Flags every window (probability 0.99) with fixed reasons; rescoring is patched per test."""
+
+    surprisal_model = None
+    lexicon_version = None
+    profile = None
+    stay = 0.8
+    created = "test"
+    gates_passed = True
+    window_words = 150
+
+    def __init__(self, lexicon_version):
+        self.lexicon_version = lexicon_version
+
+    def threshold_for(self, sensitivity):
+        return {"strict": 0.95, "balanced": 0.9, "sensitive": 0.8}[sensitivity]
+
+    def probability(self, feats):
+        return 0.99
+
+    def reasons(self, feats, top=3):
+        return ["the wording is unusually predictable", "very even rhythm from sentence to sentence"]
+
+    def style_percentile(self, dist):
+        return None
+
+
+def _para(d, reviewed, anchor):
+    """The python-docx paragraph of ``d`` whose text matches the parsed block with this anchor."""
+    text = reviewed.by_anchor()[anchor].text
+    return next(p for p in d.paragraphs if p.text == text)
+
+
+def _scan(book_docx):
+    from provenance.signals.lexicon import load_lexicon
+
+    model = StubModel(load_lexicon().version)
+    report = run_scan(book_docx, scorer=FakeScorer(), model=model)
+    parsed = load(book_docx)
+    return model, report, parsed, build_flags(report, parsed, "balanced")
+
+
+def test_fix_options_follow_the_reasons_and_need_no_key():
+    opts = fix_options(["the wording is unusually predictable"], {"ai_vocabulary": 3})
+    assert 2 <= len(opts) <= 3 and any("stock phrasing" in o for o in opts) and opts[0].startswith("Rewrite it from memory")
+    assert 1 <= len(fix_options([], {})) <= 3
+
+
+def test_flags_comments_and_the_commented_copy(book_docx, tmp_path):
+    model, report, parsed, flags = _scan(book_docx)
+    assert len(flags) == 2 and flags[0]["id"] == "P-001" and flags[0]["status"] == "open"
+    text = comment_text(flags[0])
+    assert "P-001" in text and "Fix options:" in text and "KEEP" in text and "AI-ASSISTED" in text and "not a verdict" in text
+    out = tmp_path / "x.reviewed.docx"
+    before = book_docx.read_bytes()
+    res = write_commented_copy(book_docx, flags, out)
+    assert book_docx.read_bytes() == before  # the manuscript itself is never touched
+    assert check_docx(out).ok and len(res.applied) >= 2
+    reviewed = load(out)
+    comments = list(reviewed.document.comments)
+    assert len(comments) == 2 and all(c.author == "Provenance" for c in comments)
+    # the commented copy keeps the same text, paragraph for paragraph
+    assert [b.text for b in reviewed.blocks] == [b.text for b in parsed.blocks]
+
+
+def test_rescan_reads_replies_edits_and_removals(book_docx, tmp_path, monkeypatch):
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+
+    # the author replies KEEP on the first flag and rewrites the paragraphs of the second
+    d = Document(str(out))
+    reviewed = load(out)
+    para = _para(d, reviewed, flags[0]["anchors"][0])
+    d.add_comment(runs=[para.runs[0], para.runs[-1]], text="KEEP - this is mine", author="Matt", initials="M")
+    p2 = _para(d, reviewed, flags[1]["anchors"][0])
+    for r in p2.runs[1:]:
+        r._r.getparent().remove(r._r)
+    p2.runs[0].text = "A rewritten sentence of my own that says it plainly."
+    edited = tmp_path / "edited.docx"
+    d.save(str(edited))
+
+    monkeypatch.setattr(cal_mod, "extract_features", lambda text, scorer, lex: {})
+    model.probability = lambda feats: 0.2  # the rewritten text no longer looks like AI
+    counts = rescan_ledger(edited, ledger, model)
+    states = {f["id"]: f["status"] for f in ledger["flags"]}
+    assert states == {"P-001": "kept", "P-002": "resolved"} and counts["rescored"] == 1
+    assert ledger["flags"][1]["history"][-1]["probability"] == 0.2
+    assert ledger_counts(ledger) == {"kept": 1, "resolved": 1}
+
+    # an unchanged document leaves open flags open, and a second pass changes nothing
+    fresh = new_ledger(report, build_flags(report, parsed, "balanced"), "balanced")
+    assert rescan_ledger(out, fresh, model)["rescored"] == 0 and ledger_counts(fresh) == {"open": 2}
+
+
+def test_ai_assisted_reply_and_still_flagged(book_docx, tmp_path, monkeypatch):
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    d = Document(str(out))
+    reviewed = load(out)
+    p1 = _para(d, reviewed, flags[0]["anchors"][0])
+    d.add_comment(runs=[p1.runs[0], p1.runs[-1]], text="ai-assisted", author="Matt", initials="M")
+    p2 = _para(d, reviewed, flags[1]["anchors"][0])
+    p2.runs[0].text = p2.runs[0].text + " One more word added."
+    edited = tmp_path / "e.docx"
+    d.save(str(edited))
+    monkeypatch.setattr(cal_mod, "extract_features", lambda text, scorer, lex: {})
+    rescan_ledger(edited, ledger, model)  # the stub still says 0.99
+    assert {f["id"]: f["status"] for f in ledger["flags"]} == {"P-001": "disclosed", "P-002": "still_flagged"}
+    assert "Matt" in {c.author for c in load(edited).document.comments}
+    assert replies_by_anchor(load(edited))
+
+
+def test_html_report_is_self_contained_and_escapes(book_docx, tmp_path):
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    page = html_report(report, ledger, {"P-001": "<script>alert(1)</script> text"}, tmp_path / "r.html")
+    h = page.read_text(encoding="utf-8")
+    assert "<script>" not in h and "&lt;script&gt;" in h and "P-001" in h and "prefers-color-scheme" in h
+    assert "http://" not in h.replace('xmlns', "") and "https://" not in h  # nothing loaded from outside
+    assert text_hash(["a  b", "c"]) == text_hash(["a b", "c"])
+    save_ledger(ledger, tmp_path / "l.json")
+    assert "text" not in str(ledger["flags"]).lower().replace("context", "")  # hashes and scores, no manuscript text
+
+
+def test_scan_and_rescan_cli_round_trip(book_docx, tmp_path, monkeypatch):
+    """The scan command with a calibration writes the commented copy, ledger and report; rescan reads them."""
+    import provenance.cli as cli
+    from provenance.signals.lexicon import load_lexicon
+
+    model = StubModel(load_lexicon().version)
+    monkeypatch.setattr(cli.CalibratedModel if hasattr(cli, "CalibratedModel") else cal_mod.CalibratedModel, "load", classmethod(lambda cls, p: model))
+    cal_file = tmp_path / "model.json"
+    cal_file.write_text("{}")
+    runner = CliRunner()
+    out = tmp_path / "out"
+    res = runner.invoke(app, ["scan", str(book_docx), "--no-model", "--calibration", str(cal_file), "--out", str(out)])
+    assert res.exit_code == 0, res.output
+    assert (out / "book.ledger.json").exists() and (out / "book.report.html").exists() and (out / "book.reviewed.docx").exists()
+    assert "2 comments added" in res.output.replace("\n", " ")
+    res = runner.invoke(app, ["rescan", str(out / "book.reviewed.docx"), "--calibration", str(cal_file), "--out", str(out)])
+    assert res.exit_code == 0, res.output
+    assert "open" in res.output and "0 edited passages" not in res.output or "Re-scored 0" in res.output
