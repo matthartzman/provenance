@@ -530,6 +530,8 @@ def scan(
     sensitivity: str = typer.Option("balanced", help="strict (about 1% of your own passages flagged), balanced (3%) or sensitive (5%)."),
     comments: bool = typer.Option(True, "--comments/--no-comments", help="Write a copy with Word comments on flagged passages (needs a calibration)."),
     suggest_rewrites: Optional[str] = typer.Option(None, "--suggest-rewrites", help="Add a draft rewrite of each flagged first paragraph in the comment, from this local Ollama model (for example llama3.1:8b). Slow on a CPU; nothing leaves your PC."),
+    second_reader: Optional[str] = typer.Option(None, "--second-reader", help="Ask a Claude model (for example claude-sonnet-5-5) to explain and rewrite each flagged passage. SENDS the flagged passages to Anthropic; needs ANTHROPIC_API_KEY and `uv sync --extra api`."),
+    yes: bool = typer.Option(False, "--yes", help="Skip the confirmation before flagged text is sent with --second-reader."),
 ) -> None:
     """Score every window, write a signals report, and (with a calibration) a commented copy, a ledger and an HTML report."""
     from rich.progress import Progress
@@ -633,6 +635,34 @@ def scan(
                         f["rewrite"] = suggest_rewrite(by_index[f["block_indexes"][0]].text, complete)
             except OllamaError as exc:
                 console.print(f"[yellow]Rewrites skipped:[/yellow] {exc}")
+        if second_reader and flags:
+            from .remediate import second_read
+
+            sent_words = sum(f["words"] for f in flags)
+            console.print(
+                f"[yellow]Second reader:[/yellow] this sends {len(flags)} flagged passage(s) ({sent_words:,} words) to Anthropic "
+                f"({second_reader}). Unflagged text is not sent."
+            )
+            if not yes and not typer.confirm("Send them?", default=False):
+                console.print("Second reader skipped; nothing was sent.")
+            else:
+                try:
+                    from .aigen import anthropic_completer
+
+                    complete = anthropic_completer(second_reader)
+                    with console.status("Asking the second reader...") as status:
+                        for n, f in enumerate(flags, 1):
+                            status.update(f"Second reader: passage {n} of {len(flags)}...")
+                            texts = [by_index[i].text for i in f["block_indexes"] if i in by_index]
+                            got = second_read("\n".join(texts), texts[0], complete)
+                            if got["why"]:
+                                f["second_reader_why"] = got["why"]
+                                f["second_reader"] = second_reader
+                            if got["rewrite"]:
+                                f["rewrite"] = got["rewrite"]
+                                f["second_reader"] = second_reader
+                except Exception as exc:  # noqa: BLE001  missing package, no key, network or API error
+                    console.print(f"[yellow]Second reader skipped:[/yellow] {exc}. Comments use the built-in options only.")
         uncertain = build_uncertain(report, parsed)
         ledger = new_ledger(report, flags, sensitivity, uncertain)
         by_anchor = parsed.by_anchor()

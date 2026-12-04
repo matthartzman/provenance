@@ -177,6 +177,32 @@ def suggest_rewrite(text: str, complete: Callable[[str], str], max_words: int = 
     return complete(prompt).strip()
 
 
+def second_read(passage: str, first_paragraph: str, complete: Callable[[str], str], max_words: int = 350) -> dict:
+    """A second reader's view of one flagged passage: what reads as machine-made, and a draft rewrite.
+
+    ``complete`` is any prompt-to-text function. The detector alone decides what is flagged; this only explains
+    and suggests. Returns ``{"why": str, "rewrite": str}`` (either may be empty if the reply was unusable).
+    """
+    words = passage.split()
+    context = passage if len(words) <= max_words else " ".join(words[:max_words])
+    first = " ".join(first_paragraph.split()[:200])
+    prompt = (
+        "A statistical detector flagged the passage below as resembling AI-written text. You are a careful editor, "
+        "not a detector: do not judge who wrote it. Do two things.\n"
+        "1. In two or three sentences, say which specific wording or rhythm choices in THIS passage read as generic or "
+        "machine-like (quote short fragments).\n"
+        "2. Rewrite only the first paragraph, shown separately, the way the author might write it from experience: "
+        "plain words, varied sentence length, no stock phrases, same facts and meaning. Do not invent facts.\n"
+        "Reply in exactly this form:\nWHY: <your two or three sentences>\nREWRITE: <the rewritten first paragraph>\n\n"
+        f"PASSAGE:\n{context}\n\nFIRST PARAGRAPH TO REWRITE:\n{first}"
+    )
+    reply = complete(prompt).strip()
+    m = re.search(r"WHY:\s*(.*?)\s*REWRITE:\s*(.*)\Z", reply, re.S | re.I)
+    if not m:
+        return {"why": "", "rewrite": ""}
+    return {"why": " ".join(m.group(1).split()), "rewrite": m.group(2).strip()}
+
+
 def comment_text(flag: dict) -> str:
     opts = flag["options"]
     lines = [
@@ -194,8 +220,11 @@ def comment_text(flag: dict) -> str:
         lines.append(flag["measured"])
     lines.append("Fix options:")
     lines += [f"{i}. {o}" for i, o in enumerate(opts, 1)]
+    if flag.get("second_reader_why"):
+        lines.append(f"Second reader ({flag.get('second_reader', 'Claude')}): {flag['second_reader_why']}")
     if flag.get("rewrite"):
-        lines.append("Draft rewrite of the first paragraph (from a local model; make sure it still says what you mean):")
+        src = flag.get("second_reader") or "a local model"
+        lines.append(f"Draft rewrite of the first paragraph (from {src}; make sure it still says what you mean):")
         lines.append(flag["rewrite"])
     lines.append("If this is your own writing, reply KEEP. If AI helped, reply AI-ASSISTED (it will be listed in your disclosure).")
     lines.append("This is evidence to weigh, not a verdict.")
