@@ -94,6 +94,21 @@ passage-level F1 and calibration error, and PASS/FAIL against each gate. Flags a
 Other people's writing can be a text PDF (a report or textbook): list it in `calibration\other\manifest.csv`, optionally with a
 `pages` column such as `20-300` to skip front and back matter. A scanned PDF (page images) has no text and needs OCR first.
 
+## Second reader (optional, sends text to Anthropic)
+
+The local detector alone decides what is flagged. With `--second-reader`, a Claude model also reads each *flagged*
+passage and adds to its Word comment a line quoting the wording that reads as generic, plus a draft rewrite of the first paragraph.
+
+```powershell
+uv sync --extra api
+$env:ANTHROPIC_API_KEY = "sk-ant-..."     # a Console API key; a Claude Pro subscription does not include one
+uv run provenance scan .\manuscripts\Manuscript.docx --second-reader claude-sonnet-5-5
+```
+
+Only flagged passages are sent, never the rest of the manuscript. The tool says how many passages and words it will send and
+asks first (`--yes` skips the question). If the key, package or network fails, it says so and the comments keep the built-in
+fix options. Without the option nothing leaves your PC. `--suggest-rewrites <ollama model>` is the fully local alternative.
+
 ## Commands
 
 | Command | Purpose | Milestone |
@@ -109,7 +124,7 @@ Other people's writing can be a text PDF (a report or textbook): list it in `cal
 | `import-other` | Check other people's pre-2022 writing for calibration (stratum E) | 3 (done) |
 | `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
 | `calibrate` | Fit calibrated scores on your writing, set the 1% threshold, test the milestone gates | 3 (done) |
-| `scan` | Score every window; with a calibration, also write a commented copy, a ledger and an HTML report (`--sensitivity strict\|balanced\|sensitive`) | 2, 4 (done) |
+| `scan` | Score every window; with a calibration, also write a commented copy, a ledger and an HTML report (`--sensitivity strict\|balanced\|sensitive`, optional `--second-reader`) | 2, 4 (done) |
 | `rescan` | Re-score only the paragraphs you edited and read your KEEP / AI-ASSISTED replies; updates the ledger and HTML report | 4 (done) |
 | `disclose` | Write the disclosure statement and integrity report (Markdown) from your KEEP / AI-ASSISTED replies | 5 (done) |
 | `check-ready` | Fail while any flag is unresolved or any edited flagged passage has not been re-scored | 5 (done) |
