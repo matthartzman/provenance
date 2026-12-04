@@ -508,6 +508,7 @@ def scan(
     grid_min_words: int = typer.Option(20, help="Smallest table-grid cell (in words) that counts as prose."),
     sensitivity: str = typer.Option("balanced", help="strict (about 1% of your own passages flagged), balanced (3%) or sensitive (5%)."),
     comments: bool = typer.Option(True, "--comments/--no-comments", help="Write a copy with Word comments on flagged passages (needs a calibration)."),
+    suggest_rewrites: Optional[str] = typer.Option(None, "--suggest-rewrites", help="Add a draft rewrite of each flagged first paragraph in the comment, from this local Ollama model (for example llama3.1:8b). Slow on a CPU; nothing leaves your PC."),
 ) -> None:
     """Score every window, write a signals report, and (with a calibration) a commented copy, a ledger and an HTML report."""
     from rich.progress import Progress
@@ -599,6 +600,18 @@ def scan(
         parsed = load(manuscript)
         by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
         flags = build_flags(report, parsed, sensitivity)
+        if suggest_rewrites and flags:
+            from .aigen import OllamaError, ollama_completer
+            from .remediate import suggest_rewrite
+
+            complete = ollama_completer(suggest_rewrites, timeout=900)
+            try:
+                with console.status("Drafting rewrites...") as status:
+                    for n, f in enumerate(flags, 1):
+                        status.update(f"Drafting rewrite {n} of {len(flags)} with {suggest_rewrites}...")
+                        f["rewrite"] = suggest_rewrite(by_index[f["block_indexes"][0]].text, complete)
+            except OllamaError as exc:
+                console.print(f"[yellow]Rewrites skipped:[/yellow] {exc}")
         uncertain = build_uncertain(report, parsed)
         ledger = new_ledger(report, flags, sensitivity, uncertain)
         by_anchor = parsed.by_anchor()
@@ -663,11 +676,12 @@ def rescan(
                 raise typer.Exit(1)
         return None
 
-    counts = rescan_ledger(reviewed, data, cal, scorer_factory, sensitivity=sensitivity)
+    snippets: dict = {}
+    counts = rescan_ledger(reviewed, data, cal, scorer_factory, sensitivity=sensitivity, snippets=snippets)
     save_ledger(data, ledger_path)
     parsed = load(reviewed)
     by_anchor = parsed.by_anchor()
-    snippets = {f["id"]: " ".join(by_anchor[f["anchors"][0]].text.split())[:180] for f in data["flags"] + data.get("uncertain", []) if f["anchors"] and f["anchors"][0] in by_anchor}
+    snippets.update({u["id"]: " ".join(by_anchor[u["anchors"][0]].text.split())[:180] for u in data.get("uncertain", []) if u["anchors"] and u["anchors"][0] in by_anchor})
     shell = ScanReport(
         meta=data.get("scan_meta") or {"file": data["manuscript"], "words_scored": 0, "words_total": 0, "windows_scored": 0},
         trail={}, sections=data.get("sections", []), excluded={}, excluded_tables=[],

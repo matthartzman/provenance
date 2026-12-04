@@ -19,6 +19,7 @@ from typing import Callable, Optional, Sequence
 
 from . import __version__
 from .docx_io import Annotation, W, _w, annotate, load
+from .segment import text_sentence_spans
 
 LEDGER_VERSION = 1
 AUTHOR = "Provenance"
@@ -29,7 +30,7 @@ STATE_TEXT = {
     "resolved": "resolved by your edit",
     "kept": "kept: you say it is your own writing",
     "disclosed": "disclosed as AI-assisted",
-    "removed": "paragraph removed",
+    "removed": "comment or paragraph removed",
 }
 _KEEP = re.compile(r"\bkeep\b", re.I)
 _DISCLOSE = re.compile(r"\bai[- ]assisted\b", re.I)
@@ -44,21 +45,107 @@ def text_hash(texts: Sequence[str]) -> str:
 # ---------------------------------------------------------------- comment text
 
 
-def fix_options(reasons: Sequence[str], lexicon: Optional[dict] = None) -> list[str]:
-    """Three ways to deal with a flagged passage, chosen from the reasons. Templates only: no model, no key."""
-    reasons_text = " ".join(reasons).lower()
-    lex = lexicon or {}
-    options = ["Rewrite it from memory: read the paragraph, close it, and write what you meant in your own words."]
-    if lex.get("ai_vocabulary", 0) > 0 or lex.get("stock_transitions", 0) > 0 or lex.get("opener_transition", 0) > 0:
-        options.append("Cut the stock phrasing (for example 'it is important to note', 'moreover', 'robust', 'leverage') and say the point plainly.")
-    if "predictable" in reasons_text or "uniform" in reasons_text:
-        options.append("Replace general statements with something only you would know: a name, a date, a number, what happened next.")
-    if "rhythm" in reasons_text or "even" in reasons_text or "length" in reasons_text:
-        options.append("Vary the rhythm: join two short sentences, split one long one, and let one sentence run very short.")
-    if lex.get("numbered_item", 0) > 0 or lex.get("bullet_item", 0) > 0 or lex.get("triplet_series", 0) > 3:
-        options.append("Turn the list or the 'A, B and C' pattern into a sentence that makes one clear claim.")
-    options.append("Shorten it: delete the sentence that only restates the one before.")
+def analyze_passage(texts: Sequence[str], lexicon=None) -> dict:
+    """Concrete facts about one flagged passage, so the advice can quote it instead of speaking in general."""
+    text = "\n".join(texts)
+    sentences = [text[a:b].strip() for a, b in text_sentence_spans(text)]
+    sentences = [x for x in sentences if x]
+    lens = [len(x.split()) for x in sentences]
+    out: dict = {"sentences": len(sentences)}
+    if lens:
+        mean = sum(lens) / len(lens)
+        sd = (sum((n - mean) ** 2 for n in lens) / len(lens)) ** 0.5
+        out.update(mean_len=mean, sd_len=sd, min_len=min(lens), max_len=max(lens))
+        longest = sentences[lens.index(max(lens))]
+        out["longest_start"] = " ".join(longest.split()[:8])
+        openers: dict[str, int] = {}
+        for x in sentences:
+            w = re.sub(r"[^\w']", "", x.split()[0].lower()) if x.split() else ""
+            if w:
+                openers[w] = openers.get(w, 0) + 1
+        top = max(openers.items(), key=lambda kv: kv[1]) if openers else None
+        if top and top[1] >= 3 and top[1] >= 0.25 * len(sentences):
+            out["repeated_opener"] = top
+    phrases: list[str] = []
+    contrast = triplet = None
+    if lexicon is not None:
+        for rx in lexicon.phrases.values():
+            for m in rx.finditer(text):
+                ph = m.group(0).lower()
+                if ph not in phrases:
+                    phrases.append(ph)
+        rx = lexicon.structures.get("opener_transition")
+        if rx is not None:
+            for m in rx.finditer(text):
+                ph = m.group(0).strip().rstrip(",").lower()
+                if ph and ph not in phrases:
+                    phrases.append(ph)
+        rx = lexicon.structures.get("contrast_frame")
+        m = rx.search(text) if rx is not None else None
+        contrast = " ".join(text[m.start() : m.start() + 70].split()) if m else None
+        rx = lexicon.structures.get("triplet_series")
+        hits = [" ".join(m.group(0).split()) for m in rx.finditer(text)] if rx is not None else []
+        triplet = (hits[0], len(hits)) if len(hits) >= 2 else None
+    out["phrases"] = phrases[:4]
+    out["contrast"] = contrast
+    out["triplet"] = triplet
+    caps_mid = len(re.findall(r"(?<=[a-z,;] )[A-Z][a-z]+", text))
+    out["specifics"] = bool(re.search(r"\d", text)) or caps_mid >= 2
+    return out
+
+
+def fix_options(reasons: Sequence[str], lexicon: Optional[dict] = None, findings: Optional[dict] = None) -> list[str]:
+    """Up to three fixes. With ``findings`` (from :func:`analyze_passage`) they quote the passage itself; without,
+    they follow the reasons. Templates only: no model and no key."""
+    options: list[str] = []
+    if findings:
+        f = findings
+        if f.get("phrases"):
+            quoted = ", ".join(f"'{p}'" for p in f["phrases"][:3])
+            options.append(f"Stock phrasing: {quoted}. Say each one plainly, or cut it.")
+        if f.get("contrast"):
+            options.append(f"The 'not just ... but ...' frame (\"{f['contrast']}...\"): state the one claim you actually mean.")
+        if f.get("repeated_opener"):
+            w, n = f["repeated_opener"]
+            options.append(f"{n} of {f['sentences']} sentences open with '{w}'. Change at least {max(1, n // 2)} of them.")
+        if f.get("sentences", 0) >= 5 and f.get("sd_len", 99) < 0.4 * f.get("mean_len", 1):
+            options.append(
+                f"The sentences are evenly sized ({f['min_len']} to {f['max_len']} words, average {f['mean_len']:.0f}). "
+                "Make one very short and let one run long."
+            )
+        if f.get("triplet"):
+            ex, n = f["triplet"]
+            options.append(f"Lists of three ('{ex}', and {n - 1} more): keep only the item that matters most.")
+        if not f.get("specifics"):
+            options.append("Nothing here is specific to you: no number, name, date or place. Add one detail only you know first-hand.")
+        if f.get("max_len", 0) >= 35:
+            options.append(f"The longest sentence runs {f['max_len']} words and starts '{f['longest_start']}...'. Split it in two.")
+    else:
+        reasons_text = " ".join(reasons).lower()
+        lex = lexicon or {}
+        if lex.get("ai_vocabulary", 0) > 0 or lex.get("stock_transitions", 0) > 0 or lex.get("opener_transition", 0) > 0:
+            options.append("Cut the stock phrasing (for example 'it is important to note', 'moreover', 'robust', 'leverage') and say the point plainly.")
+        if "predictable" in reasons_text or "uniform" in reasons_text:
+            options.append("Replace general statements with something only you would know: a name, a date, a number, what happened next.")
+        if "rhythm" in reasons_text or "even" in reasons_text or "length" in reasons_text:
+            options.append("Vary the rhythm: join two short sentences, split one long one, and let one sentence run very short.")
+    options = options[:3]
+    if len(options) < 3:
+        options.append("Rewrite it from memory: read the paragraph, close it, and write what you meant in your own words.")
+    if len(options) < 3:
+        options.append("Shorten it: delete the sentence that only restates the one before.")
     return options[:3]
+
+
+def suggest_rewrite(text: str, complete: Callable[[str], str], max_words: int = 200) -> str:
+    """A draft rewrite of one paragraph from a local model (optional; nothing leaves your PC with Ollama)."""
+    words = text.split()
+    snippet = text if len(words) <= max_words else " ".join(words[:max_words])
+    prompt = (
+        "Rewrite the passage below the way a thoughtful person would write it from experience: plain words, varied sentence "
+        "length, no stock phrases and no lists of three. Keep every fact and the meaning. Return only the rewritten passage.\n\n" + snippet
+    )
+    return complete(prompt).strip()
 
 
 def comment_text(flag: dict) -> str:
@@ -71,6 +158,9 @@ def comment_text(flag: dict) -> str:
         lines.append("Why: " + "; ".join(flag["reasons"]) + ".")
     lines.append("Fix options:")
     lines += [f"{i}. {o}" for i, o in enumerate(opts, 1)]
+    if flag.get("rewrite"):
+        lines.append("Draft rewrite of the first paragraph (from a local model; make sure it still says what you mean):")
+        lines.append(flag["rewrite"])
     lines.append("If this is your own writing, reply KEEP. If AI helped, reply AI-ASSISTED (it will be listed in your disclosure).")
     lines.append("This is evidence to weigh, not a verdict.")
     return "\n".join(lines)
@@ -79,8 +169,11 @@ def comment_text(flag: dict) -> str:
 # ---------------------------------------------------------------- flags and ledger
 
 
-def build_flags(report, parsed, sensitivity: str) -> list[dict]:
+def build_flags(report, parsed, sensitivity: str, lexicon=None) -> list[dict]:
     """One flag per flagged window. ``report`` is a ScanReport; ``parsed`` the parsed manuscript."""
+    from .signals.lexicon import load_lexicon
+
+    lexicon = lexicon or load_lexicon()
     by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
     flags = []
     for row in report.windows:
@@ -102,7 +195,7 @@ def build_flags(report, parsed, sensitivity: str) -> list[dict]:
                 "probability": score["probability"],
                 "sensitivity": sensitivity,
                 "reasons": score.get("reasons", []),
-                "options": fix_options(score.get("reasons", []), row.get("lexicon")),
+                "options": fix_options(score.get("reasons", []), row.get("lexicon"), analyze_passage([b.text for b in blocks], lexicon)),
                 "status": "open",
                 "history": [{"when": _now(), "event": "flagged", "probability": score["probability"]}],
             }
@@ -191,23 +284,41 @@ def write_commented_copy(manuscript: str | Path, flags: list[dict], out_path: st
 # ---------------------------------------------------------------- re-scan
 
 
-def replies_by_anchor(parsed) -> dict[str, list[str]]:
-    """Text of every comment not written by this tool, by the paragraph it is attached to."""
+def comment_positions(parsed):
+    """Body paragraphs in document order, and the comments attached to each (by position in that order).
+
+    Word gives paragraphs new IDs when it saves, so flags are found through their comments, not through IDs.
+    """
     comments = {c.comment_id: c for c in parsed.document.comments}
-    out: dict[str, list[str]] = {}
+    ordered = [b for b in parsed.blocks if b.part == "body" and b.element is not None]
     start = _w("commentRangeStart")
     cid = f"{{{W}}}id"
-    for b in parsed.blocks:
-        if b.part != "body" or b.element is None:
-            continue
+    by_pos: dict[int, list] = {}
+    for pos, b in enumerate(ordered):
         for el in b.element.iter(start):
             try:
                 c = comments.get(int(el.get(cid)))
             except (TypeError, ValueError):
                 c = None
-            if c is not None and (c.author or "") != AUTHOR:
-                out.setdefault(b.anchor, []).append(c.text or "")
-    return out
+            if c is not None:
+                by_pos.setdefault(pos, []).append(c)
+    return ordered, by_pos
+
+
+def replies_by_anchor(parsed) -> dict[str, list[str]]:
+    """Text of every comment not written by this tool, by the paragraph it is attached to."""
+    ordered, by_pos = comment_positions(parsed)
+    return {ordered[p].anchor: [c.text or "" for c in cs if (c.author or "") != AUTHOR] for p, cs in by_pos.items() if any((c.author or "") != AUTHOR for c in cs)}
+
+
+_OWN_ID = re.compile(r"^\s*Provenance (P-\d+)\b")
+
+
+def _typed_into_ours(comment_text_now: str, flag: dict) -> str:
+    """What the author added to one of this tool's own comments (for example the word KEEP)."""
+    original = set(comment_text(flag).splitlines())
+    extra = "\n".join(line for line in (comment_text_now or "").splitlines() if line not in original)
+    return re.sub(r"reply (?:KEEP|AI-ASSISTED)", "", extra, flags=re.I)
 
 
 def rescan_ledger(
@@ -217,18 +328,25 @@ def rescan_ledger(
     scorer_factory: Optional[Callable[[], object]] = None,
     lexicon=None,
     sensitivity: Optional[str] = None,
+    snippets: Optional[dict] = None,
 ) -> dict:
     """Update every open flag from the edited manuscript. Returns counts of what happened.
 
-    Order of checks per flag: your reply (AI-ASSISTED, then KEEP), then a removed paragraph, then an edit
-    (re-scored with the saved calibration), else nothing changes. Only edited windows are re-scored.
+    Each flag is found through its Word comment, which stays attached to its paragraph however Word renumbers
+    things. Order of checks per flag: your reply (AI-ASSISTED, then KEEP), then a removed comment or paragraph,
+    then an edit (re-scored with the saved calibration), else nothing changes. Only edited windows are re-scored.
     """
     from .calibrate import extract_features
     from .signals.lexicon import load_lexicon
 
     parsed = load(reviewed)
-    anchors = {b.anchor: b for b in parsed.blocks if b.part == "body"}
-    replies = replies_by_anchor(parsed)
+    ordered, by_pos = comment_positions(parsed)
+    own_pos: dict[str, tuple[int, str]] = {}
+    for pos, cs in by_pos.items():
+        for c in cs:
+            m = _OWN_ID.match(c.text or "") if (c.author or "") == AUTHOR else None
+            if m:
+                own_pos[m.group(1)] = (pos, c.text or "")
     sens = sensitivity or ledger.get("sensitivity", "balanced")
     threshold = model.threshold_for(sens) if model else None
     scorer = None
@@ -238,20 +356,26 @@ def rescan_ledger(
     for f in ledger["flags"]:
         if f["status"] not in OPEN_STATES:
             continue
-        blocks = [anchors[a] for a in f["anchors"] if a in anchors]
-        thread = " ".join(t for a in f["anchors"] for t in replies.get(a, []))
+        found = own_pos.get(f["id"])
+        blocks, thread = [], ""
+        if found:
+            pos, own_text = found
+            first = f["block_indexes"][0]
+            blocks = [ordered[pos + (i - first)] for i in f["block_indexes"] if 0 <= pos + (i - first) < len(ordered)]
+            spans = [pos + (i - first) for i in f["block_indexes"]]
+            others = [c.text or "" for p in spans for c in by_pos.get(p, []) if (c.author or "") != AUTHOR]
+            thread = " ".join(others + [_typed_into_ours(own_text, f)])
+        if snippets is not None and blocks:
+            snippets[f["id"]] = " ".join(blocks[0].text.split())[:180]
         if _DISCLOSE.search(thread):
             _set(f, "disclosed", "reply: AI-assisted")
         elif _KEEP.search(thread):
             _set(f, "kept", "reply: keep")
-        elif not blocks:
-            _set(f, "removed", "paragraphs no longer found")
+        elif not found or not blocks:
+            _set(f, "removed", "comment or paragraph no longer found")
         else:
             now_hash = text_hash([b.text for b in blocks])
-            if now_hash == f["hash"]:
-                counts["unchanged"] += 1
-                continue
-            if model is None:
+            if now_hash == f["hash"] or model is None:
                 counts["unchanged"] += 1
                 continue
             if not scorer_ready:
