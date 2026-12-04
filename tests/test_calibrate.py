@@ -432,7 +432,7 @@ def test_recall_tradeoff_is_reported():
     rows += [Row("AI", f"g{i % 6}", 1, "unedited", f"gen{i % 3}", feats(4), "", "", "x") for i in range(60)]
     cal = fit_and_evaluate(rows, None, 1)
     t = cal.metrics["recall_tradeoff"]
-    assert list(t) == ["1%", "2%", "5%", "10%"]
+    assert list(t) == ["1%", "2%", "3%", "4%", "5%", "10%"]
     assert t["10%"]["recall"] >= t["1%"]["recall"] and set(t["5%"]["by_generator"]) == {"gen0", "gen1", "gen2"}
 
 

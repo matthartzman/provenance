@@ -493,7 +493,7 @@ def fit_and_evaluate(
     # what recall would be if you accepted more false flags on your own writing (held-out probabilities)
     own_sorted = np.sort(p_cf[own_mask])
     tradeoff = {}
-    for rate in (0.01, 0.02, 0.05, 0.10):
+    for rate in (0.01, 0.02, 0.03, 0.04, 0.05, 0.10):
         thr = float(own_sorted[min(int((1 - rate) * len(own_sorted)), len(own_sorted) - 1)])
         tradeoff[f"{rate:.0%}"] = {
             "threshold": thr,
