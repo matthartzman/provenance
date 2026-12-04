@@ -344,6 +344,7 @@ def test_rescan_reports_the_score_before_and_after(book_docx, tmp_path, monkeypa
     counts = rescan_ledger(edited, ledger, model)
     detail = counts["details"][0]
     assert detail["id"] == "P-002" and detail["before"] == 0.99 and detail["after"] == 0.99 and detail["paragraphs"] == 4
+    assert 2 <= len(detail["options"]) <= 3  # still flagged: it says what still stands out
     assert "covers 4 paragraphs" in comment_text(flags[1]) and "covers" not in comment_text({**flags[0], "block_indexes": [1]})
 
 
