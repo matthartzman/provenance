@@ -178,6 +178,7 @@ def build_flags(report, parsed, sensitivity: str, lexicon=None) -> list[dict]:
 
     lexicon = lexicon or load_lexicon()
     by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
+    heading_of = _headings_by_block(parsed)
     flags = []
     for row in report.windows:
         score = row.get("score")
@@ -194,6 +195,8 @@ def build_flags(report, parsed, sensitivity: str, lexicon=None) -> list[dict]:
                 "anchors": [b.anchor for b in blocks],
                 "block_indexes": [b.index for b in blocks],
                 "hash": text_hash([b.text for b in blocks]),
+                "heading": heading_of.get(blocks[0].index, (None, 0))[0],  # fallback locator if Word deletes the comment
+                "heading_offset": heading_of.get(blocks[0].index, (None, 0))[1],
                 "words": row["words"],
                 "probability": score["probability"],
                 "sensitivity": sensitivity,
@@ -227,6 +230,24 @@ def build_uncertain(report, parsed) -> list[dict]:
                     "reasons": score.get("reasons", []),
                 }
             )
+    return out
+
+
+def _norm(text: str) -> str:
+    return " ".join((text or "").split()).lower()
+
+
+def _headings_by_block(parsed) -> dict[int, tuple[str, int]]:
+    """For every body paragraph: the nearest heading above it (level 1 or 2) and how many paragraphs below it."""
+    out: dict[int, tuple[str, int]] = {}
+    heading, at = None, 0
+    for b in parsed.blocks:
+        if b.part != "body":
+            continue
+        if b.heading_level in (1, 2) and not b.is_toc and b.text.strip():
+            heading, at = _norm(b.text), b.index
+        elif heading is not None:
+            out[b.index] = (heading, b.index - at)
     return out
 
 
@@ -356,6 +377,10 @@ def rescan_ledger(
     scorer_ready = False
     lexicon = lexicon or load_lexicon()
     counts = {"rescored": 0, "unchanged": 0}
+    headings: dict[str, list[int]] = {}
+    for pos, b in enumerate(ordered):
+        if b.heading_level in (1, 2) and not b.is_toc and b.text.strip():
+            headings.setdefault(_norm(b.text), []).append(pos)
     for f in ledger["flags"]:
         if f["status"] not in OPEN_STATES:
             continue
@@ -368,6 +393,13 @@ def rescan_ledger(
             spans = [pos + (i - first) for i in f["block_indexes"]]
             others = [c.text or "" for p in spans for c in by_pos.get(p, []) if (c.author or "") != AUTHOR]
             thread = " ".join(others + [_typed_into_ours(own_text, f)])
+        if not blocks and f.get("heading") and len(headings.get(f["heading"], [])) == 1:
+            # the comment went with a paragraph the author replaced: find the passage under its heading instead
+            hp = headings[f["heading"]][0]
+            first = f["block_indexes"][0]
+            at = [hp + f.get("heading_offset", 1) + (i - first) for i in f["block_indexes"]]
+            blocks = [ordered[a] for a in at if 0 <= a < len(ordered) and not (ordered[a].heading_level in (1, 2) and ordered[a].text.strip())]
+            found = found or ((-1, "") if blocks else None)
         if snippets is not None and blocks:
             snippets[f["id"]] = " ".join(blocks[0].text.split())[:180]
         if _DISCLOSE.search(thread):
