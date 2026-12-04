@@ -148,6 +148,27 @@ def _sigmoid(x):
     return 1 / (1 + np.exp(-x))
 
 
+def _calibration_curve(scores: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The isotonic staircase, with each step tilted up by at most one millionth so no two scores tie.
+
+    A plain staircase gives many windows one probability; a threshold set at a share of your windows then has
+    to skip a whole tie, so strict flagged fewer of them than it may and caught less AI text. The tilt orders
+    windows by score inside a step. It must stay tiny: the passage smoother reads how extreme each probability
+    is, and joining the middles of the steps instead (tried) pulled 0 and 1 inward and cut passage F1 from 0.84 to 0.76.
+    """
+    iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(scores, y)
+    xt, yt = np.asarray(iso.X_thresholds_, dtype=float), np.asarray(iso.y_thresholds_, dtype=float)
+    keep = np.r_[True, np.diff(xt) > 0]  # interp needs rising knots
+    xt, yt = xt[keep], yt[keep]
+    eps = 1e-6
+    ramp = np.arange(len(yt)) / max(len(yt) - 1, 1)
+    return xt, yt * (1 - eps) + eps * ramp
+
+
+def _calibrate(curve: tuple[np.ndarray, np.ndarray], scores: np.ndarray) -> np.ndarray:
+    return np.interp(scores, curve[0], curve[1])
+
+
 def smooth(p: Sequence[float], threshold: float, stay: float = 0.8) -> np.ndarray:
     """Posterior probability that each window is AI, merging isolated flags into passages.
 
@@ -335,6 +356,16 @@ def expected_calibration_error(p: np.ndarray, y: np.ndarray, bins: int = 10) -> 
     return float(ece)
 
 
+def window_flags(p: Sequence[float], threshold: float, stay: float = 0.8) -> np.ndarray:
+    """Windows to flag: every window above the threshold, plus neighbours the smoother joins into a passage.
+
+    The smoother may add flags but never removes one: the false-flag budget each setting promises is measured
+    on windows before smoothing, and a lone AI paragraph in a chapter of your own writing is a lone high window.
+    """
+    p = np.asarray(p, dtype=float)
+    return (p > threshold) | (smooth(p, threshold, stay) >= 0.5)
+
+
 def splice_f1(p_h: np.ndarray, p_a: np.ndarray, threshold: float, stay: float, reps: int = 200, seed: int = 0):
     """F1 for finding AI passages in synthetic chapters made of runs of held-out human and AI windows."""
     rng = np.random.default_rng(seed)
@@ -348,7 +379,7 @@ def splice_f1(p_h: np.ndarray, p_a: np.ndarray, threshold: float, stay: float, r
             truth += [cls] * run
             cls = 1 - cls
         seq, truth = np.array(seq), np.array(truth)
-        for flags, store in ((seq > threshold, raw), (smooth(seq, threshold, stay) >= 0.5, sm)):
+        for flags, store in ((seq > threshold, raw), (window_flags(seq, threshold, stay), sm)):
             tp, fp, fn = (flags & (truth == 1)).sum(), (flags & (truth == 0)).sum(), (~flags & (truth == 1)).sum()
             store.append(2 * tp / (2 * tp + fp + fn) if tp else 0.0)
     return float(np.mean(raw)), float(np.mean(sm))
@@ -404,13 +435,13 @@ def fit_and_evaluate(
         mean, scale, lr = _fit(X[tr], y[tr], models[tr])
         oof[te] = lr.decision_function((X[te] - mean) / scale)
         fold[te] = fi
-    iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(oof, y)
-    p = iso.predict(oof)  # used only to set the deployed threshold
+    iso = _calibration_curve(oof, y)
+    p = _calibrate(iso, oof)  # used only to set the deployed threshold
     # Honest evaluation: each fold's probabilities come from a calibration fitted on the OTHER folds.
     p_cf = np.zeros(len(y))
     for fi in range(k):
         te = fold == fi
-        p_cf[te] = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(oof[~te], y[~te]).predict(oof[te])
+        p_cf[te] = _calibrate(_calibration_curve(oof[~te], y[~te]), oof[te])
 
     strata = np.array([r.stratum for r in trained])
     own_mask = np.isin(strata, OWN) & (y == 0)
@@ -488,7 +519,7 @@ def fit_and_evaluate(
     heavy = [r for r in rows if r.label is None and r.role != "test"]
     if heavy:
         Xh, _ = _matrix(heavy, names, impute)
-        ph = iso.predict(final_lr.decision_function((Xh - final_mean) / final_scale))
+        ph = _calibrate(iso, final_lr.decision_function((Xh - final_mean) / final_scale))
         metrics["recall"]["heavy"] = {"windows": len(heavy), "rate": float((ph > threshold).mean())}
     # what recall would be if you accepted more false flags on your own writing (held-out probabilities)
     own_sorted = np.sort(p_cf[own_mask])
@@ -580,7 +611,7 @@ def fit_and_evaluate(
     held_out = []
     if test_rows:
         Xt, _ = _matrix(test_rows, names, impute)
-        pt = iso.predict(final_lr.decision_function((Xt - final_mean) / final_scale))
+        pt = _calibrate(iso, final_lr.decision_function((Xt - final_mean) / final_scale))
         shares: dict[str, list[int]] = defaultdict(lambda: [0, 0])
         for r, pi in zip(test_rows, pt):
             shares[r.stratum][0] += 1
@@ -605,8 +636,8 @@ def fit_and_evaluate(
         scale=final_scale.tolist(),
         coef=final_lr.coef_[0].tolist(),
         intercept=float(final_lr.intercept_[0]),
-        iso_x=[float(v) for v in iso.X_thresholds_],
-        iso_y=[float(v) for v in iso.y_thresholds_],
+        iso_x=[float(v) for v in iso[0]],
+        iso_y=[float(v) for v in iso[1]],
         threshold=threshold,
         thresholds=thresholds,
         stay=stay,

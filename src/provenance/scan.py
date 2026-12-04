@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import __version__
-from .calibrate import CalibratedModel, extract_features, smooth
+from .calibrate import CalibratedModel, extract_features, smooth, window_flags
 from .docx_io import load
 from .segment import SegmentConfig, Segmentation, segment
 from .signals.lexicon import Lexicon, load_lexicon
@@ -117,9 +117,10 @@ def run_scan(
         for seq in by_section.values():
             probs = [model.probability(feats_by_row[r["id"]]) for r in seq]
             post = smooth(probs, threshold, model.stay)
-            for r, p, s in zip(seq, probs, post):
+            marks = window_flags(probs, threshold, model.stay)
+            for r, p, s, mark in zip(seq, probs, post, marks):
                 f = feats_by_row[r["id"]]
-                flagged = bool(s >= 0.5)
+                flagged = bool(mark)
                 state = "flagged" if flagged else ("uncertain" if p >= 0.5 * threshold else "human")
                 dist = r["style"]["distance_from_baseline"]
                 r["score"] = {
