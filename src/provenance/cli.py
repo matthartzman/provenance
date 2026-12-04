@@ -55,6 +55,7 @@ def check(
 def inspect(
     manuscript: Path,
     headings: bool = typer.Option(False, help="List the headings (level and first 70 characters)."),
+    around: Optional[str] = typer.Option(None, help="Show the structure (kind, style, level, words; no text) of the paragraphs after each heading containing this text."),
 ) -> None:
     """Show what the parser sees: paragraphs, words, tables, headings, styles."""
     try:
@@ -86,6 +87,18 @@ def inspect(
     if headings:
         for b in parsed.headings():
             console.print(f"  H{b.heading_level} {b.text.strip()[:70]}")
+    if around:
+        body = [b for b in parsed.blocks if b.part == "body"]
+        hits = [i for i, b in enumerate(body) if b.heading_level is not None and around.lower() in b.text.lower()]
+        if not hits:
+            console.print(f"[yellow]No heading contains {around!r}[/yellow]")
+        for h in hits:
+            console.print(f"Heading at position {h} (index {body[h].index}): H{body[h].heading_level} {body[h].text.strip()[:70]}")
+            t = Table("Pos", "Index", "Kind", "Style", "Level", "Words", "TOC")
+            for i in range(h + 1, min(h + 7, len(body))):
+                b = body[i]
+                t.add_row(str(i), str(b.index), b.kind, b.style_name or "", str(b.heading_level or ""), str(b.word_count), "yes" if b.is_toc else "")
+            console.print(t)
 
 
 @app.command()

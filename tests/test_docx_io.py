@@ -175,3 +175,14 @@ def test_real_manuscript_roundtrip(tmp_path):
     result = verify_roundtrip(copy, sample=50, seed=1)
     assert result.ok, result.problems
     assert result.paragraphs > 1000
+
+
+def test_inspect_around_shows_structure_without_text(sample_docx):
+    from typer.testing import CliRunner
+
+    from provenance.cli import app
+
+    res = CliRunner().invoke(app, ["inspect", str(sample_docx), "--around", "Chapter One"])
+    assert res.exit_code == 0 and "Heading at position" in res.output and "Words" in res.output
+    assert "Plain paragraph with several words" not in res.output  # body text is never printed
+    assert "No heading contains" in CliRunner().invoke(app, ["inspect", str(sample_docx), "--around", "zzz"]).output
