@@ -52,6 +52,7 @@ def run_scan(
     config: Optional[SegmentConfig] = None,
     model: Optional[CalibratedModel] = None,
     progress: Optional[Callable[[int, int], None]] = None,
+    sensitivity: str = "balanced",
 ) -> ScanReport:
     started = time.perf_counter()
     path = Path(path)
@@ -107,17 +108,18 @@ def run_scan(
 
     scored = [r for r in rows if not r["insufficient"]]
     flagged_words = 0
+    threshold = model.threshold_for(sensitivity) if model else 0.0
     if model:
         by_section: dict[int, list[dict]] = {}
         for r in scored:
             by_section.setdefault(r["_section_index"], []).append(r)
         for seq in by_section.values():
             probs = [model.probability(feats_by_row[r["id"]]) for r in seq]
-            post = smooth(probs, model.threshold, model.stay)
+            post = smooth(probs, threshold, model.stay)
             for r, p, s in zip(seq, probs, post):
                 f = feats_by_row[r["id"]]
                 flagged = bool(s >= 0.5)
-                state = "flagged" if flagged else ("uncertain" if p >= 0.5 * model.threshold else "human")
+                state = "flagged" if flagged else ("uncertain" if p >= 0.5 * threshold else "human")
                 dist = r["style"]["distance_from_baseline"]
                 r["score"] = {
                     "probability": round(p, 3),
@@ -152,7 +154,8 @@ def run_scan(
     if model:
         meta["calibration"] = {
             "created": model.created,
-            "threshold": round(model.threshold, 3),
+            "threshold": round(threshold, 3),
+            "sensitivity": sensitivity,
             "gates_passed": model.gates_passed,
             "windows_flagged": sum(1 for r in scored if r["score"]["flagged"]),
             "words_flagged": flagged_words,
