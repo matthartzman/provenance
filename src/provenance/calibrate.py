@@ -45,7 +45,7 @@ STYLE_USED = [
     "comma_rate", "semicolon_rate", "colon_rate", "dash_rate", "paren_rate", "question_rate",
 ]
 TARGET_FPR = 0.01
-MODES = {"strict": 0.01, "balanced": 0.02, "sensitive": 0.05}  # share of YOUR windows each setting may flag
+MODES = {"strict": 0.01, "balanced": 0.03, "sensitive": 0.05}  # share of YOUR windows each setting may flag
 MIN_THRESHOLD = 0.3
 MIN_HUMAN, MIN_AI = 30, 20
 G_OWN = "false-flag rate on your own writing <= 1% (mail before 2022, mail 2022-24, and overall)"

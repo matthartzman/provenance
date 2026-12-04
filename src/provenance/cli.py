@@ -506,7 +506,7 @@ def scan(
     include_section: Optional[list[str]] = typer.Option(None, help="Score sections whose title contains this text, even if normally skipped."),
     exclude_section: Optional[list[str]] = typer.Option(None, help="Skip sections whose title contains this text."),
     grid_min_words: int = typer.Option(20, help="Smallest table-grid cell (in words) that counts as prose."),
-    sensitivity: str = typer.Option("balanced", help="strict (about 1% of your own passages flagged), balanced (2%) or sensitive (5%)."),
+    sensitivity: str = typer.Option("balanced", help="strict (about 1% of your own passages flagged), balanced (3%) or sensitive (5%)."),
     comments: bool = typer.Option(True, "--comments/--no-comments", help="Write a copy with Word comments on flagged passages (needs a calibration)."),
 ) -> None:
     """Score every window, write a signals report, and (with a calibration) a commented copy, a ledger and an HTML report."""
