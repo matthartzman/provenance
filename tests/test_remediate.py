@@ -415,4 +415,33 @@ def test_a_removed_flag_is_found_again_and_not_logged_twice(book_docx, tmp_path)
     Document(str(book_docx)).save(str(bare))  # no comments at all
     rescan_ledger(bare, ledger, model)
     rescan_ledger(bare, ledger, model)
-    assert all(f["status"] == "removed" and sum(h["event"].startswith("comment") for h in f["history"]) == 0 for f in ledger["flags"])
+    assert all(f["status"] == "removed" and sum(h["event"].startswith("comment") for h in f["history"]) == 1 for f in ledger["flags"])
+    assert "is gone" in ledger["flags"][0]["history"][-1]["event"]  # and the reason says why
+
+
+def test_a_repeated_heading_picks_the_one_nearest_where_the_flag_was(book_docx, tmp_path, monkeypatch):
+    import re as _re
+
+    model, report, parsed, flags = _scan(book_docx)
+    ledger = new_ledger(report, flags, "balanced")
+    heading_text = next(b.text for b in parsed.blocks if b.heading_level and " ".join(b.text.split()).lower() == flags[0]["heading"])
+    out = tmp_path / "x.reviewed.docx"
+    write_commented_copy(book_docx, flags, out)
+    d = Document(str(out))
+    p = _para(d, load(out), flags[0]["anchors"][0])
+    W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    for tag in ("commentRangeStart", "commentRangeEnd"):
+        for el in list(p._p.iter(W_NS + tag)):
+            el.getparent().remove(el)
+    for r in list(p._p.iter(W_NS + "r")):
+        if r.find(W_NS + "commentReference") is not None:
+            r.getparent().remove(r)
+    p.runs[0].text = "A rewritten paragraph that replaced the commented one entirely."
+    d.add_heading(heading_text, 2)  # the same heading appears a second time, later in the book
+    d.add_paragraph("Text under the repeated heading.")
+    edited = tmp_path / "dup.docx"
+    d.save(str(edited))
+    monkeypatch.setattr(cal_mod, "extract_features", lambda text, scorer, lex: {})
+    model.probability = lambda feats: 0.2
+    rescan_ledger(edited, ledger, model)
+    assert ledger["flags"][0]["status"] == "resolved", ledger["flags"][0]["history"]

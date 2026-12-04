@@ -691,6 +691,9 @@ def rescan(
     for k, v in sorted(ledger_counts(data).items()):
         t.add_row(STATE_TEXT.get(k, k), str(v))
     console.print(t)
+    for f in data["flags"]:
+        if f["status"] == "removed":
+            console.print(f"  {f['id']}: removed. {f['history'][-1].get('event', '')}")
     for d in counts.get("details", []):
         verdict = "below the threshold: resolved" if d["after"] < d["threshold"] else "still at or above the threshold"
         console.print(f"  {d['id']}: score {d['before']:.2f} -> {d['after']:.2f} over {d['paragraphs']} paragraph(s); threshold {d['threshold']}: {verdict}")

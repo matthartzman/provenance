@@ -196,8 +196,9 @@ def build_flags(report, parsed, sensitivity: str, lexicon=None) -> list[dict]:
                 "anchors": [b.anchor for b in blocks],
                 "block_indexes": [b.index for b in blocks],
                 "hash": text_hash([b.text for b in blocks]),
-                "heading": heading_of.get(blocks[0].index, (None, 0))[0],  # fallback locator if Word deletes the comment
-                "heading_offset": heading_of.get(blocks[0].index, (None, 0))[1],
+                "heading": heading_of.get(blocks[0].index, (None, 0, 0))[0],  # fallback locator if Word deletes the comment
+                "heading_offset": heading_of.get(blocks[0].index, (None, 0, 0))[1],
+                "heading_index": heading_of.get(blocks[0].index, (None, 0, 0))[2],
                 "words": row["words"],
                 "probability": score["probability"],
                 "sensitivity": sensitivity,
@@ -238,9 +239,9 @@ def _norm(text: str) -> str:
     return " ".join((text or "").split()).lower()
 
 
-def _headings_by_block(parsed) -> dict[int, tuple[str, int]]:
-    """For every body paragraph: the nearest heading above it (level 1 or 2) and how many paragraphs below it."""
-    out: dict[int, tuple[str, int]] = {}
+def _headings_by_block(parsed) -> dict[int, tuple[str, int, int]]:
+    """For every body paragraph: the nearest heading above it (level 1 or 2), how many paragraphs below it, and its position."""
+    out: dict[int, tuple[str, int, int]] = {}
     heading, at = None, 0
     for b in parsed.blocks:
         if b.part != "body":
@@ -248,7 +249,7 @@ def _headings_by_block(parsed) -> dict[int, tuple[str, int]]:
         if b.heading_level in (1, 2) and not b.is_toc and b.text.strip():
             heading, at = _norm(b.text), b.index
         elif heading is not None:
-            out[b.index] = (heading, b.index - at)
+            out[b.index] = (heading, b.index - at, at)
     return out
 
 
@@ -395,13 +396,22 @@ def rescan_ledger(
             spans = [pos + (i - first) for i in f["block_indexes"]]
             others = [c.text or "" for p in spans for c in by_pos.get(p, []) if (c.author or "") != AUTHOR]
             thread = " ".join(others + [_typed_into_ours(own_text, f)])
-        if not blocks and f.get("heading") and len(headings.get(f["heading"], [])) == 1:
+        reason = "comment no longer found, and the flag has no heading to look under"
+        if not blocks and f.get("heading"):
             # the comment went with a paragraph the author replaced: find the passage under its heading instead
-            hp = headings[f["heading"]][0]
-            first = f["block_indexes"][0]
-            at = [hp + f.get("heading_offset", 1) + (i - first) for i in f["block_indexes"]]
-            blocks = [ordered[a] for a in at if 0 <= a < len(ordered) and not (ordered[a].heading_level in (1, 2) and ordered[a].text.strip())]
-            found = found or ((-1, "") if blocks else None)
+            cands = headings.get(f["heading"], [])
+            if not cands:
+                reason = f"comment no longer found, and the heading '{f['heading'][:40]}' is gone"
+            elif len(cands) > 1 and "heading_index" not in f:
+                reason = f"comment no longer found, and the heading '{f['heading'][:40]}' appears {len(cands)} times"
+            else:
+                hp = min(cands, key=lambda c: abs(c - f.get("heading_index", c)))  # the one nearest where it was
+                first = f["block_indexes"][0]
+                at = [hp + f.get("heading_offset", 1) + (i - first) for i in f["block_indexes"]]
+                blocks = [ordered[a] for a in at if 0 <= a < len(ordered) and not (ordered[a].heading_level in (1, 2) and ordered[a].text.strip())]
+                found = found or ((-1, "") if blocks else None)
+                if not blocks:
+                    reason = f"comment no longer found, and nothing remains under the heading '{f['heading'][:40]}'"
         if snippets is not None and blocks:
             snippets[f["id"]] = " ".join(blocks[0].text.split())[:180]
         if _DISCLOSE.search(thread):
@@ -410,7 +420,9 @@ def rescan_ledger(
             _set(f, "kept", "reply: keep")
         elif not found or not blocks:
             if not was_removed:
-                _set(f, "removed", "comment or paragraph no longer found")
+                _set(f, "removed", reason)
+            elif f["history"][-1].get("event") != reason:
+                f["history"].append({"when": _now(), "event": reason})
         else:
             if was_removed:
                 f["status"] = "open"
