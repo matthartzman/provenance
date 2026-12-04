@@ -110,11 +110,35 @@ def build_flags(report, parsed, sensitivity: str) -> list[dict]:
     return flags
 
 
+def build_uncertain(report, parsed) -> list[dict]:
+    """Windows the scan could not clearly call human or AI-like: worth a look, but not flagged."""
+    by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
+    out = []
+    for row in report.windows:
+        score = row.get("score")
+        if not score or score.get("flagged") or score.get("label") != "uncertain":
+            continue
+        blocks = [by_index[i] for i in row.get("blocks", []) if i in by_index]
+        if blocks:
+            out.append(
+                {
+                    "id": f"U-{len(out) + 1:03d}",
+                    "window": row["id"],
+                    "section": row["section"],
+                    "anchors": [b.anchor for b in blocks],
+                    "words": row["words"],
+                    "probability": score["probability"],
+                    "reasons": score.get("reasons", []),
+                }
+            )
+    return out
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def new_ledger(report, flags: list[dict], sensitivity: str) -> dict:
+def new_ledger(report, flags: list[dict], sensitivity: str, uncertain: Optional[list[dict]] = None) -> dict:
     cal = report.meta.get("calibration", {})
     return {
         "version": LEDGER_VERSION,
@@ -127,6 +151,7 @@ def new_ledger(report, flags: list[dict], sensitivity: str) -> dict:
         "scan_meta": report.meta,  # counts and timings only
         "sections": report.sections,
         "flags": flags,
+        "uncertain": uncertain or [],
     }
 
 
@@ -267,6 +292,20 @@ def html_report(report, ledger: dict, snippets: dict[str, str], path: str | Path
                 snip=esc(snippets.get(f["id"], "")),
             )
         )
+    unc_rows = "".join(
+        "<tr><td>{id}</td><td>{sec}</td><td class=n>{w}</td><td class=n>{p:.2f}</td><td>{why}</td><td class=snip>{snip}</td></tr>".format(
+            id=esc(u["id"]), sec=esc(u["section"] or ""), w=u["words"], p=u["probability"],
+            why=esc("; ".join(u["reasons"])), snip=esc(snippets.get(u["id"], "")),
+        )
+        for u in ledger.get("uncertain", [])
+    )
+    unc_block = (
+        "<h2>Worth a look (not flagged)</h2><p class=sub>The scan could not clearly call these passages human. "
+        "A single such passage between clearly human ones is often just a different kind of writing.</p>"
+        '<div class="wrap"><table><tr><th>ID</th><th>Section</th><th>Words</th><th>Score</th><th>Why</th><th>Start of passage</th></tr>'
+        + unc_rows + "</table></div>"
+        if unc_rows else ""
+    )
     sec_rows = "".join(
         f"<tr><td>{esc(s['title'][:70])}</td><td>{esc(s['status'])}</td><td class=n>{s['words']:,}</td><td class=n>{s['windows']}</td></tr>"
         for s in report.sections
@@ -293,6 +332,7 @@ td.n{{text-align:right;white-space:nowrap}} td.snip{{color:var(--mut);max-width:
 <li>{cal.get('windows_flagged', 0)} windows flagged ({cal.get('words_flagged', 0):,} words)</li>{summary}</ul>
 <h2>Flagged passages</h2><div class="wrap"><table>
 <tr><th>ID</th><th>Section</th><th>Words</th><th>Score</th><th>Status</th><th>Why</th><th>Start of passage</th></tr>{''.join(rows)}</table></div>
+{unc_block}
 <h2>Sections</h2><div class="wrap"><table><tr><th>Section</th><th>Status</th><th>Words</th><th>Windows</th></tr>{sec_rows}</table></div>
 </main></body></html>"""
     path = Path(path)
