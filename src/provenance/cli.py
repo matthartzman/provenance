@@ -474,6 +474,9 @@ def calibrate(
         f"AUROC {m['auroc']['all']:.3f}   calibration error {m['ece']:.3f}   passage F1 {m['splice_f1']['smoothed']:.2f} "
         f"(unsmoothed {m['splice_f1']['unsmoothed']:.2f})"
     )
+    if m.get("recall_tradeoff"):
+        console.print("If you accept more false flags on your own writing -> AI text caught: " + "; ".join(
+            f"{k} flagged: {v['recall']:.0%} (Claude {v['by_generator'].get('claude', float('nan')):.0%})" for k, v in m["recall_tradeoff"].items()))
     if m.get("recall_by_generator"):
         console.print("Caught, by generator: " + ", ".join(f"{g} {v['rate']:.0%} of {v['windows']}" for g, v in m["recall_by_generator"].items()))
     if m.get("auroc_unseen_generator"):

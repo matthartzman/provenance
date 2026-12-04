@@ -460,6 +460,17 @@ def fit_and_evaluate(
         Xh, _ = _matrix(heavy, names, impute)
         ph = iso.predict(final_lr.decision_function((Xh - final_mean) / final_scale))
         metrics["recall"]["heavy"] = {"windows": len(heavy), "rate": float((ph > threshold).mean())}
+    # what recall would be if you accepted more false flags on your own writing (held-out probabilities)
+    own_sorted = np.sort(p_cf[own_mask])
+    tradeoff = {}
+    for rate in (0.01, 0.02, 0.05, 0.10):
+        thr = float(own_sorted[min(int((1 - rate) * len(own_sorted)), len(own_sorted) - 1)])
+        tradeoff[f"{rate:.0%}"] = {
+            "threshold": thr,
+            "recall": float((p_cf[y == 1] > thr).mean()),
+            "by_generator": {n: float((p_cf[(models == n) & (y == 1)] > thr).mean()) for n in sorted({x for x in models[y == 1] if x})},
+        }
+    metrics["recall_tradeoff"] = tradeoff
     metrics["auroc"] = {"all": float(roc_auc_score(y, oof))}
     for label, mask in (("own_vs_ai", own_mask), ("other_vs_ai", strata == "E")):
         sel = (mask & (y == 0)) | (y == 1)
