@@ -551,6 +551,7 @@ def scan(
             console.print(f"[yellow]Surprisal skipped:[/yellow] {exc}")
     cfg = SegmentConfig(
         window_words=cal.window_words if cal else 150,  # the scan uses the window size the calibration was made with
+        min_window_words=cal.window_words // 2 if cal and cal.window_words > 150 else 0,  # shorter sections still get scored
         grid_cell_min_words=grid_min_words,
         include_titles=tuple(include_section or ()),
         exclude_titles=tuple(exclude_section or ()),
