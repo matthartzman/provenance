@@ -186,3 +186,19 @@ def test_inspect_around_shows_structure_without_text(sample_docx):
     assert res.exit_code == 0 and "Heading at position" in res.output and "Words" in res.output
     assert "Plain paragraph with several words" not in res.output  # body text is never printed
     assert "No heading contains" in CliRunner().invoke(app, ["inspect", str(sample_docx), "--around", "zzz"]).output
+
+
+def test_long_heading_styled_paragraph_is_treated_as_prose(tmp_path):
+    from docx import Document
+
+    from provenance.docx_io import load
+
+    d = Document()
+    d.add_heading("A real heading", 1)
+    d.add_paragraph("word " * 60, style="Heading 1")  # Word gives pasted prose the heading style
+    d.add_paragraph("Another ordinary paragraph of prose.")
+    path = tmp_path / "h.docx"
+    d.save(path)
+    blocks = load(path).blocks
+    assert [b.heading_level for b in blocks] == [1, None, None]
+    assert [h.text for h in load(path).headings()] == ["A real heading"]
