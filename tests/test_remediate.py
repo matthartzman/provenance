@@ -491,3 +491,27 @@ def test_a_plain_passage_still_gets_a_full_comment():
     c = comment_text(flag)
     assert "Why: the wording and the sentence rhythm" in c and "Measured: 6 sentences" in c and "no stock phrases" in c
     assert c.count("\n") >= 8 and all(f"{i}. " in c for i in range(1, len(opts) + 1))
+
+
+def test_second_read_parses_and_shows_in_comment():
+    from provenance.remediate import comment_text, second_read
+
+    seen = {}
+
+    def fake(prompt):
+        seen["p"] = prompt
+        return "WHY: The opener announces instead of saying.\nREWRITE: We argued about the roof for a week."
+
+    got = second_read("Para one text here.\nPara two.", "Para one text here.", fake)
+    assert got["why"].startswith("The opener") and got["rewrite"].startswith("We argued")
+    assert "Para two." in seen["p"]
+    flag = {"id": "P-001", "probability": 0.9, "sensitivity": "balanced", "options": ["a", "b", "c"], "block_indexes": [1],
+            "words": 10, "reasons": [], "second_reader": "claude-x", "second_reader_why": got["why"], "rewrite": got["rewrite"]}
+    text = comment_text(flag)
+    assert "Second reader (claude-x): The opener" in text and "from claude-x" in text
+
+
+def test_second_read_unusable_reply_is_empty():
+    from provenance.remediate import second_read
+
+    assert second_read("a b c", "a b c", lambda p: "I cannot help") == {"why": "", "rewrite": ""}
