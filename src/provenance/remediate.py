@@ -154,6 +154,9 @@ def comment_text(flag: dict) -> str:
         f"Provenance {flag['id']}: this passage resembles AI text "
         f"(score {flag['probability']:.2f}; {flag['sensitivity']} setting).",
     ]
+    n = len(flag.get("block_indexes", []))
+    if n > 1:
+        lines.append(f"This flag covers {n} paragraphs ({flag['words']} words, all highlighted). A rescan scores them together, so edit all of them.")
     if flag.get("reasons"):
         lines.append("Why: " + "; ".join(flag["reasons"]) + ".")
     lines.append("Fix options:")
@@ -387,6 +390,7 @@ def rescan_ledger(
             feats = extract_features("\n".join(b.text for b in blocks), scorer, lexicon)
             p = round(float(model.probability(feats)), 3)
             counts["rescored"] += 1
+            counts.setdefault("details", []).append({"id": f["id"], "before": f["probability"], "after": p, "threshold": round(float(threshold), 3), "paragraphs": len(blocks)})
             f["hash"], f["probability"] = now_hash, p
             f["words"] = sum(b.word_count for b in blocks)
             _set(f, "resolved" if p < threshold else "still_flagged", f"re-scored after edit: {p:.2f}", p)
