@@ -35,6 +35,7 @@ class ScanReport:
     excluded: dict
     excluded_tables: list[dict]
     windows: list[dict] = field(default_factory=list)
+    tables: list[dict] = field(default_factory=list)  # short table cells, scored apart: the calibration has not tested these
 
     def write(self, path: str | Path) -> Path:
         path = Path(path)
@@ -68,14 +69,16 @@ def run_scan(
         profile = StyleProfile(**model.profile)
 
     by_index = {b.index: b for b in parsed.blocks if b.part == "body"}
-    sessions = {i: block_sessions(by_index[i]) for w in seg.windows for i in w.block_indexes}
+    every = seg.windows + seg.table_windows
+    sessions = {i: block_sessions(by_index[i]) for w in every for i in w.block_indexes}
     doc_totals: Counter = Counter()
-    for s in sessions.values():
-        doc_totals.update(s)
+    for w in seg.windows:  # the prose only, so its trail figures do not depend on whether tables are scored
+        for i in w.block_indexes:
+            doc_totals.update(sessions[i])
 
     rows, feats_by_row = [], {}
     model_seconds = 0.0
-    for n, w in enumerate(seg.windows):
+    for n, w in enumerate(every):
         text = w.text
         row = {
             "id": w.id,
@@ -87,6 +90,7 @@ def run_scan(
             "last_anchor": by_index[w.block_indexes[-1]].anchor,
             "insufficient": w.insufficient,
             "_section_index": w.section,
+            "_table": n >= len(seg.windows),
         }
         if not w.insufficient:
             t0 = time.perf_counter()
@@ -105,15 +109,16 @@ def run_scan(
             row["surprisal"] = surp if scorer and surp["nll_mean"] is not None else None
         rows.append(row)
         if progress:
-            progress(n + 1, len(seg.windows))
+            progress(n + 1, len(every))
 
+    rows, table_rows = rows[: len(seg.windows)], rows[len(seg.windows) :]
     scored = [r for r in rows if not r["insufficient"]]
-    flagged_words = 0
+    table_scored = [r for r in table_rows if not r["insufficient"]]
     threshold = model.threshold_for(sensitivity) if model else 0.0
     if model:
-        by_section: dict[int, list[dict]] = {}
-        for r in scored:
-            by_section.setdefault(r["_section_index"], []).append(r)
+        by_section: dict[tuple[bool, int], list[dict]] = {}
+        for r in scored + table_scored:  # tables are smoothed among themselves, never with the prose
+            by_section.setdefault((r["_table"], r["_section_index"]), []).append(r)
         for seq in by_section.values():
             probs = [model.probability(feats_by_row[r["id"]]) for r in seq]
             post = smooth(probs, threshold, model.stay)
@@ -131,9 +136,12 @@ def run_scan(
                     "reasons": model.reasons(f) if state != "human" else [],
                     "style_vs_yours": model.style_percentile(dist),
                 }
-                flagged_words += r["words"] if flagged else 0
-    for r in rows:
+    for r in rows + table_rows:
         r.pop("_section_index", None)
+        r.pop("_table", None)
+
+    def flagged_in(some: list[dict]) -> list[dict]:
+        return [r for r in some if r.get("score", {}).get("flagged")]
 
     meta = {
         "tool_version": __version__,
@@ -159,11 +167,19 @@ def run_scan(
             "threshold": round(threshold, 3),
             "sensitivity": sensitivity,
             "gates_passed": model.gates_passed,
-            "windows_flagged": sum(1 for r in scored if r["score"]["flagged"]),
-            "words_flagged": flagged_words,
+            "windows_flagged": len(flagged_in(scored)),
+            "words_flagged": sum(r["words"] for r in flagged_in(scored)),
         }
         if not model.gates_passed:
             meta["calibration"]["warning"] = "this calibration did not pass all its gates: treat scores as indicative only"
+    if config and config.table_passages:
+        meta["tables"] = {
+            "windows": len(table_rows),
+            "windows_scored": len(table_scored),
+            "words_scored": sum(r["words"] for r in table_scored),
+            "windows_flagged": len(flagged_in(table_scored)),
+            "words_flagged": sum(r["words"] for r in flagged_in(table_scored)),
+        }
     sections = [
         {
             "title": s.title,
@@ -184,4 +200,5 @@ def run_scan(
         excluded=seg.excluded,
         excluded_tables=seg.excluded_tables,
         windows=rows,
+        tables=table_rows,
     )

@@ -57,6 +57,11 @@ The report is written to `reports\<name>.signals.json` and the console lists eve
 skipped paragraph by reason. To overrule a decision: `--include-section "Sources"`, `--exclude-section "Chapter 12"`,
 `--grid-min-words 10`.
 
+**Tables.** Table cells of 20 words or more are scored with the prose. Shorter cells (not header rows, labels or URLs)
+are joined into separate passages per section and listed under **Tables (untested)**: the calibration checks cover
+prose only, so these show where to look, are not counted in the headline numbers and do not block `check-ready`.
+Their comments start "Table (untested):". Turn this off with `--no-tables`.
+
 Find your own older writing (runs on your PC, nothing is uploaded; point it at your synced OneDrive):
 
 ```powershell

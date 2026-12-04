@@ -527,6 +527,7 @@ def scan(
     include_section: Optional[list[str]] = typer.Option(None, help="Score sections whose title contains this text, even if normally skipped."),
     exclude_section: Optional[list[str]] = typer.Option(None, help="Skip sections whose title contains this text."),
     grid_min_words: int = typer.Option(20, help="Smallest table-grid cell (in words) that counts as prose."),
+    tables: bool = typer.Option(True, "--tables/--no-tables", help="Also score shorter table cells, joined into separate passages. Untested: the calibration covers prose only."),
     sensitivity: str = typer.Option("balanced", help="strict (about 1% of your own passages flagged), balanced (3%) or sensitive (5%)."),
     comments: bool = typer.Option(True, "--comments/--no-comments", help="Write a copy with Word comments on flagged passages (needs a calibration)."),
     suggest_rewrites: Optional[str] = typer.Option(None, "--suggest-rewrites", help="Add a draft rewrite of each flagged first paragraph in the comment, from this local Ollama model (for example llama3.1:8b). Slow on a CPU; nothing leaves your PC."),
@@ -577,6 +578,7 @@ def scan(
         window_words=cal.window_words if cal else 150,  # the scan uses the window size the calibration was made with
         min_window_words=cal.window_words // 2 if cal and cal.window_words > 150 else 0,  # shorter sections still get scored
         grid_cell_min_words=grid_min_words,
+        table_passages=tables,
         include_titles=tuple(include_section or ()),
         exclude_titles=tuple(exclude_section or ()),
     )
@@ -607,6 +609,13 @@ def scan(
     for reason, v in sorted(report.excluded.items(), key=lambda kv: -kv[1]["words"]):
         exc.add_row(reason, f"{v['paragraphs']:,}", f"{v['words']:,}")
     console.print(exc)
+    tm = m.get("tables") or {}
+    if tm.get("windows"):
+        console.print(
+            f"Tables (untested): {tm['windows_scored']} table passages scored ({tm['words_scored']:,} words from short cells), "
+            f"{tm['windows'] - tm['windows_scored']} too short to score."
+            + (f" {tm['windows_flagged']} resemble AI text ({tm['words_flagged']:,} words); not counted below." if cal else "")
+        )
     for note in report.trail["notes"]:
         console.print(f"[yellow]Note:[/yellow] {note}")
     if cal:
@@ -664,23 +673,27 @@ def scan(
                 except Exception as exc:  # noqa: BLE001  missing package, no key, network or API error
                     console.print(f"[yellow]Second reader skipped:[/yellow] {exc}. Comments use the built-in options only.")
         uncertain = build_uncertain(report, parsed)
-        ledger = new_ledger(report, flags, sensitivity, uncertain)
+        table_flags = build_flags(report, parsed, sensitivity, table=True)
+        table_uncertain = build_uncertain(report, parsed, table=True)
+        ledger = new_ledger(report, flags, sensitivity, uncertain, table_flags, table_uncertain)
         by_anchor = parsed.by_anchor()
-        snippets = {f["id"]: " ".join(by_index[f["block_indexes"][0]].text.split())[:180] for f in flags}
-        snippets.update({u["id"]: " ".join(by_anchor[u["anchors"][0]].text.split())[:180] for u in uncertain})
+        snippets = {f["id"]: " ".join(by_index[f["block_indexes"][0]].text.split())[:180] for f in flags + table_flags}
+        snippets.update({u["id"]: " ".join(by_anchor[u["anchors"][0]].text.split())[:180] for u in uncertain + table_uncertain})
         save_ledger(ledger, out / f"{manuscript.stem}.ledger.json")
         page = html_report(report, ledger, snippets, out / f"{manuscript.stem}.report.html")
         console.print(f"Ledger: {out / (manuscript.stem + '.ledger.json')}   HTML report: {page}")
-        if comments and flags:
+        if comments and (flags or table_flags):
             reviewed = out / f"{manuscript.stem}.reviewed.docx"
-            res = write_commented_copy(manuscript, flags, reviewed)
+            res = write_commented_copy(manuscript, flags + table_flags, reviewed)
             console.print(
-                f"[green]{len(flags)} comments added[/green] to a copy: {reviewed}. Your manuscript is unchanged. "
+                f"[green]{len(flags) + len(table_flags)} comments added[/green]"
+                + (f" ({len(table_flags)} on table text)" if table_flags else "")
+                + f" to a copy: {reviewed}. Your manuscript is unchanged. "
                 "Reply KEEP or AI-ASSISTED in a comment to settle it, edit the text, then run `provenance rescan`."
             )
             if res.skipped:
                 console.print(f"[yellow]{len(res.skipped)} paragraphs could not carry a comment[/yellow] (for example inside text boxes).")
-        elif not flags:
+        elif not flags and not table_flags:
             console.print("No passages flagged at this setting.")
         if uncertain:
             console.print(f"{len(uncertain)} passages are not flagged but could not be called clearly human: see 'Worth a look' in the HTML report.")
@@ -732,7 +745,8 @@ def rescan(
     save_ledger(data, ledger_path)
     parsed = load(reviewed)
     by_anchor = parsed.by_anchor()
-    snippets.update({u["id"]: " ".join(by_anchor[u["anchors"][0]].text.split())[:180] for u in data.get("uncertain", []) if u["anchors"] and u["anchors"][0] in by_anchor})
+    unsure = data.get("uncertain", []) + data.get("table_uncertain", [])
+    snippets.update({u["id"]: " ".join(by_anchor[u["anchors"][0]].text.split())[:180] for u in unsure if u["anchors"] and u["anchors"][0] in by_anchor})
     shell = ScanReport(
         meta=data.get("scan_meta") or {"file": data["manuscript"], "words_scored": 0, "words_total": 0, "windows_scored": 0},
         trail={}, sections=data.get("sections", []), excluded={}, excluded_tables=[],
@@ -742,7 +756,10 @@ def rescan(
     for k, v in sorted(ledger_counts(data).items()):
         t.add_row(STATE_TEXT.get(k, k), str(v))
     console.print(t)
-    for f in data["flags"]:
+    table_counts = ledger_counts(data, "table_flags")
+    if table_counts:
+        console.print("Table passages (untested): " + ", ".join(f"{v} {STATE_TEXT.get(k, k)}" for k, v in sorted(table_counts.items())))
+    for f in data["flags"] + data.get("table_flags", []):
         if f["status"] == "removed":
             console.print(f"  {f['id']}: removed. {f['history'][-1].get('event', '')}")
     for d in counts.get("details", []):
@@ -805,11 +822,14 @@ def check_ready(
     out: Path = typer.Option(Path("reports"), help="Folder with the ledger."),
 ) -> None:
     """Fail while any flag is unresolved or any edited flagged passage has not been re-scored."""
-    from .remediate import STATE_TEXT, unresolved
+    from .remediate import OPEN_STATES, STATE_TEXT, unresolved
 
     stem, ledger_path, data, counts = _load_for_review(reviewed, ledger, out)
     pending = unresolved(data)
     edited = counts.get("edited_unscored", 0)
+    waiting = sum(1 for f in data.get("table_flags", []) if f["status"] in OPEN_STATES)
+    if waiting:
+        console.print(f"Note: {waiting} untested table passage(s) are unanswered; they do not block.")
     if not pending and not edited:
         console.print(f"[green]READY[/green] {len(data['flags'])} flagged passage(s), all settled. Run `provenance disclose` for the statement.")
         return
