@@ -47,6 +47,7 @@ DEFAULT_EXCLUDED_SECTIONS: tuple[tuple[str, str], ...] = (
 @dataclass
 class SegmentConfig:
     window_words: int = 150
+    min_window_words: int = 0  # a section with at least this many words is scored as one short window (0: window_words)
     grid_cell_min_words: int = 20
     label_max_words: int = 2
     quote_min_words: int = 8
@@ -182,11 +183,12 @@ def _is_quotation(block: Block, cfg: SegmentConfig) -> bool:
     )
 
 
-def pool_into_windows(items: list, words_of, min_words: int) -> tuple[list[list], bool]:
+def pool_into_windows(items: list, words_of, min_words: int, min_single: Optional[int] = None) -> tuple[list[list], bool]:
     """Group consecutive items into windows of at least ``min_words`` words.
 
-    A short remainder joins the previous window. If the items total fewer than
-    ``min_words`` words they form one window and the second return value is True.
+    A short remainder joins the previous window. If the items total fewer than ``min_words`` words they
+    form one window; the second return value is True ("too short to score") when they also total fewer
+    than ``min_single`` words (default: ``min_words``).
     """
     groups: list[list] = []
     cur: list = []
@@ -203,7 +205,7 @@ def pool_into_windows(items: list, words_of, min_words: int) -> tuple[list[list]
             groups[-1].extend(cur)
         else:
             groups.append(cur)
-            insufficient = True
+            insufficient = words < (min_single if min_single is not None else min_words)
     return groups, insufficient
 
 
@@ -273,7 +275,7 @@ def segment(parsed: ParsedDocument, cfg: Optional[SegmentConfig] = None) -> Segm
         blocks = kept.get(sec.index, [])
         if not blocks:
             continue
-        groups, insufficient = pool_into_windows(blocks, lambda b: b.word_count, cfg.window_words)
+        groups, insufficient = pool_into_windows(blocks, lambda b: b.word_count, cfg.window_words, cfg.min_window_words or None)
         for g in groups:
             w = Window(
                 id=len(windows),

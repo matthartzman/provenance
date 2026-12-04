@@ -95,3 +95,14 @@ def test_short_callout_box_is_prose_but_a_short_grid_cell_is_not(tmp_path):
     text = "\n".join(w.text for w in s.windows)
     assert "callout0" in text and "grid0" not in text and "gridlong0" in text
     assert s.excluded["grid-cell-short"] == {"paragraphs": 1, "words": 8}
+
+
+def test_short_sections_are_scored_when_they_have_half_a_window():
+    from provenance.segment import pool_into_windows
+
+    items = [60, 70, 90]  # 220 words
+    wc = lambda n: n
+    assert pool_into_windows(items, wc, 300) == ([items], True)
+    assert pool_into_windows(items, wc, 300, 150) == ([items], False)
+    assert pool_into_windows([40, 50], wc, 300, 150)[1] is True  # 90 words: still too short
+    assert pool_into_windows([200, 150, 50], wc, 300, 150)[0] == [[200, 150, 50]]  # a long section is unaffected
