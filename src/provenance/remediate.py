@@ -678,7 +678,8 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
     if replaced:
         lines.append(
             f"{len(replaced)} passage(s), about {sum(f.get('words') or 0 for f in replaced):,} words, contain text swapped in from a "
-            f"suggested rewrite produced by an AI tool ({', '.join(rewriters) or 'rewriter not recorded'}); the author chose each one."
+            f"suggested rewrite produced by an AI tool ({', '.join(rewriters) or 'rewriter not recorded'}), "
+            f"{sum(1 for f in replaced for h in f.get('history', []) if h.get('event') == 'replaced')} paragraph(s) in all; the author chose each one."
         )
     if not by_status.get("disclosed") and not replaced:
         lines.append("The author states that this manuscript is their own work and that no passages were written with the assistance of an AI tool.")
@@ -712,7 +713,9 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
         "- 'Kept' and 'declared AI-assisted' are the author's own statements, recorded from their replies in the Word comments.",
         f"- Calibration: made {cal.get('created') or ledger.get('calibration_created') or 'unknown'}; "
         + ("it passed all its quality gates." if cal.get("gates_passed") else "it did not pass all its quality gates, so scores are indicative only."),
-        "- The tool changes no text of the manuscript. It adds comments and highlights to a copy.",
+        ("- The Word add-in's Replace swapped the rewrites listed above into the manuscript, each at the author's click. "
+         "Nothing else in the text was changed by the tool." if replaced else
+         "- The tool changes no text of the manuscript. It adds comments and highlights to a copy."),
         "",
     ]
     return "\n".join(lines)
