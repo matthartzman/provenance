@@ -59,3 +59,11 @@ footer { display: flex; gap: 8px; margin-top: 14px; }
 .progress-msg { background: #eef4fb; border-left: 3px solid #2b6cb0; padding: 6px 8px; border-radius: 4px; margin: 6px 0; font-size: 12px; }
 .progress-msg b { display: block; font-size: 13px; color: #1d4e89; }
 .waiting { font-weight: 600; }
+/* Options for a phrase, shown on rollover in the list. */
+.pop { position: absolute; left: 14px; right: 14px; z-index: 10; background: #fff; border: 1px solid #c8d6e8; border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0,0,0,.12); padding: 8px 10px; }
+.pop-alt { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; padding: 4px 0; border-top: 1px solid #eee; }
+.pop-alt .label { grid-column: 1 / -1; font-size: 11px; color: #2b6c5a; }
+#list .item.done { opacity: .55; }
+#list .item.done .meta::before { content: "Changed · "; }
+#fix-dashes { margin: 6px 0; }

@@ -130,7 +130,7 @@ more common it is in the AI samples.
 from that log, run `uv run provenance disclose <the .docx> --addin`; it names those passages.
 Each phrase hint offers plainer options from `data/alternatives.yaml` (edit it to add your own words), on the Word
 card and in the panel, graded by how often you and the AI samples use them; options twice as common in the AI samples
-are never offered. These swaps are not logged. **Suggest in context** asks the rewriter for three versions of the
+are never offered. These swaps are not logged. In the panel's list, rolling over a phrase shows its options. Patterns a rule can undo get rewrites of the marked words themselves ("not only X but also" becomes "X and"; "from X to Y" becomes "X and Y"; three adjectives become two). Each em dash keeps three options, with the punctuation its sentence needs first (commas round an aside, a colon before a short ending, a semicolon before a second clause), and **Fix all em dashes** applies that first option to every dash at once (Undo in Word reverses it). **Suggest in context** asks the rewriter for three versions of the
 sentence, graded by how far each moves its passage toward the cut-off; a version you use is logged and disclosed.
 **Keep: my own writing** and **Declare AI-assisted** record your answer for a passage in the same log, so the report
 can be ready without rewriting everything; **Dismiss** only hides the underline.
