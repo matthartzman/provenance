@@ -84,10 +84,26 @@ def rewrite_prompt(paragraph: str, excerpts: list[str]) -> str:
 # ---------------------------------------------------------------- testing a rewrite
 
 
-def qualify(engine, passage_texts: list[str], index: int, candidate: str, original: float, cutoff: float) -> Optional[dict]:
-    """The rewrite with its new passage score, or None if it does not lower the score."""
+MIN_RAW_GAIN = 0.05  # a rewrite must lower the raw score by at least this much to be offered
+
+
+def qualify(engine, passage_texts: list[str], index: int, candidate: str, original: float, cutoff: float,
+            original_raw: Optional[float] = None, cutoff_raw: Optional[float] = None) -> Optional[dict]:
+    """The rewrite with its new passage score, or None if it does not lower the score.
+
+    With raw scores (the detector's score before calibration) the test is on those: the calibrated probability is
+    flat over wide stretches (every raw score from 2.73 to 4.20 shows 0.95), so a rewrite can move a passage a long
+    way toward the cut-off while the shown score stays put. ``toward`` is how much of the way it moved it (0-1).
+    """
     texts = list(passage_texts)
     texts[index] = candidate
+    if original_raw is not None and hasattr(engine, "passage_both"):
+        score, raw = engine.passage_both(texts)
+        if raw > original_raw - MIN_RAW_GAIN:
+            return None
+        toward = None if cutoff_raw is None or original_raw <= cutoff_raw else round(min(1.0, (original_raw - raw) / (original_raw - cutoff_raw)), 2)
+        score = round(float(score), 3)
+        return {"text": candidate, "score": score, "clears": score <= cutoff, "toward": toward}
     score = round(float(engine.passage_score(texts)), 3)
     if score >= original:
         return None
@@ -269,7 +285,10 @@ class RewriteQueue:
         cached = self._cache_file(job["hash"]).exists()
         try:
             cands = self._candidates(job)
-            found = [qualify(self.engine, job["texts"], job["pos"], c, job["original"], job["cutoff"]) for c in cands]
+            raw = cut_raw = None
+            if hasattr(self.engine, "passage_both"):  # judge on the raw score: the shown probability is flat at the top
+                raw, cut_raw = self.engine.passage_both(job["texts"])[1], self.engine.logit_at(job["cutoff"])
+            found = [qualify(self.engine, job["texts"], job["pos"], c, job["original"], job["cutoff"], raw, cut_raw) for c in cands]
             rewrites = sorted((f for f in found if f), key=lambda f: f["score"])
             update = {"state": "ready", "rewrites": rewrites, "reason": "" if rewrites else "No rewrite scored lower; try the edit below."}
         except (OllamaError, OSError) as exc:

@@ -77,7 +77,7 @@ def test_unknown_scan_id_is_gone(service):
 
 def _with_a_qualifying_rewrite(service, book_docx):
     base, api, eng, queue, home = service
-    eng.passage_score = lambda texts: 0.10 if "Short rewrite." in texts else 0.99
+    eng.passage_both = lambda texts: (0.10, -3.0) if "Short rewrite." in texts else (0.99, 5.0)
     status, out = _scan(base, book_docx)
     p = out["passages"][0]
     para = p["paragraphs"][0]
@@ -171,7 +171,7 @@ def test_style_excerpts_never_go_to_claude_unless_ticked_even_after_a_rescan(ser
 
 def test_replace_needs_a_saved_document(service, book_docx):
     base, api, eng, queue, home = service
-    eng.passage_score = lambda texts: 0.10 if "Short rewrite." in texts else 0.99
+    eng.passage_both = lambda texts: (0.10, -3.0) if "Short rewrite." in texts else (0.99, 5.0)
     status, out = _scan(base, book_docx, doc_path="")
     p = out["passages"][0]
     para = p["paragraphs"][0]

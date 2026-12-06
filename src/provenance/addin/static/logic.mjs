@@ -49,8 +49,14 @@ export function numberLine(p) {
   return `${p.ratio_floored ? "over " : ""}${times(p.ratio)}× more common in AI text than in your writing · ${score}`;
 }
 
+const pct = (x) => `${Math.max(1, Math.round(100 * x))}%`;
+
 export function rewriteLabel(rewrite, original) {
   if (rewrite.clears) return `clears the flag (${Number(rewrite.score).toFixed(2)})`;
+  if (rewrite.toward != null) {  // judged on the raw score: the shown score is flat near the top
+    const from = Number(original).toFixed(2), to = Number(rewrite.score).toFixed(2);
+    return `moves the passage ${pct(rewrite.toward)} of the way to the cut-off${from !== to ? ` (${from} to ${to})` : ""}`;
+  }
   return `lowers the passage from ${Number(original).toFixed(2)} to ${Number(rewrite.score).toFixed(2)}`;
 }
 
@@ -146,10 +152,10 @@ export function pinpointSummary(passage) {
 export function pinpointText(para, passage) {
   if (passage.spread) return "No single paragraph stands out: the whole passage reads this way.";
   if (para.drop == null) return "";
-  const from = Number(passage.score).toFixed(2), to = Number(para.without).toFixed(2);
+  if (para.toward == null) return para.key ? "It is one of the paragraphs driving the score." : "It adds little to the score: rewrite the marked paragraphs first.";
   return para.key
-    ? `Leaving this paragraph out lowers the passage from ${from} to ${to}: it is one of the paragraphs driving the score.`
-    : `Leaving this paragraph out changes the passage only from ${from} to ${to}: rewrite the marked paragraphs first.`;
+    ? `Leaving this paragraph out would move the passage ${pct(para.toward)} of the way to the cut-off: it is one of the paragraphs driving the score.`
+    : `Leaving this paragraph out would move the passage only ${pct(para.toward)} of the way to the cut-off: rewrite the marked paragraphs first.`;
 }
 
 export function rewriteTimerText(p) {

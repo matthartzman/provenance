@@ -146,3 +146,34 @@ def test_paragraphs_that_do_not_drive_the_flag_wait_to_be_asked_for(tmp_path):
     q.enqueue([p], cutoff=0.3)
     assert q.get("h1")["state"] == "pending" and q.get("h2")["state"] == "on_request"
     assert q.counts() == {"ready": 0, "total": 1}
+
+
+class PlateauEngine:
+    """Like the real calibration at the top: the probability is flat at 0.95 while the raw score still moves."""
+
+    def passage_both(self, texts):
+        raw = 2.0 + sum(len(t.split()) for t in texts) / 4  # fewer words, lower raw score
+        return (0.95 if raw > 2.7 else 0.5), raw
+
+    def passage_score(self, texts):
+        return self.passage_both(texts)[0]
+
+    def logit_at(self, p):
+        return 2.7
+
+
+def test_a_rewrite_counts_when_it_lowers_the_raw_score_even_if_the_shown_score_is_flat():
+    texts = ["aaa bbb ccc ddd eee fff", "ggg hhh"]  # raw 4.0
+    q = qualify(PlateauEngine(), texts, 0, "aaa bbb ccc ddd", original=0.95, cutoff=0.64, original_raw=4.0, cutoff_raw=2.7)
+    assert q == {"text": "aaa bbb ccc ddd", "score": 0.95, "clears": False, "toward": 0.38}  # 4.0 -> 3.5 of 4.0 -> 2.7
+    assert qualify(PlateauEngine(), texts, 0, "aaa bbb ccc ddd eee fff ggg", 0.95, 0.64, original_raw=4.0, cutoff_raw=2.7) is None
+    cleared = qualify(PlateauEngine(), ["aaa bbb ccc ddd eee fff", "ggg"], 0, "a", 0.95, 0.64, original_raw=3.75, cutoff_raw=2.7)
+    assert cleared["clears"] is True and cleared["toward"] == 1.0
+
+
+def test_the_queue_judges_rewrites_on_the_raw_score(tmp_path):
+    q = RewriteQueue(PlateauEngine(), lambda t: (lambda prompt: "one two"), [], tmp_path, "m")
+    q.enqueue([_passage("strong", "h1")], cutoff=0.64)
+    q.run_pending()
+    r = q.get("h1")
+    assert r["state"] == "ready" and r["rewrites"] and r["rewrites"][0]["toward"] > 0
