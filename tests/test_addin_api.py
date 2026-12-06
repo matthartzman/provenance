@@ -126,6 +126,19 @@ def test_replace_reports_progress_on_the_raw_score_when_the_shown_score_cannot_m
     assert [x.get("replaced", False) for x in stored["paragraphs"][:2]] == [True, True]
 
 
+def test_replace_with_the_text_already_there_is_refused_and_not_logged(service, book_docx):
+    base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
+    api = service[1]
+    stored = api.engine.scans[out["scan_id"]]["passages"][p["id"]]["paragraphs"][0]
+    stored["text"], stored["hash"] = "Short rewrite.", para_hash("Short rewrite.")  # the rewrite is in place already
+    api.queue.jobs[stored["hash"]] = dict(api.queue.jobs[para["hash"]], hash=stored["hash"])
+    before = ledger_path("C:/books/draft.docx", home).read_text(encoding="utf-8")
+    status, res = call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": stored["hash"],
+                                           "current_text": "Short rewrite.", "rewrite_index": 0})
+    assert status == 409 and "already" in res["error"]
+    assert ledger_path("C:/books/draft.docx", home).read_text(encoding="utf-8") == before
+
+
 def test_prioritise_moves_a_weak_paragraph_into_the_queue(service, book_docx):
     base, api, eng, queue, _ = service
     status, out = _scan(base, book_docx)

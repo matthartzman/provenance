@@ -146,3 +146,12 @@ def test_disclosure_counts_each_swapped_paragraph_once_with_its_words_and_new_sc
     assert "P-009" not in md and "superseded" not in md
     assert "Passages flagged: 2 " in md
     assert f"{ids['P-002']} - " in md and "score 0.99, 0.90 after the replacements" in md
+
+
+def test_a_replace_that_changed_nothing_does_not_hide_the_one_before_it(scanned, tmp_path):
+    report, flags, unsure = scanned
+    led, ids = open_ledger("C:/books/draft.docx", report, [copy.deepcopy(flags[0])], unsure, "balanced", home=tmp_path)
+    record_replace(led, ids["P-001"], "a1", "b2", "gemma4:latest", 1.0, 1.0, words=40)
+    record_replace(led, ids["P-001"], "b2", "b2", "gemma4:latest", 1.0, 1.0, words=40)
+    statement = disclosure_markdown(led, "draft.docx", "0" * 64).split("## Draft disclosure statement")[1].split("##")[0]
+    assert "1 paragraph(s), about 40 words, contain text swapped in" in statement

@@ -163,6 +163,8 @@ class Api:
         if not isinstance(i, int) or not 0 <= i < len(rewrites):
             raise ValueError("That suggestion is no longer available; pick another or Rescan.")
         text = rewrites[i]["text"]
+        if para_hash(text) == para["hash"]:  # a second click on the same suggestion: nothing to swap, nothing to log
+            return 409, {"error": "That suggestion is already in place."}
         # Word's own card may already have put the suggestion in: then the paragraph must hold exactly that text
         expected = para_hash(text) if body.get("applied") else para["hash"]
         if para_hash(str(body.get("current_text", ""))) != expected:

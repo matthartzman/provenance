@@ -666,7 +666,7 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
             by_status.setdefault("replaced", []).append(f)
     replaced = by_status.get("replaced", [])
     rewriters = sorted({h["rewriter"] for f in replaced for h in f.get("history", []) if h.get("event") == "replaced" and h.get("rewriter")})
-    swaps = [h for f in replaced for h in f.get("history", []) if h.get("event") == "replaced"]
+    swaps = [h for f in replaced for h in f.get("history", []) if h.get("event") == "replaced" and h.get("after_hash") != h.get("before_hash")]
     redone = {h.get("before_hash") for h in swaps}
     swaps = [h for h in swaps if h.get("after_hash") not in redone]  # a paragraph replaced again counts once, as it is now
     swapped_words = sum(h["words"] for h in swaps) if swaps and all("words" in h for h in swaps) else None
