@@ -88,3 +88,14 @@ def find_phrases(text: str, patterns: dict, table: dict) -> list[dict]:
                     "own_hits": info["own_hits"], "ai_hits": info["ai_hits"]})
         end = start - neg_len
     return out
+
+
+def sentence_span(text: str, start: int, end: int) -> tuple[int, int]:
+    """The sentence holding text[start:end]: from after the last full stop, ! or ? (and its spaces) before it, to the
+    first one at or after its end."""
+    s = 0
+    for m in re.finditer(r"[.!?][\"'”’)]*\s+", text[:start]):
+        s = m.end()
+    m = re.search(r"[.!?][\"'”’)]*", text[max(end, s):])
+    e = max(end, s) + m.end() if m else len(text)
+    return s, e

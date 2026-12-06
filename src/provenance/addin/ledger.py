@@ -130,3 +130,10 @@ def record_decision(led: dict, ledger_id: str, decision: str) -> str:
     item["status"] = DECISIONS[decision]
     item.setdefault("history", []).append({"when": _now(), "event": f"add-in: {decision}"})
     return item["status"]
+
+
+def record_edit(led: dict, unit: str, before_hash: str, after_hash: str, rewriter: str, words: int, passage: Optional[str]) -> None:
+    """A smaller swap than a paragraph (a sentence from "Suggest in context"), written by the rewriter and chosen by the
+    author; kept apart from the flags because the sentence may sit outside any flagged passage."""
+    led.setdefault("edits", []).append({"when": _now(), "event": "replaced", "unit": unit, "rewriter": rewriter,
+                                        "before_hash": before_hash, "after_hash": after_hash, "words": words, "passage": passage})

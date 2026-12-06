@@ -10,7 +10,9 @@ import base64
 import binascii
 import json
 import os
+import secrets
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -18,9 +20,9 @@ from ..remediate import save_ledger
 from .core import Engine, para_hash
 from .install import ADDIN_HOME
 from .alternatives import grade_alternatives, load_alternatives, options_for
-from .ledger import DECISIONS, ledger_path, open_ledger, record_decision, record_replace
-from .phrases import find_phrases, phrase_patterns, phrase_table
-from .rewrite import RewriteQueue, own_samples, pick_excerpts
+from .ledger import DECISIONS, ledger_path, open_ledger, record_decision, record_edit, record_replace
+from .phrases import find_phrases, phrase_patterns, phrase_table, sentence_span
+from .rewrite import RewriteQueue, _plain_reason, own_samples, parse_versions, pick_excerpts, sentence_prompt
 
 DEFAULT_REWRITER = "gemma4:latest"
 DEFAULT_CLAUDE = "claude-sonnet-5-5"
@@ -51,6 +53,7 @@ class Api:
         self.patterns = phrase_patterns()
         self.phrases: dict = {}  # phrase -> counts in your writing and the AI samples; built with the style examples
         self.alts = load_alternatives()
+        self.jobs: dict = {}  # in-context suggestion jobs, by id
         self.alt_grades: dict = {}  # alternative -> grade from the same samples; ungraded until they load
         self.settings = {
             "rewriter": queue.rewriter,
@@ -72,6 +75,9 @@ class Api:
             ("POST", "/prioritise"): self.prioritise,
             ("POST", "/replace"): self.replace,
             ("POST", "/decide"): self.decide,
+            ("POST", "/phrase-suggest"): self.phrase_suggest,
+            ("GET", "/phrase-suggest"): self.phrase_poll,
+            ("POST", "/phrase-replace"): self.phrase_replace,
             ("GET", "/settings"): self.get_settings,
             ("POST", "/settings"): self.set_settings,
         }
@@ -99,6 +105,7 @@ class Api:
         doc_path = str(body.get("doc_path") or "")
         out = self.engine.scan(data, paragraphs, sensitivity, doc_path)
         stored = self.engine.scans[out["scan_id"]]
+        stored["word_paragraphs"] = list(paragraphs)  # as Word has them: in-context suggestions work on these
         if self._loader is not None and self._loader.is_alive():  # the first scan after start waits for the style examples (~40 s)
             self.engine.set_scan_phase("finishing")
             self._loader.join(timeout=120)
@@ -182,20 +189,7 @@ class Api:
         if para_hash(str(body.get("current_text", ""))) != expected:
             return 409, {"error": STALE}
         cutoff = self.engine.threshold(stored["sensitivity"])
-        progress = None
-        if hasattr(self.engine, "passage_both"):  # near the top the shown score is flat: measure on the raw score
-            start = p.setdefault("start_raw", self.engine.passage_both(p["texts"])[1])  # where the passage began
-        texts = list(p["texts"])
-        texts[para["pos"]] = text
-        if hasattr(self.engine, "passage_both"):
-            score, raw = self.engine.passage_both(texts)
-            cut = self.engine.logit_at(cutoff)
-            if start > cut:
-                progress = round(min(1.0, max(0.0, (start - raw) / (start - cut))), 2)
-        else:
-            score = self.engine.passage_score(texts)
-        score = round(score, 3)
-        group = "strong" if score > self.engine.threshold("strict") else "mild" if score > cutoff else "weak" if score >= 0.5 * cutoff else None
+        texts, score, group, progress = self._rescore(stored, p, para, text)
         before = para["hash"]
         with self.lock:
             path = ledger_path(stored["doc_path"], self.home)
@@ -209,6 +203,136 @@ class Api:
             para["text"], para["hash"], para["replaced"] = text, para_hash(text), True
         return 200, {"text": text, "score": score, "clears": score <= cutoff, "group": group, "new_hash": para["hash"],
                      "ledger_id": ledger_id, "progress": progress}
+
+    def _rescore(self, stored: dict, p: dict, para: dict, text: str):
+        """The passage with one paragraph's new text: its texts, score, group (None once below half the cut-off) and how far
+        it has moved toward the cut-off since it was first changed, measured on the raw score (the shown score is flat
+        near the top)."""
+        cutoff = self.engine.threshold(stored["sensitivity"])
+        progress = None
+        if hasattr(self.engine, "passage_both"):
+            start = p.setdefault("start_raw", self.engine.passage_both(p["texts"])[1])  # where the passage began
+        texts = list(p["texts"])
+        texts[para["pos"]] = text
+        if hasattr(self.engine, "passage_both"):
+            score, raw = self.engine.passage_both(texts)
+            cut = self.engine.logit_at(cutoff)
+            if start > cut:
+                progress = round(min(1.0, max(0.0, (start - raw) / (start - cut))), 2)
+        else:
+            score = self.engine.passage_score(texts)
+        score = round(score, 3)
+        group = "strong" if score > self.engine.threshold("strict") else "mild" if score > cutoff else "weak" if score >= 0.5 * cutoff else None
+        return texts, score, group, progress
+
+    # ------------------------------------------------------------ in-context suggestions for a phrase hint
+
+    def _passage_holding(self, stored: dict, word_index: int):
+        for p in stored["passages"].values():
+            for para in p["paragraphs"]:
+                if para.get("word_index") == word_index:
+                    return p, para
+        return None, None
+
+    def phrase_suggest(self, body: dict):
+        """Start writing three versions of the sentence holding a marked phrase; poll with GET."""
+        stored = self.engine.scans.get(body.get("scan_id", ""))
+        if stored is None:
+            return EXPIRED
+        words = stored.get("word_paragraphs") or []
+        i = body.get("word_index")
+        if not isinstance(i, int) or not 0 <= i < len(words) or para_hash(words[i]) != body.get("hash"):
+            return 409, {"error": STALE}
+        text = words[i]
+        start, length = int(body.get("start") or 0), int(body.get("length") or 0)
+        s, e = sentence_span(text, start, start + length)
+        job = {"id": secrets.token_hex(8), "state": "running", "started": time.monotonic(), "scan_id": body["scan_id"],
+               "word_index": i, "hash": body["hash"], "paragraph": text, "span": (s, e), "sentence": text[s:e],
+               "phrase": str(body.get("phrase") or ""), "matched": text[start: start + length], "versions": [], "reason": ""}
+        with self.lock:
+            for old in [k for k, j in self.jobs.items() if job["started"] - j["started"] > 3600]:
+                del self.jobs[old]  # an hour old: the panel has long moved on
+            self.jobs[job["id"]] = job
+        threading.Thread(target=self._write_versions, args=(job, stored), daemon=True, name="phrase-suggest").start()
+        return 200, {"job": job["id"]}
+
+    def _write_versions(self, job: dict, stored: dict) -> None:
+        try:
+            avoid = f'"{job["matched"]}"' if job["matched"].strip() else "the marked phrasing"
+            prompt = sentence_prompt(job["sentence"], job["paragraph"], avoid, self.queue.excerpts)
+            versions = parse_versions(self.queue.factory(0.8)(prompt))
+            own = self.patterns.get(job["phrase"], (None, None))[1]
+            versions = [v for v in versions if v != job["sentence"] and not find_phrases(v, self.patterns, self.phrases)
+                        and not (own and own.search(v))]
+            s, e = job["span"]
+            p, para = self._passage_holding(stored, job["word_index"])
+            graded = []
+            for v in versions:
+                paragraph = job["paragraph"][:s] + v + job["paragraph"][e:]
+                score = toward = raw = None
+                if p is not None and hasattr(self.engine, "passage_both"):
+                    texts = list(p["texts"])
+                    now = self.engine.passage_both(texts)[1]
+                    texts[para["pos"]] = paragraph
+                    score, raw = self.engine.passage_both(texts)
+                    cut = self.engine.logit_at(self.engine.threshold(stored["sensitivity"]))
+                    toward = None if now <= cut else round(min(1.0, max(0.0, (now - raw) / (now - cut))), 2)
+                graded.append({"text": v, "paragraph": paragraph, "toward": toward, "score": None if score is None else round(score, 3), "_raw": raw})
+            if all(g["_raw"] is not None for g in graded):
+                graded.sort(key=lambda g: g["_raw"])
+            for g in graded:
+                g.pop("_raw")
+            update = {"state": "ready", "versions": graded,
+                      "reason": "" if graded else "Every version still used stock phrasing; try again or edit it yourself."}
+        except Exception as exc:  # shown in the panel; the service keeps running
+            update = {"state": "unavailable", "versions": [], "reason": _plain_reason(exc, self.queue.rewriter)}
+        with self.lock:
+            job.update(update, elapsed=round(time.monotonic() - job["started"], 1))
+
+    def phrase_poll(self, q: dict):
+        job = self.jobs.get(q.get("job", ""))
+        if job is None:
+            return 404, {"error": "That suggestion has expired; ask again."}
+        elapsed = job.get("elapsed") if job["state"] != "running" else round(time.monotonic() - job["started"], 1)
+        return 200, {"state": job["state"], "versions": job["versions"], "reason": job["reason"], "sentence": job["sentence"],
+                     "elapsed": elapsed, "rewriter": self.queue.rewriter}
+
+    def phrase_replace(self, body: dict):
+        """Swap a version of the sentence in; logged in the review log as a sentence written by the rewriter."""
+        job = self.jobs.get(body.get("job", ""))
+        stored = self.engine.scans.get(body.get("scan_id", ""))
+        if stored is None:
+            return EXPIRED
+        if job is None or job["state"] != "ready":
+            return 404, {"error": "That suggestion has expired; ask again."}
+        i = body.get("index")
+        if not isinstance(i, int) or not 0 <= i < len(job["versions"]):
+            raise ValueError("That version is no longer available; ask again.")
+        if not stored["doc_path"]:
+            raise ValueError("Save the document first, so the review log knows which file the change belongs to.")
+        words = stored["word_paragraphs"]
+        if para_hash(str(body.get("current_text", ""))) != job["hash"] or para_hash(words[job["word_index"]]) != job["hash"]:
+            return 409, {"error": STALE}
+        version = job["versions"][i]
+        paragraph = version["paragraph"]
+        p, para = self._passage_holding(stored, job["word_index"])
+        out = {"paragraph": paragraph, "new_hash": para_hash(paragraph), "passage_id": None, "score": None, "group": None, "progress": None}
+        with self.lock:
+            path = ledger_path(stored["doc_path"], self.home)
+            from ..remediate import load_ledger
+
+            led = load_ledger(path)
+            ledger_id = stored.get("ledger_ids", {}).get(p["id"], p["id"]) if p is not None else None
+            record_edit(led, "sentence", job["hash"], para_hash(paragraph), self.queue.rewriter, len(version["text"].split()), ledger_id)
+            save_ledger(led, path)
+            if p is not None:
+                texts, score, group, progress = self._rescore(stored, p, para, paragraph)
+                p["texts"], p["score"], p["group"], p["progress"] = texts, score, group or "cleared", progress
+                para["text"], para["hash"] = paragraph, para_hash(paragraph)
+                out.update(passage_id=p["id"], score=score, group=group, progress=progress,
+                           clears=score <= self.engine.threshold(stored["sensitivity"]))
+            words[job["word_index"]] = paragraph  # a second Use finds the paragraph changed, and is refused
+        return 200, out
 
     def decide(self, body: dict):
         """Keep (the author's own writing) or disclose (AI-assisted) a passage, recorded in the review log."""
