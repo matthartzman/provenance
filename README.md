@@ -169,11 +169,13 @@ uv run provenance serve                # leave this running while you use the pa
 | `extract-sent` | Copy only your sent mail out of a big Takeout export, once, so the big file can be deleted | 3 (done) |
 | `import-mail` | Check your sent mail from a Google Takeout MBOX: what is used, what is skipped (local only) | 3 (done) |
 | `sources` | Read every calibration source and report usable words per stratum and what is missing | 3 (done) |
-| `generate-ai` | Make AI-written calibration text from generic topic prompts, with a local Ollama model (`--model`, no key) or the Anthropic API | 3 (done) |
+| `generate-ai` | Make AI-written calibration text from generic topic prompts, with a local Ollama model (`--model`, no key) or the Anthropic API (`--backend anthropic`: uses the saved key, costs API tokens, counted in the usage log) | 3 (done) |
+| `api-key` | Save your Anthropic API key once, typed hidden, encrypted for your Windows account; shared with the add-in (`--status`, `--forget`) | |
 | `inventory` | List every Word file in a folder (dates, words, authors, prose hints) to choose your own writing; runs locally | 3 (done) |
 | `import-other` | Check other people's pre-2022 writing for calibration (stratum E) | 3 (done) |
 | `import-linkedin` | Build the voice profile from your LinkedIn export (own posts only) | 3 |
 | `calibrate` | Fit calibrated scores on your writing, set the 1% threshold, test the milestone gates | 3 (done) |
+| `recalibrate` | Build a candidate calibration and install it only if it keeps every passing check, catches no source of AI text more than 5 points less, and is better; the old one is kept as a dated backup; each run logged (numbers only) in `reports/calibration_log.csv` | ongoing |
 | `scan` | Score every window; with a calibration, also write a commented copy, a ledger and an HTML report (`--sensitivity strict\|balanced\|sensitive`, optional `--second-reader`) | 2, 4 (done) |
 | `rescan` | Re-score only the paragraphs you edited and read your KEEP / AI-ASSISTED replies; updates the ledger and HTML report | 4 (done) |
 | `disclose` | Write the disclosure statement and integrity report (Markdown) from your KEEP / AI-ASSISTED replies | 5 (done) |

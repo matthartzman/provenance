@@ -235,7 +235,7 @@ def generate_ai(
     """Make AI-written calibration text from generic topic prompts. No text of yours is used."""
     import os
 
-    from .aigen import OllamaError, anthropic_completer, build_requests, estimate_output_tokens, generate, ollama_completer, ollama_models
+    from .aigen import OllamaError, build_requests, claude_http_completer, estimate_output_tokens, generate, ollama_completer, ollama_models
 
     if backend not in ("ollama", "anthropic"):
         console.print("[red]FAIL[/red] backend must be ollama or anthropic")
@@ -257,11 +257,15 @@ def generate_ai(
             raise typer.Exit(1)
         where = f"your local Ollama ({host}); nothing leaves your PC"
     else:
+        from .addin import install
+        from .addin.keystore import load_key
+
         model = model or "claude-sonnet-5-5"
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            console.print("[red]FAIL[/red] set ANTHROPIC_API_KEY first (and run `uv sync --extra api`)")
+        key = load_key(install.ADDIN_HOME) or os.environ.get("ANTHROPIC_API_KEY")
+        if not key:
+            console.print("[red]FAIL[/red] no Anthropic API key yet: run `uv run provenance api-key` and paste it once")
             raise typer.Exit(1)
-        where = "the Anthropic API (generic topic prompts only)"
+        where = "the Anthropic API (generic topic prompts only; costs API tokens, counted on this PC)"
     reqs = build_requests(count, seed)
     console.print(
         f"{count} samples from {model} via {where}: about {estimate_output_tokens(reqs):,} tokens of output, "
@@ -269,11 +273,13 @@ def generate_ai(
     )
     if not yes and not typer.confirm("Continue?"):
         raise typer.Exit(0)
-    try:
-        complete = ollama_completer(model, host, timeout=timeout) if backend == "ollama" else anthropic_completer(model)
-    except ImportError:
-        console.print("[red]FAIL[/red] run `uv sync --extra api` to install the Anthropic library")
-        raise typer.Exit(1)
+    if backend == "ollama":
+        complete = ollama_completer(model, host, timeout=timeout)
+    else:
+        from .addin.usage import record_usage
+
+        complete = claude_http_completer(model, key, timeout=timeout,
+                                         on_usage=lambda m, u: record_usage(install.ADDIN_HOME, m, u, "calibration samples"))
     try:
         with console.status("Generating (one sample at a time)...") as status:
             written = generate(folder, count, complete, model, seed, progress=lambda i, n: status.update(f"Generating sample {i + 1} of {n} with {model}..."))
@@ -284,6 +290,68 @@ def generate_ai(
         f"[green]Saved {len(written)} files[/green] and manifest.csv in {folder}. For a mix of generators, run it again "
         "with a different --model and --seed. To model lightly edited AI text, edit a few files and set edit_level to light."
     )
+
+
+@app.command()
+def recalibrate(
+    sources: Path = typer.Argument(Path("calibration/sources.yaml"), help="Your sources list."),
+    installed: Path = typer.Option(Path("calibration/model.json"), help="The calibration in use."),
+    max_per_stratum: int = typer.Option(300, help="As for calibrate; 300 matches the installed calibration."),
+) -> None:
+    """Build a candidate calibration and install it only if it is better and loses nothing (see recalibrate.py)."""
+    import json
+
+    from .recalibrate import append_log, install_if_better, log_row, summary
+
+    current = json.loads(installed.read_text(encoding="utf-8")) if installed.exists() else {}
+    candidate = installed.with_name("model_candidate.json")
+    try:
+        calibrate(sources=sources, model=current.get("surprisal_model") or "Qwen/Qwen2.5-0.5B", no_model=False,
+                  out=candidate, cache=installed.with_name("feature_cache.jsonl"), folds=5,
+                  max_per_stratum=max_per_stratum, seed=0, window_words=int(current.get("window_words") or 300))
+    except typer.Exit:
+        pass  # calibrate stops with an error when a check fails; the candidate is still written and compared here
+    if not candidate.exists():
+        console.print("[red]FAIL[/red] no candidate was built; see the messages above")
+        raise typer.Exit(1)
+    ok, why, backup = install_if_better(installed, candidate)
+    s = summary(json.loads(installed.read_text(encoding="utf-8")) if ok else json.loads(candidate.read_text(encoding="utf-8")))
+    log = installed.parent.parent / "reports" / "calibration_log.csv"
+    append_log(log, log_row(s, ok, why))
+    if ok:
+        console.print(f"[green]Installed[/green] the new calibration: {' '.join(why)}." + (f" The old one is kept as {backup}." if backup else ""))
+        console.print("Restart the add-in service and Rescan to use it.")
+    else:
+        console.print(f"[yellow]Kept[/yellow] the installed calibration: {' '.join(why)}. The candidate is in {candidate}.")
+    console.print(f"Logged in {log} (numbers only).")
+
+
+@app.command("api-key")
+def api_key(
+    status: bool = typer.Option(False, "--status", help="Say whether a key is saved, and its last four characters."),
+    forget: bool = typer.Option(False, "--forget", help="Delete the saved key."),
+) -> None:
+    """Save your Anthropic API key once, typed hidden; kept encrypted for your Windows account (the add-in uses it too)."""
+    from .addin import install
+    from .addin.keystore import can_store, forget_key, load_key, save_key
+
+    if forget:
+        forget_key(install.ADDIN_HOME)
+        console.print("Saved key deleted.")
+        return
+    if status:
+        key = load_key(install.ADDIN_HOME)
+        console.print(f"A key is saved, ending {key[-4:]}." if key else "No key is saved.")
+        return
+    if not can_store():
+        console.print("[red]FAIL[/red] keys are kept with Windows' own encryption; set ANTHROPIC_API_KEY instead")
+        raise typer.Exit(1)
+    key = typer.prompt("Paste your Anthropic API key (it will not show)", hide_input=True).strip()
+    if any(c.isspace() for c in key) or len(key) < 20:
+        console.print("[red]FAIL[/red] that does not look like an Anthropic API key")
+        raise typer.Exit(1)
+    save_key(install.ADDIN_HOME, key)
+    console.print(f"[green]Saved[/green] the key ending {key[-4:]}, encrypted for your Windows account. You will not be asked again unless it changes.")
 
 
 @app.command("split-ai")
