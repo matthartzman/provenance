@@ -218,3 +218,14 @@ export function alternativeLine(a) {
   const counts = `${a.own_per_10k} per 10,000 words in your writing, ${a.ai_per_10k} in the AI samples`;
   return `${a.grade === "yours" ? "sounds like you" : "neutral"}: ${counts}`;
 }
+
+// An in-context version of a sentence: graded by how far it moves the flagged passage holding it.
+export function contextLabel(v) {
+  if (v.toward == null) return "not in a flagged passage, so not graded";
+  if (v.toward <= 0) return "does not move the passage's score";
+  return `moves the passage ${pct(v.toward)} of the way to the cut-off`;
+}
+
+export function contextWaitText(job) {
+  return `Writing three versions of this sentence with ${job.rewriter} · ${clockText(job.elapsed || 0)}`;
+}

@@ -128,6 +128,10 @@ uses it less than once per 10,000 words and the AI samples use it at least twice
 more common it is in the AI samples.
 **Replace** swaps a rewrite in and records it in the review log (save the document first). To write the disclosure
 from that log, run `uv run provenance disclose <the .docx> --addin`; it names those passages.
+Each phrase hint offers plainer options from `data/alternatives.yaml` (edit it to add your own words), on the Word
+card and in the panel, graded by how often you and the AI samples use them; options twice as common in the AI samples
+are never offered. These swaps are not logged. **Suggest in context** asks the rewriter for three versions of the
+sentence, graded by how far each moves its passage toward the cut-off; a version you use is logged and disclosed.
 **Keep: my own writing** and **Declare AI-assisted** record your answer for a passage in the same log, so the report
 can be ready without rewriting everything; **Dismiss** only hides the underline.
 
