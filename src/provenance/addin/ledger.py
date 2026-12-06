@@ -115,3 +115,18 @@ def record_replace(led: dict, ledger_id: str, before_hash: str, after_hash: str,
             **({} if words is None else {"words": words}),  # the length of the text swapped in, for the disclosure
         }
     )
+
+
+DECISIONS = {"keep": "kept", "disclose": "disclosed"}
+
+
+def record_decision(led: dict, ledger_id: str, decision: str) -> str:
+    """The author's answer from the panel: keep (their own writing) or disclose (AI-assisted). The latest answer stands."""
+    if decision not in DECISIONS:
+        raise ValueError("Choose Keep or Declare AI-assisted.")
+    item = find(led, ledger_id)
+    if item is None:
+        raise KeyError(ledger_id)
+    item["status"] = DECISIONS[decision]
+    item.setdefault("history", []).append({"when": _now(), "event": f"add-in: {decision}"})
+    return item["status"]

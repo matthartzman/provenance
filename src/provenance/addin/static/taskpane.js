@@ -1,6 +1,6 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, noRewriteText, phraseLine, progressLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  CARD_TITLE, GROUP_TITLE, decisionText, noRewriteText, phraseLine, progressLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
   replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
@@ -181,7 +181,8 @@ async function mark(hashes) {
       const { passage } = entry;
       if (!(passage.group in GROUP_TITLE)) continue;
       if (entry.para.key === false) continue;  // part of the passage, but not what drives its score
-      if (entry.para.replaced) continue;  // already swapped for a suggestion: the other marked paragraphs are what is left
+      if (entry.para.replaced) continue;
+      if (passage.decision) continue;  // the author answered for this passage: kept or declared  // already swapped for a suggestion: the other marked paragraphs are what is left
       if (!underlined(S.filter, passage.group)) continue;  // only the group button selected is underlined
       const p = await locate(ps.items, entry);
       if (!p) continue;  // its text changed in Word since the scan: no mark rather than a wrong one
@@ -310,7 +311,7 @@ function renderList() {
     const excerpt = first ? first.text.slice(0, 140) + (first.text.length > 140 ? "..." : "") : "(could not be found in Word)";
     const cleared = p.group === "cleared";
     return `<div class="item ${esc(p.group)}" data-hash="${esc(first?.hash || "")}">
-      <span class="meta">${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(numberLine(p))}${p.section ? " · " + esc(p.section) : ""}${pinpointSummary(p) ? " · " + esc(pinpointSummary(p)) : ""}</span>
+      <span class="meta">${p.decision === "kept" ? "Kept · " : p.decision === "disclosed" ? "Declared AI-assisted · " : ""}${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(numberLine(p))}${p.section ? " · " + esc(p.section) : ""}${pinpointSummary(p) ? " · " + esc(pinpointSummary(p)) : ""}</span>
       <span class="excerpt">${esc(excerpt)}</span></div>`;
   }).join("") || `<p class="muted">Nothing in this group.</p>`;
 }
@@ -336,6 +337,8 @@ function renderDetail(hash) {
   let body = "";
   if (passage.group === "cleared") {
     body = `<p>This passage now scores below the cut-off. Lower on this detector only.</p>`;
+  } else if (passage.decision) {
+    body = `<p class="muted">${esc(decisionText(passage.decision))} You can change your answer below.</p>`;
   } else if (entry.para.replaced) {
     body = `<p class="muted">You replaced this paragraph with a suggested rewrite. To lower the passage further, rewrite another marked paragraph.</p>`;
   } else if (!s || s.state === "unknown") {
@@ -366,7 +369,10 @@ function renderDetail(hash) {
     ${passage.tip ? `<div class="tip"><b>Edit it yourself:</b> ${esc(passage.tip)}</div>` : ""}
     ${phrasesIn(entry.para) ? `<div class="reason">Phrasing common in AI text here: ${phrasesIn(entry.para)}</div>` : ""}
     <div id="detail-msg"></div>
-    <div class="detail-actions"><button id="dismiss">Dismiss</button></div>`;
+    <div class="detail-actions">
+      <button id="keep" title="Your own writing: recorded, and listed as kept in the disclosure report">Keep: my own writing</button>
+      <button id="declare" title="Written with an AI tool: recorded, and listed as AI-assisted in the disclosure report">Declare AI-assisted</button>
+      <button id="dismiss" title="Hide the underline for now; nothing is recorded">Dismiss</button></div>`;
   if (s && (s.state === "pending" || s.state === "running")) setTimeout(() => S.current === hash && refreshSuggestion(hash, true), 5000);
 }
 
@@ -455,6 +461,21 @@ async function replace(hash, index) {
       await ctx.sync();
       await afterReplace(hash, entry, res);
     });
+  } catch (e) {
+    detailMessage(e.message);
+  }
+}
+
+async function decide(hash, decision) {
+  const entry = S.byHash.get(hash);
+  if (!entry || !S.scan) return;
+  if (!Office.context.document.url) { detailMessage("Save the document first, so the review log knows which file the answer belongs to."); return; }
+  try {
+    const res = await api("/decide", { scan_id: S.scan.scan_id, passage_id: entry.passage.id, decision });
+    entry.passage.decision = res.status;
+    await removeMarks(entry.passage.paragraphs.map((x) => x.hash), false);
+    renderAll();
+    detailMessage(decisionText(res.status), "muted");
   } catch (e) {
     detailMessage(e.message);
   }
@@ -635,6 +656,7 @@ function wire() {
       startPolling();  // a Weak paragraph joins the queue: keep its timer running
       return refreshSuggestion(S.current, true);
     }
+    if (t.id === "keep" || t.id === "declare") return decide(S.current, t.id === "keep" ? "keep" : "disclose");
     if (t.id === "dismiss") {
       const h = S.current;
       S.dismissed.add(h);

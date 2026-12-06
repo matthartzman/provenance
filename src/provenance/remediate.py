@@ -665,8 +665,10 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
         if f.get("status") == "replaced":
             by_status.setdefault("replaced", []).append(f)
     replaced = by_status.get("replaced", [])
-    rewriters = sorted({h["rewriter"] for f in replaced for h in f.get("history", []) if h.get("event") == "replaced" and h.get("rewriter")})
-    swaps = [h for f in replaced for h in f.get("history", []) if h.get("event") == "replaced" and h.get("after_hash") != h.get("before_hash")]
+    # every swap counts, whatever the passage's status now: one kept or declared after a Replace still holds that text
+    everything = ledger["flags"] + ledger.get("uncertain", [])
+    rewriters = sorted({h["rewriter"] for f in everything for h in f.get("history", []) if h.get("event") == "replaced" and h.get("rewriter")})
+    swaps = [h for f in everything for h in f.get("history", []) if h.get("event") == "replaced" and h.get("after_hash") != h.get("before_hash")]
     redone = {h.get("before_hash") for h in swaps}
     swaps = [h for h in swaps if h.get("after_hash") not in redone]  # a paragraph replaced again counts once, as it is now
     swapped_words = sum(h["words"] for h in swaps) if swaps and all("words" in h for h in swaps) else None
@@ -688,12 +690,12 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
             f"Portions of this manuscript were written with the assistance of an AI tool: {len(by_status['disclosed'])} passage(s), "
             f"about {ai_words:,} words{pct}, listed below. The author reviewed and edited them. The author states that all other text is their own work."
         )
-    if replaced:
+    if swaps:
         lines.append(
             f"{len(swaps)} paragraph(s){'' if swapped_words is None else f', about {swapped_words:,} words,'} contain text swapped in from a "
             f"suggested rewrite produced by an AI tool ({', '.join(rewriters) or 'rewriter not recorded'}); the author chose each one."
         )
-    if not by_status.get("disclosed") and not replaced:
+    if not by_status.get("disclosed") and not swaps:
         lines.append("The author states that this manuscript is their own work and that no passages were written with the assistance of an AI tool.")
     elif not by_status.get("disclosed"):
         lines.append("The author states that all other text is their own work.")
@@ -728,8 +730,8 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
         "- 'Kept' and 'declared AI-assisted' are the author's own statements, recorded from their replies in the Word comments.",
         f"- Calibration: made {cal.get('created') or ledger.get('calibration_created') or 'unknown'}; "
         + ("it passed all its quality gates." if cal.get("gates_passed") else "it did not pass all its quality gates, so scores are indicative only."),
-        ("- The Word add-in's Replace swapped the rewrites listed above into the manuscript, each at the author's click. "
-         "Nothing else in the text was changed by the tool." if replaced else
+        ("- The Word add-in's Replace swapped the rewrites counted above into the manuscript, each at the author's click. "
+         "Nothing else in the text was changed by the tool." if swaps else
          "- The tool changes no text of the manuscript. It adds comments and highlights to a copy."),
         "",
     ]

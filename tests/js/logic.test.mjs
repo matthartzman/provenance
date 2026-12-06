@@ -174,3 +174,10 @@ test("after a Replace, say how far the passage moved when the shown score cannot
   assert.equal(progressLine({ progress: 0.5 }), "Your replacements so far have moved this passage 50% of the way to the cut-off.");
   assert.equal(progressLine({}), "");
 });
+
+test("a passage the author answered says so, in the list and in the detail", async () => {
+  const { decisionText } = await import("../../src/provenance/addin/static/logic.mjs");
+  assert.equal(decisionText("kept"), "Kept: you said this is your own writing. Recorded in the review log.");
+  assert.equal(decisionText("disclosed"), "Declared AI-assisted. The disclosure report will list it. Recorded in the review log.");
+  assert.equal(decisionText(undefined), "");
+});

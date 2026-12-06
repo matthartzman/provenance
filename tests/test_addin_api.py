@@ -253,3 +253,29 @@ def test_scan_returns_phrase_marks_with_offsets_in_word_paragraphs(service, book
     hit = [h for h in out["phrases"] if h["phrase"] == "delve"]
     assert hit and hit[-1]["word_index"] == len(word) - 1 and (hit[-1]["start"], hit[-1]["length"]) == (8, 5)
     assert hit[-1]["ratio"] == 16.7 and hit[-1]["hash"]
+
+
+def test_keep_and_declare_are_recorded_and_remembered_on_rescan(service, book_docx):
+    base, api, eng, queue, home = service
+    status, out = _scan(base, book_docx)
+    p = out["passages"][0]
+    status, res = call(base + "/decide", {"scan_id": out["scan_id"], "passage_id": p["id"], "decision": "keep"})
+    assert status == 200 and res["status"] == "kept"
+    led = load_ledger(ledger_path("C:/books/draft.docx", home))
+    f = next(f for f in led["flags"] if f["id"] == res["ledger_id"])
+    assert f["status"] == "kept" and f["history"][-1]["event"] == "add-in: keep"
+    status, res = call(base + "/decide", {"scan_id": out["scan_id"], "passage_id": p["id"], "decision": "disclose"})
+    assert status == 200 and res["status"] == "disclosed"  # the author changed their mind: the latest answer stands
+    status, again = _scan(base, book_docx)
+    assert again["passages"][0]["decision"] == "disclosed"
+
+
+def test_decide_refuses_an_unknown_answer_and_an_unsaved_document(service, book_docx):
+    base, api, eng, queue, home = service
+    status, out = _scan(base, book_docx)
+    p = out["passages"][0]
+    status, res = call(base + "/decide", {"scan_id": out["scan_id"], "passage_id": p["id"], "decision": "maybe"})
+    assert status == 400
+    status, out = _scan(base, book_docx, doc_path="")
+    status, res = call(base + "/decide", {"scan_id": out["scan_id"], "passage_id": out["passages"][0]["id"], "decision": "keep"})
+    assert status == 400 and "Save the document" in res["error"]

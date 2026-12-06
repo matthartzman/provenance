@@ -203,3 +203,10 @@ export function replacedText(res, before) {
 export function progressLine(passage) {
   return passage.progress == null ? "" : `Your replacements so far have moved this passage ${pct(passage.progress)} of the way to the cut-off.`;
 }
+
+// The author's answer on a passage, as the panel shows it.
+export function decisionText(status) {
+  if (status === "kept") return "Kept: you said this is your own writing. Recorded in the review log.";
+  if (status === "disclosed") return "Declared AI-assisted. The disclosure report will list it. Recorded in the review log.";
+  return "";
+}
