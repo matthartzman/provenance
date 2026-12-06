@@ -55,3 +55,7 @@ footer { display: flex; gap: 8px; margin-top: 14px; }
 .goto { cursor: pointer; }
 .goto:hover { background: #f5f9fc; }
 .confirm { border: 1px solid #f0d58c; border-radius: 6px; padding: 8px; margin: 8px 0; }
+/* Progress stands apart from actions: bold head, blue bar on the left. */
+.progress-msg { background: #eef4fb; border-left: 3px solid #2b6cb0; padding: 6px 8px; border-radius: 4px; margin: 6px 0; font-size: 12px; }
+.progress-msg b { display: block; font-size: 13px; color: #1d4e89; }
+.waiting { font-weight: 600; }

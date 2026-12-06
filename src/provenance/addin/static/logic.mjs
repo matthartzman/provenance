@@ -158,15 +158,47 @@ export function pinpointText(para, passage) {
     : `Leaving this paragraph out would move the passage only ${pct(para.toward)} of the way to the cut-off: rewrite the marked paragraphs first.`;
 }
 
-export function rewriteTimerText(p) {
-  if (!p.total) return "";
-  if (p.ready >= p.total) return `Suggestions: all ${p.total} paragraphs ready${p.elapsed != null ? ` (took ${clockText(p.elapsed)})` : ""} · ${p.rewriter}`;
-  if (p.elapsed == null) return `Suggestions: ${p.ready} of ${p.total} paragraphs ready · starting · ${p.rewriter}`;
-  const label = `Suggestions ${p.ready} of ${p.total} paragraphs (${p.rewriter})`;
-  if (!p.seconds_per_paragraph && p.running_for != null) {  // nothing timed yet: show the work in hand rather than a frozen bar
-    return `${label}: writing paragraph ${p.ready + 1} for ${clockText(p.running_for)} · ${clockText(p.elapsed)} elapsed · time left shows once a paragraph has been timed`;
+// The rewrite queue's progress: a bold head, the detail, and what the author can do meanwhile.
+export function rewriteProgress(p) {
+  if (!p.total) return null;
+  if (p.ready >= p.total) {
+    return { head: "", detail: `Suggested rewrites ready for all ${p.total} paragraphs${p.elapsed != null ? ` (took ${clockText(p.elapsed)}, ${p.rewriter})` : ` (${p.rewriter})`}.`, hint: "", done: true };
   }
-  return timerText(label, rewriteEstimate(p), p.elapsed);
+  const head = `Writing suggested rewrites – ${p.ready} of ${p.total} paragraphs ready`;
+  const hint = "No need to wait: open a passage below to edit it yourself, Keep it or Declare it, or work through the blue phrase hints. Each paragraph's rewrites appear as soon as they are ready.";
+  let detail;
+  if (p.elapsed == null) detail = `${p.rewriter} · starting`;
+  else if (!p.seconds_per_paragraph && p.running_for != null) {  // nothing timed yet: show the work in hand rather than a frozen bar
+    const one = Math.abs(p.elapsed - p.running_for) < 5;  // the same clock twice says nothing more
+    detail = `${p.rewriter} · writing paragraph ${p.ready + 1}${one ? "" : ` for ${clockText(p.running_for)}`} · ${clockText(p.elapsed)} elapsed · time left shows once a paragraph has been timed`;
+  } else {
+    const est = rewriteEstimate(p);
+    detail = `${p.rewriter} · ${est.percent}% · ${clockText(p.elapsed)} elapsed · ${leftText(est.remaining)}`;
+  }
+  return { head, detail, hint, done: false };
+}
+
+// The scan's three steps as the author sees them: Scanning (sending, reading, scoring), Analyzing (which paragraphs
+// drive each flag), Loading (style examples, then the underlines in Word).
+export function scanStep(sp, est, sentFor = 0) {
+  const step1 = "Scanning – Step 1 of 3", step2 = "Analyzing – Step 2 of 3", step3 = "Loading – Step 3 of 3";
+  const phase = sp?.phase;
+  if (phase === "reading") return { head: step1, detail: `reading the document · ${clockText(sp.elapsed)} elapsed` };
+  if (phase === "scoring") return { head: step1, detail: `${sp.done} of ${sp.total} stretches · ${est.percent}% · ${clockText(sp.elapsed)} elapsed · ${leftText(est.remaining)}` };
+  if (phase === "pinpointing") return { head: step2, detail: `finding which paragraphs drive each flag: ${sp.done} of ${sp.total} · ${est.percent}% · ${clockText(sp.elapsed)} elapsed · ${leftText(est.remaining)}` };
+  if (phase === "finishing") return { head: step3, detail: `loading your style examples (first scan only) · ${clockText(sp.elapsed)} elapsed` };
+  if (phase === "marking") return { head: step3, detail: "underlining the findings in Word" };
+  return { head: step1, detail: `sending the document to the service on this PC · ${clockText(sentFor)}` };
+}
+
+// After a scan: how long it took, which scan this is, and how passages relate to the paragraphs that get rewrites.
+export function scanSummary(passages, seconds, count) {
+  const lead = `Scan ${count} took ${clockText(seconds)}`;
+  if (!passages.length) return `${lead}: nothing flagged.`;
+  const marked = passages.filter((p) => p.group === "strong" || p.group === "mild")
+    .reduce((n, p) => n + p.paragraphs.filter((x) => x.key !== false).length, 0);
+  const flagged = `${passages.length} passage${passages.length === 1 ? "" : "s"} flagged`;
+  return `${lead}: ${flagged}. Rewrites are written for their ${marked} marked paragraph${marked === 1 ? "" : "s"} in Strong and Mild passages; Weak ones on request.`;
 }
 
 export function noRewriteText(passage) {

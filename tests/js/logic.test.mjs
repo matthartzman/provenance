@@ -117,19 +117,44 @@ test("pinpointing estimates from its own phase and says plainly which paragraphs
   assert.equal(pinpointText({ key: true, drop: null, without: null }, passage), "");
 });
 
-import { noRewriteText, rewriteTimerText } from "../../src/provenance/addin/static/logic.mjs";
+import { noRewriteText, rewriteProgress, scanStep, scanSummary } from "../../src/provenance/addin/static/logic.mjs";
 
-test("the suggestions line says what is happening even before a paragraph has been timed", () => {
+test("the rewrite progress says what is happening and what to do meanwhile", () => {
   const p = { ready: 3, total: 9, rewriter: "gemma4:latest" };
-  assert.equal(rewriteTimerText({ ...p, elapsed: 273, seconds_per_paragraph: null, running_for: 231 }),
-    "Suggestions 3 of 9 paragraphs (gemma4:latest): writing paragraph 4 for 3:51 · 4:33 elapsed · time left shows once a paragraph has been timed");
-  assert.equal(rewriteTimerText({ ...p, elapsed: 273, seconds_per_paragraph: 240, running_for: 60 }),
-    "Suggestions 3 of 9 paragraphs (gemma4:latest): 36% · 4:33 elapsed · about 23 min left");
-  assert.equal(rewriteTimerText({ ...p, ready: 9, elapsed: 2000, seconds_per_paragraph: 240, running_for: null }),
-    "Suggestions: all 9 paragraphs ready (took 33:20) · gemma4:latest");
-  assert.equal(rewriteTimerText({ ...p, elapsed: null, seconds_per_paragraph: null, running_for: null }),
-    "Suggestions: 3 of 9 paragraphs ready · starting · gemma4:latest");
-  assert.equal(rewriteTimerText({ ready: 0, total: 0 }), "");
+  let r = rewriteProgress({ ...p, elapsed: 273, seconds_per_paragraph: null, running_for: 231 });
+  assert.equal(r.head, "Writing suggested rewrites – 3 of 9 paragraphs ready");
+  assert.equal(r.detail, "gemma4:latest · writing paragraph 4 for 3:51 · 4:33 elapsed · time left shows once a paragraph has been timed");
+  assert.match(r.hint, /No need to wait/);
+  r = rewriteProgress({ ready: 5, total: 7, rewriter: "qwen2.5:7b", elapsed: 37, seconds_per_paragraph: null, running_for: 37 });
+  assert.equal(r.detail, "qwen2.5:7b · writing paragraph 6 · 0:37 elapsed · time left shows once a paragraph has been timed");  // one clock, not two
+  r = rewriteProgress({ ...p, elapsed: 273, seconds_per_paragraph: 240, running_for: 60 });
+  assert.equal(r.detail, "gemma4:latest · 36% · 4:33 elapsed · about 23 min left");
+  r = rewriteProgress({ ...p, ready: 9, elapsed: 2000, seconds_per_paragraph: 240, running_for: null });
+  assert.deepEqual(r, { head: "", detail: "Suggested rewrites ready for all 9 paragraphs (took 33:20, gemma4:latest).", hint: "", done: true });
+  r = rewriteProgress({ ...p, elapsed: null, seconds_per_paragraph: null, running_for: null });
+  assert.equal(r.detail, "gemma4:latest · starting");
+  assert.equal(rewriteProgress({ ready: 0, total: 0 }), null);
+});
+
+test("scan steps are numbered 1 to 3", () => {
+  assert.deepEqual(scanStep(null, null, 3), { head: "Scanning – Step 1 of 3", detail: "sending the document to the service on this PC · 0:03" });
+  assert.equal(scanStep({ phase: "reading", elapsed: 5 }).head, "Scanning – Step 1 of 3");
+  assert.deepEqual(scanStep({ phase: "scoring", done: 12, total: 40, elapsed: 21 }, { percent: 30, remaining: 50 }),
+    { head: "Scanning – Step 1 of 3", detail: "12 of 40 stretches · 30% · 0:21 elapsed · under a minute left" });
+  assert.equal(scanStep({ phase: "pinpointing", done: 3, total: 8, elapsed: 30 }, { percent: 37, remaining: 90 }).head, "Analyzing – Step 2 of 3");
+  assert.equal(scanStep({ phase: "finishing", elapsed: 40 }).head, "Loading – Step 3 of 3");
+  assert.deepEqual(scanStep({ phase: "marking" }), { head: "Loading – Step 3 of 3", detail: "underlining the findings in Word" });
+});
+
+test("the scan summary counts passages and the paragraphs that get rewrites", () => {
+  const passages = [
+    { group: "strong", paragraphs: [{ key: true }, { key: false }, { key: true }] },
+    { group: "mild", paragraphs: [{ key: true }] },
+    { group: "weak", paragraphs: [{ key: true }, { key: true }] },
+  ];
+  assert.equal(scanSummary(passages, 102, 2),
+    "Scan 2 took 1:42: 3 passages flagged. Rewrites are written for their 3 marked paragraphs in Strong and Mild passages; Weak ones on request.");
+  assert.equal(scanSummary([], 40, 1), "Scan 1 took 0:40: nothing flagged.");
 });
 
 test("when no draft lowered the score, say why instead of pointing at the tip again", () => {

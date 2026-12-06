@@ -20,7 +20,9 @@
   </div>
   <div id="status" class="muted">Not scanned yet.</div>
   <div id="scan-bar" class="bar" hidden><div></div></div>
-  <div id="warning" class="warning" hidden></div>
+  <div id="progress" hidden></div>
+  <div id="rewrite-bar" class="bar" hidden><div></div></div>
+  <div id="progress-hint" class="muted" hidden></div>
 </header>
 
 <section id="groups" hidden>
@@ -30,8 +32,8 @@
   <button class="group weak" data-group="weak"><span class="name">Weak</span><span class="range" id="range-weak"></span><span class="count" id="count-weak"></span></button>
   <button class="group phrases" data-group="phrases"><span class="name">Phrasing common in AI text</span><span class="count" id="count-phrases"></span></button>
   <div id="tables" class="muted"></div>
-  <div id="progress" class="muted"></div>
-  <div id="rewrite-bar" class="bar" hidden><div></div></div>
+  <div class="muted">A passage is about 300 words that reads like AI text. Within it, the marked paragraphs are the ones
+    driving its score; those get suggested rewrites.</div>
 </section>
 
 <section id="detail" hidden></section>
