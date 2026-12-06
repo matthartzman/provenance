@@ -147,7 +147,7 @@ uv run provenance serve                # leave this running while you use the pa
   Choosing Claude asks you to confirm its caveats first: the text you ask to rewrite (and, if ticked, your style
   excerpts) is sent to Anthropic, and every request uses API tokens billed to your account. The add-in
   counts each request's tokens (model, time and token counts only, never text) in
-  `%USERPROFILE%\.provenanceddin\claude_usage.jsonl`, and Settings shows the totals, so the cost can be estimated. The first time, it also asks for your Anthropic API
+  `%USERPROFILE%\.provenance\addin\claude_usage.jsonl`, and Settings shows the totals, so the cost can be estimated. The first time, it also asks for your Anthropic API
   key. The key is kept encrypted for your Windows account (`%USERPROFILE%\.provenance\addin\anthropic.key`, Windows
   data protection), and you are asked for it again only if Anthropic refuses it or you choose **Change key**. Claude
   is never switched on when the service starts.
