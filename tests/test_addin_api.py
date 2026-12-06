@@ -129,3 +129,20 @@ def test_a_bad_request_gets_a_plain_message(service):
     base = service[0]
     status, out = call(base + "/scan", {"paragraphs": [], "sensitivity": "loud"})
     assert status == 400 and out["error"]
+
+
+def test_first_scan_waits_for_the_style_examples(service, book_docx):
+    base, api, eng, queue, _ = service
+    import threading, time
+
+    api.samples = None
+
+    def slow():
+        time.sleep(0.5)
+        from provenance.corpus import Sample
+        api.samples = [Sample("A", "x", 2015, "An old note about fixing the gate before winter came.", 10)]
+
+    api._loader = threading.Thread(target=slow)
+    api._loader.start()
+    status, out = _scan(base, book_docx)
+    assert status == 200 and out["excerpts_ready"] is True and queue.excerpts

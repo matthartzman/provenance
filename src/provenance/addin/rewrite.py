@@ -75,6 +75,7 @@ def rewrite_prompt(paragraph: str, excerpts: list[str]) -> str:
             "Match the voice of these excerpts by the same author (do not copy their content):\n\n"
             + "\n\n---\n\n".join(excerpts)
         )
+    parts.append(f"Keep it about the same length as the passage ({len(paragraph.split())} words).")
     parts.append("PASSAGE:\n" + paragraph)
     return "\n\n".join(parts)
 

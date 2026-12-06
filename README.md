@@ -114,6 +114,33 @@ Only flagged passages are sent, never the rest of the manuscript. The tool says 
 asks first (`--yes` skips the question). If the key, package or network fails, it says so and the comments keep the built-in
 fix options. Without the option nothing leaves your PC. `--suggest-rewrites <ollama model>` is the fully local alternative.
 
+## Word add-in (review inside Word)
+
+A panel in Word scans the open document with the same calibrated detector and underlines passages that resemble AI
+text in three groups: **Strong** (above the strict cut-off), **Mild** (above your chosen setting) and **Weak** (worth a
+look, not flagged). Each passage shows "N× more common in AI text than in your writing", worked out from the
+calibration (recalibrate once to get the figure; older calibrations show the score only). Clicking an underline, or
+moving the cursor into a marked paragraph, shows up to two rewrites in your style and one edit to make yourself;
+**Replace** swaps a rewrite in and records it in the review log, and `disclose` then names those passages.
+
+```powershell
+uv sync --extra addin --extra ml
+uv run provenance addin-install        # once: Windows asks you to trust a local certificate (choose Yes)
+uv run provenance serve                # leave this running while you use the panel
+# restart Word, then Home > AI text review > Scan
+```
+
+- Runs on this PC. Rewrites come from a local Ollama model (`gemma4:latest` by default, changeable in the panel's
+  Settings). Claude can write them instead only if you switch it on in Settings, after a notice; then the flagged
+  paragraphs (and, if ticked, your style excerpts) are sent to Anthropic.
+- Style examples are short excerpts of your own writing dated before 2022, taken from `calibration/sources.yaml`.
+- A rewrite is offered only if it lowers its passage's score; it says whether it clears the flag. **Lower on this
+  detector only**: other detectors may still flag it.
+- Scores are per passage of about 300 words, not per sentence. Replace is turned off for paragraphs with footnotes,
+  comments, fields or citations, links, content controls or tracked changes (it would delete them).
+- The underlines are not saved in your file. Windows Word desktop (Microsoft 365) only. `addin-uninstall` removes it.
+- The add-in's certificate, settings, cache and review logs live in `%USERPROFILE%\.provenance\addin`.
+
 ## Commands
 
 | Command | Purpose | Milestone |
@@ -133,6 +160,8 @@ fix options. Without the option nothing leaves your PC. `--suggest-rewrites <oll
 | `rescan` | Re-score only the paragraphs you edited and read your KEEP / AI-ASSISTED replies; updates the ledger and HTML report | 4 (done) |
 | `disclose` | Write the disclosure statement and integrity report (Markdown) from your KEEP / AI-ASSISTED replies | 5 (done) |
 | `check-ready` | Fail while any flag is unresolved or any edited flagged passage has not been re-scored | 5 (done) |
+| `addin-install` / `addin-uninstall` | Set up (or remove) the Word add-in: local certificate and add-in entry | add-in |
+| `serve` | Run the local service the Word add-in talks to (`--no-detector` serves the panel files only) | add-in |
 
 ## Layout
 
