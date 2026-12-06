@@ -352,3 +352,33 @@ def test_suggest_in_context_refuses_a_paragraph_changed_since_the_scan(service, 
     status, out = _scan(base, book_docx)
     status, res = call(base + "/phrase-suggest", {"scan_id": out["scan_id"], "word_index": 0, "hash": "not-it", "start": 0, "length": 3, "phrase": "x"})
     assert status == 409
+
+
+def test_model_descriptors_say_speed_and_strength():
+    from provenance.addin.api import model_descriptors
+    assert model_descriptors("tiny:1b", 1.3e9, "1.2B") == ["fastest", "weaker"]
+    assert model_descriptors("qwen2.5:7b", 4.7e9, "7.6B") == ["fast", "moderate"]
+    assert model_descriptors("phi4:latest", 9.1e9, "14.7B") == ["slowest", "stronger"]
+    assert model_descriptors("qwen2.5-coder:latest", 4.7e9, "7.6B") == ["fast", "moderate", "made for code, not prose"]
+    assert model_descriptors("odd:model", 0, "") == []
+
+
+def test_models_lists_installed_ones_with_descriptors(service):
+    base, api, *_ = service
+    api.model_lister = lambda: [{"name": "qwen2.5:7b", "size": 4.7e9, "parameter_size": "7.6B"},
+                                {"name": "phi4:latest", "size": 9.1e9, "parameter_size": "14.7B"}]
+    status, out = call(base + "/models")
+    assert status == 200 and out["current"] == "fake-model"
+    assert [m["name"] for m in out["models"]] == ["qwen2.5:7b", "phi4:latest"]
+    assert out["models"][0]["label"] == "qwen2.5:7b · 4.7 GB · fast · moderate"
+
+
+def test_models_says_why_when_ollama_is_not_running(service):
+    from provenance.aigen import OllamaError
+    base, api, *_ = service
+
+    def down():
+        raise OllamaError("cannot reach Ollama")
+    api.model_lister = down
+    status, out = call(base + "/models")
+    assert status == 200 and out["models"] == [] and "Ollama" in out["error"]

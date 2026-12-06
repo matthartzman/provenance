@@ -229,3 +229,22 @@ export function contextLabel(v) {
 export function contextWaitText(job) {
   return `Writing three versions of this sentence with ${job.rewriter} · ${clockText(job.elapsed || 0)}`;
 }
+
+// Where a passage's score started at the scan and where it is now, after the author's replacements.
+export function scoreChange(p) {
+  if (p.first_score == null) return "";
+  const was = Number(p.first_score).toFixed(2), now = Number(p.score).toFixed(2);
+  if (p.group === "cleared") return `Score ${was} → ${now} · cleared`;
+  const moved = p.progress != null ? ` · ${pct(p.progress)} of the way to the cut-off` : "";
+  if (was !== now) return `Score ${was} → ${now}${moved}`;
+  return moved ? `Score still ${now} (flat this high)${moved}` : "";
+}
+
+// Same as provenance.addin.phrases.sentence_span: the sentence holding text[start:end].
+export function sentenceSpan(text, start, end) {
+  let s = 0;
+  for (const m of text.slice(0, start).matchAll(/[.!?]["'”’)]*\s+/g)) s = m.index + m[0].length;
+  const from = Math.max(end, s);
+  const m = /[.!?]["'”’)]*/.exec(text.slice(from));
+  return [s, m ? from + m.index + m[0].length : text.length];
+}

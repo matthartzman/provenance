@@ -1,6 +1,6 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, alternativeLine, contextLabel, contextWaitText, decisionText, noRewriteText, phraseLine, progressLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  CARD_TITLE, GROUP_TITLE, alternativeLine, scoreChange, sentenceSpan, contextLabel, contextWaitText, decisionText, noRewriteText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
   replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
@@ -253,7 +253,11 @@ async function scan() {
     S.phrases = out.phrases || [];
     S.paragraphs = paragraphs;
     S.byHash.clear(); S.sugg.clear(); S.fetched.clear(); S.dismissed.clear(); S.phraseDismissed.clear(); S.current = null;
-    for (const passage of out.passages) for (const para of passage.paragraphs) S.byHash.set(para.hash, { passage, para });
+    for (const passage of out.passages) {
+      passage.first_score = passage.score;  // where it started, so the panel can show what the author's changes did
+      passage.first_group = passage.group;
+      for (const para of passage.paragraphs) S.byHash.set(para.hash, { passage, para });
+    }
     renderAll();
     await mark([...S.byHash.keys()]);
     await markPhrases();
@@ -305,13 +309,13 @@ function renderList() {
       || `<p class="muted">${S.scan.phrases_ready === false ? "Phrase hints need your own writing samples (calibration/sources.yaml) and the AI samples; they load when the service starts." : "No stock AI phrasing found."}</p>`;
     return;
   }
-  const items = S.scan.passages.filter((p) => S.filter === "all" || p.group === S.filter);
+  const items = S.scan.passages.filter((p) => S.filter === "all" || p.group === S.filter || p.first_group === S.filter);
   $("list").innerHTML = items.map((p) => {
     const first = p.paragraphs.find((x) => x.key !== false) || p.paragraphs[0];
     const excerpt = first ? first.text.slice(0, 140) + (first.text.length > 140 ? "..." : "") : "(could not be found in Word)";
     const cleared = p.group === "cleared";
     return `<div class="item ${esc(p.group)}" data-hash="${esc(first?.hash || "")}">
-      <span class="meta">${p.decision === "kept" ? "Kept · " : p.decision === "disclosed" ? "Declared AI-assisted · " : ""}${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(numberLine(p))}${p.section ? " · " + esc(p.section) : ""}${pinpointSummary(p) ? " · " + esc(pinpointSummary(p)) : ""}</span>
+      <span class="meta">${p.decision === "kept" ? "Kept · " : p.decision === "disclosed" ? "Declared AI-assisted · " : ""}${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(numberLine(p))}${p.section ? " · " + esc(p.section) : ""}${pinpointSummary(p) ? " · " + esc(pinpointSummary(p)) : ""}${scoreChange(p) ? `<span class="change">${esc(scoreChange(p))}</span>` : ""}</span>
       <span class="excerpt">${esc(excerpt)}</span></div>`;
   }).join("") || `<p class="muted">Nothing in this group.</p>`;
 }
@@ -362,7 +366,7 @@ function renderDetail(hash) {
     <h2>${esc(passage.group === "cleared" ? "Cleared" : GROUP_TITLE[passage.group] + " resemblance to AI text")}</h2>
     <div class="number">${esc(numberLine(passage))}</div>
     ${reason ? `<div class="reason">Why: ${esc(reason)}</div>` : ""}
-    ${progressLine(passage) ? `<div class="reason">${esc(progressLine(passage))}</div>` : ""}
+    ${scoreChange(passage) ? `<div class="change">${esc(scoreChange(passage))}</div>` : ""}
     ${passage.group !== "cleared" && !entry.para.replaced && pinpointText(entry.para, passage) ? `<div class="reason">${esc(pinpointText(entry.para, passage))}</div>` : ""}
     ${paragraphNav(passage, hash)}
     ${body}
@@ -443,10 +447,21 @@ async function afterReplace(hash, entry, res) {
   detailMessage(replacedText(res, before), "muted");
 }
 
-async function replace(hash, index) {
+// Grey out the panel's action buttons while one of them works, and say what it is doing; returns the undo.
+function busy(btn, text) {
+  const all = [...document.querySelectorAll("#detail .actions button")];
+  const was = btn?.textContent;
+  for (const b of all) b.disabled = true;
+  if (btn) btn.textContent = text;
+  return () => { for (const b of all) b.disabled = false; if (btn) btn.textContent = was; };
+}
+
+async function replace(hash, index, btn) {
   const entry = S.byHash.get(hash);
   if (!entry || !S.scan) return;
   if (!Office.context.document.url) { detailMessage("Save the document first, so the review log knows which file the replacement belongs to."); return; }
+  const done = busy(btn, "Replacing...");
+  detailMessage("Replacing, then rescoring the passage...", "muted");
   try {
     await Word.run(async (ctx) => {
       const p = await findParagraph(ctx, entry);
@@ -463,6 +478,8 @@ async function replace(hash, index) {
     });
   } catch (e) {
     detailMessage(e.message);
+  } finally {
+    done();  // a no-op on success: the detail was drawn again
   }
 }
 
@@ -547,7 +564,8 @@ async function showPhrase(k, select) {
   el.innerHTML = `
     <h2>Phrasing common in AI text</h2>
     <div class="number">${esc(phraseLine(hit))}</div>
-    <p>${phraseContext(hit)}</p>
+    <p class="goto" data-goto-phrase="${k}" title="Show it in the document">${phraseContext(hit)}</p>
+    <div id="phrase-msg"></div>
     <div class="tip">A hint, not a finding: people use these too. Keep it if it is how you write; otherwise say it your own way.</div>
     ${(hit.alternatives || []).length ? `<h3>Plainer options</h3>` + hit.alternatives.map((a, i) => `<div class="rewrite">
       <div class="text">${esc(a.text.trim() ? a.text : JSON.stringify(a.text))}</div>
@@ -564,35 +582,93 @@ async function showPhrase(k, select) {
     S.phraseDismissed.add(k);
     el.hidden = true;
   };
-  if (select) {
-    await Word.run(async (ctx) => {
-      const found = await phraseOccurrence(ctx, hit);
-      if (found) { found.range.select(); await ctx.sync(); }
-    }).catch(() => {});
-  }
+  if (select) await selectPhrase(k);
 }
 
-// The marked words themselves in Word: the paragraph nearest where the scan found them, then the same occurrence.
-async function phraseOccurrence(ctx, hit) {
+function phraseMessage(text, kind = "error") {
+  const m = $("phrase-msg");
+  if (m) { m.className = kind; m.textContent = text; } else setStatus(text, kind);
+}
+
+// Selecting text in Word from the panel must not make the panel jump to the passage holding it.
+async function selectInWord(pick) {
+  S.selfSelect = Date.now();
+  await Word.run(async (ctx) => {
+    const r = await pick(ctx);
+    if (!r) return;
+    r.select();
+    await ctx.sync();
+  }).catch(() => {});
+}
+
+const selectPhrase = (k) => selectInWord(async (ctx) => (await phraseOccurrence(ctx, S.phrases[k], k))?.range);
+
+async function selectSentence(k) {
+  const hit = S.phrases[k];
+  await selectInWord(async (ctx) => {
+    const found = await phraseRange(ctx, hit);
+    if (!found) return null;
+    const [s, e] = sentenceSpan(found.text, hit.start, hit.start + hit.length);
+    return rangeIn(ctx, found.p, found.text, s, e);
+  });
+}
+
+// The Word range of text[start:end] in paragraph p: the same occurrence as in the text. Word searches at most 255
+// characters, so a longer stretch is found by its head and its tail.
+async function rangeIn(ctx, p, text, start, end) {
+  const find = async (sub, at) => {
+    const rs = p.search(sub, { matchCase: false });
+    rs.load("items");
+    await ctx.sync();
+    const n = text.slice(0, at).toLowerCase().split(sub.toLowerCase()).length - 1;
+    return rs.items[n] || (rs.items.length === 1 ? rs.items[0] : null);
+  };
+  const needle = text.slice(start, end);
+  if (!needle.trim()) return null;
+  if (needle.length <= 255) return find(needle, start);
+  const head = await find(needle.slice(0, 255), start), tail = await find(needle.slice(-255), end - 255);
+  return head && tail ? head.expandTo(tail) : null;
+}
+
+// The marked words themselves in Word: the underline's own range when it is there, else the same occurrence of the
+// words in the paragraph nearest where the scan found them.
+async function phraseOccurrence(ctx, hit, k) {
   const found = await phraseRange(ctx, hit);
   if (!found) return null;
   const needle = found.text.slice(hit.start, hit.start + hit.length);
-  const before = found.text.slice(0, hit.start).toLowerCase().split(needle.toLowerCase()).length - 1;
-  const ranges = found.p.search(needle.slice(0, 255), { matchCase: false });
-  ranges.load("items");
-  await ctx.sync();
-  return ranges.items[before] ? { range: ranges.items[before], text: found.text, needle } : null;
+  const id = [...S.phraseAnn].find(([, v]) => v === k)?.[0];
+  if (id) {
+    try {
+      const r = ctx.document.getAnnotationById(id).critiqueAnnotation.range;
+      r.load("text");
+      await ctx.sync();
+      if (r.text.toLowerCase() === needle.toLowerCase()) return { range: r, text: found.text, needle };
+    } catch { /* an older Word, or the underline is gone: search instead */ }
+  }
+  const range = await rangeIn(ctx, found.p, found.text, hit.start, hit.start + hit.length);
+  return range ? { range, text: found.text, needle } : null;
+}
+
+async function dropPhraseMarks(ks) {
+  const ids = [...S.phraseAnn].filter(([, v]) => ks.includes(v)).map(([id]) => id);
+  await Word.run(async (ctx) => { for (const id of ids) ctx.document.getAnnotationById(id).delete(); await ctx.sync(); }).catch(() => {});
+  for (const id of ids) S.phraseAnn.delete(id);
+  for (const k of ks) S.phraseDismissed.add(k);
 }
 
 // Swap a listed alternative in for the marked words. Not logged: a dictionary swap is not AI-written text.
-async function useAlternative(k, i) {
+async function useAlternative(k, i, btn) {
   const hit = S.phrases[k], alt = hit?.alternatives?.[i];
   if (!alt) return;
+  const done = busy(btn, "Changing...");
   try {
+    S.selfSelect = Date.now();
     await Word.run(async (ctx) => {
-      const found = await phraseOccurrence(ctx, hit);
-      if (!found) throw new Error("These words changed since the scan; Rescan.");
-      found.range.insertText(alt.text, "Replace");
+      const found = await phraseOccurrence(ctx, hit, k);
+      if (!found) throw new Error("Could not find these words in the document: they changed since the scan. Rescan.");
+      await dropPhraseMarks([k]);  // the underline off first, so Word does not keep a card for words that are gone
+      const put = found.range.insertText(alt.text, "Replace");
+      put.select();  // show the change in the document
       await ctx.sync();
       const now = found.text.slice(0, hit.start) + alt.text + found.text.slice(hit.start + hit.length);
       const delta = alt.text.length - hit.length, newHash = await paraHash(now);
@@ -604,13 +680,10 @@ async function useAlternative(k, i) {
       S.paragraphs[hit.word_index] = now;
       hit.hash = newHash;
     });
-    const ids = [...S.phraseAnn].filter(([, v]) => v === k).map(([id]) => id);
-    await Word.run(async (ctx) => { for (const id of ids) ctx.document.getAnnotationById(id).delete(); await ctx.sync(); }).catch(() => {});
-    for (const id of ids) S.phraseAnn.delete(id);
-    S.phraseDismissed.add(k);
-    $("detail").innerHTML = `<p class="muted">Changed to "${esc(alt.text.trim() || alt.text)}". Rescan to see the passage's new score.</p>`;
+    $("detail").innerHTML = `<p class="muted">Changed to "${esc(alt.text.trim() || alt.text)}" (selected in the document). Rescan to see the passage's new score.</p>`;
   } catch (e) {
-    setStatus(e.message, "error");
+    done();
+    phraseMessage(e.message);
   }
 }
 
@@ -620,6 +693,8 @@ async function suggestInContext(k) {
   const hit = S.phrases[k];
   const box = $("context");
   if (!hit || !box || !S.scan) return;
+  selectSentence(k);  // the sentence being rewritten, selected in the document
+  box.innerHTML = `<p class="waiting">Starting...</p>`;
   let job;
   try {
     job = (await api("/phrase-suggest", { scan_id: S.scan.scan_id, word_index: hit.word_index, hash: hit.hash,
@@ -637,17 +712,18 @@ async function suggestInContext(k) {
     }
     if (r.state !== "ready" || !r.versions.length) { $("context").innerHTML = `<p class="muted">${esc(r.reason || "No version came back.")}</p>`; return; }
     $("context").innerHTML = r.versions.map((v, i) => `<div class="rewrite">
-      <div class="text">${esc(v.text)}</div>
+      <div class="text goto" data-goto-sentence="${k}" title="Show the sentence in the document">${esc(v.text)}</div>
       <div class="label">${esc(contextLabel(v))} <span class="caveat">Written by ${esc(r.rewriter)}; recorded in the review log if used.</span></div>
       <div class="actions"><button class="primary" data-ctx="${i}" data-job="${esc(job)}" data-phrase-k="${k}">Use</button></div></div>`).join("");
   };
   tick();
 }
 
-async function useInContext(k, job, i) {
+async function useInContext(k, job, i, btn) {
   const hit = S.phrases[k];
   if (!hit || !S.scan) return;
-  if (!Office.context.document.url) { setStatus("Save the document first, so the review log knows which file the change belongs to.", "error"); return; }
+  if (!Office.context.document.url) { phraseMessage("Save the document first, so the review log knows which file the change belongs to."); return; }
+  const done = busy(btn, "Changing...");
   try {
     let res;
     await Word.run(async (ctx) => {
@@ -685,6 +761,7 @@ async function useInContext(k, job, i) {
     }
     $("detail").innerHTML = `<p class="muted">${esc(message)}</p>`;
   } catch (e) {
+    done();
     const box = $("context");
     if (box) box.insertAdjacentHTML("beforeend", `<p class="error">${esc(e.message)}</p>`);
     else setStatus(e.message, "error");
@@ -722,12 +799,24 @@ async function openSettings() {
   if (panel.hidden) return;
   try {
     const s = await api("/settings");
-    $("local-rewriter").value = s.local_rewriter;
+    await loadModels(s.local_rewriter);
     $("include-undated").checked = s.include_undated;
     $("claude").checked = s.claude_opt_in;
     $("claude-notice").textContent = s.claude_notice;
     $("settings-msg").textContent = `Rewrites now come from ${s.rewriter}.` + (s.excerpts_ready ? "" : " Your style examples are still loading.");
   } catch (e) { $("settings-msg").textContent = e.message; }
+}
+
+async function loadModels(current) {
+  const sel = $("local-rewriter");
+  try {
+    const m = await api("/models");
+    const listed = m.models.some((x) => x.name === current);
+    sel.innerHTML = m.models.map((x) => `<option value="${esc(x.name)}">${esc(x.label)}</option>`).join("")
+      + (listed ? "" : `<option value="${esc(current)}">${esc(current)}${m.error ? "" : " (not installed in Ollama)"}</option>`);
+    sel.value = current;
+    $("models-msg").textContent = m.error || "";
+  } catch (e) { $("models-msg").textContent = e.message; }
 }
 
 async function saveSettings(extra = {}) {
@@ -770,10 +859,14 @@ function wire() {
   };
   $("detail").onclick = async (ev) => {
     const t = ev.target;
-    if (t.dataset.alt !== undefined) return useAlternative(Number(t.dataset.phraseK), Number(t.dataset.alt));
+    if (t.disabled) return;
+    if (t.dataset.alt !== undefined) return useAlternative(Number(t.dataset.phraseK), Number(t.dataset.alt), t);
     if (t.id === "phrase-context") return suggestInContext(Number(t.dataset.phraseK));
-    if (t.dataset.ctx !== undefined) return useInContext(Number(t.dataset.phraseK), t.dataset.job, Number(t.dataset.ctx));
-    if (t.dataset.replace !== undefined) return replace(S.current, Number(t.dataset.replace));
+    if (t.dataset.ctx !== undefined) return useInContext(Number(t.dataset.phraseK), t.dataset.job, Number(t.dataset.ctx), t);
+    if (t.dataset.replace !== undefined) return replace(S.current, Number(t.dataset.replace), t);
+    const go = t.closest("[data-goto-phrase], [data-goto-sentence]");
+    if (go?.dataset.gotoPhrase !== undefined) return selectPhrase(Number(go.dataset.gotoPhrase));
+    if (go?.dataset.gotoSentence !== undefined) return selectSentence(Number(go.dataset.gotoSentence));
     if (t.dataset.go) return show(t.dataset.go, true);
     if (t.id === "suggest") {
       try { await api("/prioritise", { scan_id: S.scan.scan_id, hash: S.current }); } catch (e) { return detailMessage(e.message); }
@@ -793,6 +886,7 @@ function wire() {
 
 async function onSelectionChanged() {
   if (!S.scan) return;
+  if (Date.now() - (S.selfSelect || 0) < 2000) return;  // the panel selected it: stay on what the author is looking at
   try {
     const text = await Word.run(async (ctx) => {
       const p = ctx.document.getSelection().paragraphs.getFirst();
