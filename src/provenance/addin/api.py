@@ -45,6 +45,7 @@ class Api:
         self.samples = samples  # the author's own writing for style excerpts; None while still loading
         self.sources_file = sources_file
         self.lock = threading.RLock()
+        self._loader: Optional[threading.Thread] = None
         self.settings = {
             "rewriter": queue.rewriter,
             "local_rewriter": queue.rewriter,
@@ -90,6 +91,8 @@ class Api:
         doc_path = str(body.get("doc_path") or "")
         out = self.engine.scan(data, paragraphs, sensitivity, doc_path)
         stored = self.engine.scans[out["scan_id"]]
+        if self._loader is not None:  # the first scan after start waits for the style examples (they load in ~40 s)
+            self._loader.join(timeout=120)
         with self.lock:
             led, ids = open_ledger(doc_path, stored["report"], stored["flags"], stored["uncertain"], sensitivity, home=self.home)
             stored["ledger_ids"] = ids
@@ -211,7 +214,8 @@ class Api:
             except Exception:
                 self.samples = []
 
-        threading.Thread(target=work, daemon=True, name="style-excerpts").start()
+        self._loader = threading.Thread(target=work, daemon=True, name="style-excerpts")
+        self._loader.start()
 
 
 def build_default_api(home: Path = ADDIN_HOME, sources_file: Path = Path("calibration/sources.yaml")) -> Api:

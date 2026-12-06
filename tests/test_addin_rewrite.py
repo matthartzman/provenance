@@ -107,3 +107,7 @@ def test_cache_survives_a_new_queue(tmp_path):
     q2.enqueue([_passage("strong", "h1")], cutoff=0.3)
     q2.run_pending()
     assert q2.get("h1")["state"] == "ready" and not seen2
+
+
+def test_prompt_asks_for_about_the_same_length():
+    assert "about the same length as the passage (4 words)" in rewrite_prompt("One two three four.", [])
