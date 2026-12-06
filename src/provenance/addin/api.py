@@ -30,7 +30,9 @@ from .rewrite import RewriteQueue, _plain_reason, own_samples, parse_versions, p
 DEFAULT_REWRITER = "gemma4:latest"
 DEFAULT_CLAUDE = "claude-sonnet-5-5"
 CLAUDE_NOTICE = ("The paragraphs and sentences you ask to rewrite (and, if ticked, your style excerpts) will be sent to "
-                 "Anthropic, and leave this PC. Anthropic charges your API account for each request. Text Claude writes is "
+                 "Anthropic, and leave this PC. Every request uses API tokens (for the text sent and the text written back), "
+                 "billed to your Anthropic account; the add-in counts the tokens each request uses, on this PC only, so "
+                 "the cost can be estimated. Text Claude writes is "
                  "AI-written: what you use is recorded in the review log and belongs in your disclosure.")
 CLAUDE_MODELS = [  # name, descriptors
     ("claude-haiku-5-5", ["fastest", "lighter", "cheapest"]),
@@ -62,11 +64,11 @@ def model_descriptors(name: str, size: float, parameter_size: str) -> list[str]:
     return out
 
 
-def claude_factory(model: str, key: str, on_refused=None):
+def claude_factory(model: str, key: str, on_refused=None, on_usage=None):
     from ..aigen import ClaudeKeyError, claude_http_completer
 
     def make(t):
-        complete = claude_http_completer(model, key)
+        complete = claude_http_completer(model, key, on_usage=on_usage)
 
         def run(prompt):
             try:
@@ -427,13 +429,44 @@ class Api:
     def api_key(self, key: Optional[str]) -> None:
         self._api_key = key
 
+    def _claude_factory(self, model: str):
+        return claude_factory(model, self.api_key, self._key_rejected, self._record_usage)
+
+    USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+    def _record_usage(self, model: str, usage: dict) -> None:
+        """One line per Claude request: when, which model and the token counts; never any text."""
+        row = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": model,
+               **{k: int(usage.get(k) or 0) for k in self.USAGE_FIELDS}}
+        with self.lock:
+            self.home.mkdir(parents=True, exist_ok=True)
+            with open(self.home / "claude_usage.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+
+    def claude_usage(self) -> dict:
+        total = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "by_model": {}}
+        path = self.home / "claude_usage.jsonl"
+        if not path.exists():
+            return total
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            m = total["by_model"].setdefault(row.get("model", "?"), {"requests": 0, "input_tokens": 0, "output_tokens": 0})
+            for t in (total, m):
+                t["requests"] += 1
+                t["input_tokens"] += row.get("input_tokens", 0) + row.get("cache_creation_input_tokens", 0) + row.get("cache_read_input_tokens", 0)
+                t["output_tokens"] += row.get("output_tokens", 0)
+        return total
+
     def _key_rejected(self, exc) -> None:
         self.key_rejected = True  # the panel asks for the key again
 
     def get_settings(self, q: dict):
         return 200, {**self.settings, "rewriter": self.queue.rewriter, "claude_notice": CLAUDE_NOTICE,
                      "has_api_key": bool(self.api_key), "key_hint": (self.api_key or "")[-4:], "key_rejected": self.key_rejected,
-                     "key_kept": can_store(), "excerpts_ready": self.samples is not None}
+                     "key_kept": can_store(), "claude_usage": self.claude_usage(), "excerpts_ready": self.samples is not None}
 
     def set_settings(self, body: dict):
         with self.lock:
@@ -444,7 +477,7 @@ class Api:
                 self.api_key, self.key_rejected = key, False
                 save_key(self.home, key)
                 if self.settings["claude_opt_in"]:  # the rewriter in use takes the new key at once
-                    self.queue.set_rewriter(claude_factory(self.settings["claude_model"], key, self._key_rejected), self.settings["claude_model"])
+                    self.queue.set_rewriter(self._claude_factory(self.settings["claude_model"]), self.settings["claude_model"])
             choice = str(body.get("rewriter") or "")
             if choice in dict(CLAUDE_MODELS):
                 body = {**body, "claude_opt_in": True, "claude_model": choice}
@@ -458,7 +491,7 @@ class Api:
                         raise ValueError("Enter your Anthropic API key first.")
                     model = str(body.get("claude_model") or self.settings["claude_model"])
                     self.settings.update(claude_opt_in=True, claude_model=model, send_excerpts_to_claude=bool(body.get("send_excerpts_to_claude")))
-                    self.queue.set_rewriter(claude_factory(model, self.api_key, self._key_rejected), model)
+                    self.queue.set_rewriter(self._claude_factory(model), model)
                     if not self.settings["send_excerpts_to_claude"]:
                         self.queue.excerpts = []
                 else:

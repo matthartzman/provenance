@@ -248,3 +248,10 @@ export function sentenceSpan(text, start, end) {
   const m = /[.!?]["'”’)]*/.exec(text.slice(from));
   return [s, m ? from + m.index + m[0].length : text.length];
 }
+
+// Claude's token use so far, as counted on this PC, for the settings panel.
+export function usageLine(u) {
+  if (!u || !u.requests) return "";
+  const n = (x) => Number(x || 0).toLocaleString("en-US");
+  return `Claude so far: ${u.requests} request(s), ${n(u.input_tokens)} tokens sent, ${n(u.output_tokens)} written back (counted on this PC, for estimating the cost).`;
+}

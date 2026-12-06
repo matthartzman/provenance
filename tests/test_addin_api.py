@@ -423,3 +423,31 @@ def test_a_rejected_key_is_asked_for_again(service, monkeypatch):
     assert s["key_rejected"] is True
     s = call(base + "/settings", {"api_key": "sk-ant-new-key-not-real-5555"})[1]
     assert s["key_rejected"] is False and s["key_hint"] == "5555"
+
+
+def test_claude_caveats_name_the_token_cost(service):
+    s = call(service[0] + "/settings")[1]
+    assert "API tokens" in s["claude_notice"]
+
+
+def test_claude_token_use_is_counted_per_request_without_any_text(service, monkeypatch):
+    import io
+    import provenance.aigen as aigen
+    base, api, eng, queue, home = service
+    reply = {"content": [{"type": "text", "text": "A plain rewrite."}], "usage": {"input_tokens": 1200, "output_tokens": 300}}
+    real = urllib.request.urlopen
+
+    def fake(req, *a, **k):  # only the call to Anthropic is faked; the panel's calls to the service are real
+        if "anthropic.com" in getattr(req, "full_url", str(req)):
+            return io.BytesIO(json.dumps(reply).encode())
+        return real(req, *a, **k)
+    monkeypatch.setattr(aigen.urllib.request, "urlopen", fake)
+    api.api_key = "sk-ant-test-not-real-0000"
+    complete = api._claude_factory("claude-haiku-5-5")(0.8)
+    assert complete("Rewrite this private sentence.") == "A plain rewrite."
+    complete("Another private sentence.")
+    log = (home / "claude_usage.jsonl").read_text(encoding="utf-8")
+    assert "private" not in log and "sk-ant" not in log
+    u = call(base + "/settings")[1]["claude_usage"]
+    assert u["requests"] == 2 and u["input_tokens"] == 2400 and u["output_tokens"] == 600
+    assert u["by_model"]["claude-haiku-5-5"] == {"requests": 2, "input_tokens": 2400, "output_tokens": 600}

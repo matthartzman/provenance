@@ -145,7 +145,9 @@ uv run provenance serve                # leave this running while you use the pa
 - Runs on this PC. Rewrites come from a local Ollama model (`gemma4:latest` by default). Settings has one **Rewriter**
   list: the models installed in Ollama, each marked for speed and strength on this PC, then three Claude models.
   Choosing Claude asks you to confirm its caveats first: the text you ask to rewrite (and, if ticked, your style
-  excerpts) is sent to Anthropic and charged to your API account. The first time, it also asks for your Anthropic API
+  excerpts) is sent to Anthropic, and every request uses API tokens billed to your account. The add-in
+  counts each request's tokens (model, time and token counts only, never text) in
+  `%USERPROFILE%\.provenanceddin\claude_usage.jsonl`, and Settings shows the totals, so the cost can be estimated. The first time, it also asks for your Anthropic API
   key. The key is kept encrypted for your Windows account (`%USERPROFILE%\.provenance\addin\anthropic.key`, Windows
   data protection), and you are asked for it again only if Anthropic refuses it or you choose **Change key**. Claude
   is never switched on when the service starts.

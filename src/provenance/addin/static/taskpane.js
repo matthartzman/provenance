@@ -1,6 +1,6 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, alternativeLine, scoreChange, sentenceSpan, contextLabel, contextWaitText, decisionText, noRewriteText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  CARD_TITLE, GROUP_TITLE, alternativeLine, scoreChange, sentenceSpan, usageLine, contextLabel, contextWaitText, decisionText, noRewriteText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
   replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
@@ -812,7 +812,8 @@ function settingsMessage(s, error = "", saved = false) {
   m.className = error ? "error" : "muted";
   m.textContent = error || `${saved ? "Saved. " : ""}Rewrites come from ${s.rewriter}.`
     + (s.key_rejected ? " Anthropic refused your API key: choose a Claude model again to enter it." : "")
-    + (s.excerpts_ready ? "" : " Your style examples are still loading.");
+    + (s.excerpts_ready ? "" : " Your style examples are still loading.")
+    + (usageLine(s.claude_usage) ? " " + usageLine(s.claude_usage) : "");
 }
 
 // One list: the models installed in Ollama (nothing leaves the PC), then Claude (sends text to Anthropic).
