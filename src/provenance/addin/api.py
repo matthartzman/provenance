@@ -22,6 +22,7 @@ from ..remediate import save_ledger
 from .core import Engine, para_hash
 from .install import ADDIN_HOME
 from .keystore import can_store, load_key, save_key
+from .usage import record_usage, usage_totals
 from .alternatives import grade_alternatives, load_alternatives, options_for
 from .ledger import DECISIONS, ledger_path, open_ledger, record_decision, record_edit, record_replace
 from .phrases import find_phrases, phrase_patterns, phrase_table, sentence_span
@@ -432,33 +433,11 @@ class Api:
     def _claude_factory(self, model: str):
         return claude_factory(model, self.api_key, self._key_rejected, self._record_usage)
 
-    USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-
     def _record_usage(self, model: str, usage: dict) -> None:
-        """One line per Claude request: when, which model and the token counts; never any text."""
-        row = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": model,
-               **{k: int(usage.get(k) or 0) for k in self.USAGE_FIELDS}}
-        with self.lock:
-            self.home.mkdir(parents=True, exist_ok=True)
-            with open(self.home / "claude_usage.jsonl", "a", encoding="utf-8") as f:
-                f.write(json.dumps(row) + "\n")
+        record_usage(self.home, model, usage, "rewrite")
 
     def claude_usage(self) -> dict:
-        total = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "by_model": {}}
-        path = self.home / "claude_usage.jsonl"
-        if not path.exists():
-            return total
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            m = total["by_model"].setdefault(row.get("model", "?"), {"requests": 0, "input_tokens": 0, "output_tokens": 0})
-            for t in (total, m):
-                t["requests"] += 1
-                t["input_tokens"] += row.get("input_tokens", 0) + row.get("cache_creation_input_tokens", 0) + row.get("cache_read_input_tokens", 0)
-                t["output_tokens"] += row.get("output_tokens", 0)
-        return total
+        return usage_totals(self.home)
 
     def _key_rejected(self, exc) -> None:
         self.key_rejected = True  # the panel asks for the key again

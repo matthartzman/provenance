@@ -110,9 +110,11 @@ def test_cli_sources_reports_missing_requirements(tmp_path, monkeypatch):
 
 
 def test_cli_generate_ai_needs_a_key_for_the_anthropic_backend(tmp_path, monkeypatch):
+    import provenance.addin.install as install
+    monkeypatch.setattr(install, "ADDIN_HOME", tmp_path / "home")  # never the real saved key: a test must not spend tokens
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     res = CliRunner().invoke(app, ["generate-ai", "--backend", "anthropic", "--folder", str(tmp_path / "ai"), "--count", "3", "--yes"])
-    assert res.exit_code == 1 and "ANTHROPIC_API_KEY" in res.output
+    assert res.exit_code == 1 and "provenance api-key" in res.output
 
 
 def test_the_starter_sources_file_is_valid():
