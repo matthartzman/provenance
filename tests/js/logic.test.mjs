@@ -1,0 +1,50 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  colourFor, groupCounts, joinSlices, normalise, numberLine, paraHash, replaceAllowed, rewriteLabel, toBase64, wordText,
+} from "../../src/provenance/addin/static/logic.mjs";
+
+test("normalise and hash match the Python side", async () => {
+  assert.equal(normalise("Key  questions\u00a0\n  second line "), "Key questions\nsecond line");
+  assert.equal(await paraHash("Key  questions\u00a0\v  second line "), "f32e7b7ef91b7d78"); // provenance.addin.core.para_hash
+  assert.equal(wordText("a\vb\r\nc"), "a\nb\nc");
+});
+
+test("joinSlices keeps every byte in order", () => {
+  const out = joinSlices([new Uint8Array([1, 2]), new Uint8Array([3]), new Uint8Array([4, 5, 6])]);
+  assert.deepEqual([...out], [1, 2, 3, 4, 5, 6]);
+  assert.equal(toBase64(new Uint8Array([104, 105])), "aGk=");
+});
+
+test("group counts", () => {
+  const c = groupCounts([{ group: "strong" }, { group: "mild" }, { group: "mild" }, { group: "weak" }], [{}]);
+  assert.deepEqual(c, { strong: 1, mild: 2, weak: 1, tables: 1 });
+});
+
+test("number line: ratio, floored ratio, and old calibrations", () => {
+  assert.equal(numberLine({ ratio: 12.4, ratio_floored: false, score: 0.871 }), "12× more common in AI text than in your writing · 0.87");
+  assert.equal(numberLine({ ratio: 55, ratio_floored: true, score: 0.95 }), "over 55× more common in AI text than in your writing · 0.95");
+  assert.equal(numberLine({ ratio: 3.25, ratio_floored: false, score: 0.5 }), "3.3× more common in AI text than in your writing · 0.50");
+  assert.equal(numberLine({ ratio: null, score: 0.87 }), "0.87 · recalibrate to see how much more common in AI text");
+});
+
+test("rewrite labels say whether the flag clears", () => {
+  assert.equal(rewriteLabel({ clears: true, score: 0.412 }, 0.9), "clears the flag (0.41)");
+  assert.equal(rewriteLabel({ clears: false, score: 0.7 }, 0.91), "lowers the passage from 0.91 to 0.70");
+});
+
+test("colours by group", () => {
+  assert.equal(colourFor("strong"), "Red");
+  assert.equal(colourFor("mild"), "Berry");
+  assert.equal(colourFor("weak"), "Lavender");
+});
+
+test("replace is blocked by footnotes and other things it would delete, and by edits since the scan", () => {
+  const clean = { currentHash: "h", scannedHash: "h", footnotes: 0, endnotes: 0, comments: 0, fields: 0, hyperlinks: 0, contentControls: 0, revisions: 0 };
+  assert.deepEqual(replaceAllowed(clean), { ok: true, why: "" });
+  const fn = replaceAllowed({ ...clean, footnotes: 1 });
+  assert.equal(fn.ok, false);
+  assert.match(fn.why, /a footnote.*edit this one by hand/);
+  assert.deepEqual(replaceAllowed({ ...clean, currentHash: "x" }), { ok: false, why: "This paragraph changed since the scan; Rescan." });
+  assert.match(replaceAllowed({ ...clean, revisions: 2, hyperlinks: 1 }).why, /a link, a tracked change/);
+});

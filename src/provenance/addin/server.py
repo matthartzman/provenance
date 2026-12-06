@@ -66,7 +66,7 @@ class _Handler(BaseHTTPRequestHandler):
         if STATIC.resolve() not in target.parents or not target.is_file():
             return self._send(404, {"error": "Not found."})
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        if target.suffix == ".mjs":
+        if target.suffix in (".js", ".mjs"):  # Windows can map .js to text/plain, which browsers refuse for modules
             ctype = "text/javascript"
         self._send(200, body=target.read_bytes(), ctype=ctype)
 

@@ -61,3 +61,10 @@ def test_upload_size_limit(running, monkeypatch):
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req)
     assert e.value.code == 413 and "too large" in json.loads(e.value.read())["error"]
+
+
+def test_panel_scripts_are_served_as_javascript(running):
+    base, _ = running
+    for name in ("taskpane.js", "logic.mjs"):
+        with urllib.request.urlopen(f"{base}/{name}") as r:
+            assert r.headers["Content-Type"] == "text/javascript"
