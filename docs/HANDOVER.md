@@ -6,7 +6,7 @@ Read this first, then `README.md` and `docs/PLAN.md`. Repo: matthartzman/provena
 A local Windows CLI that scans a DOCX manuscript for AI-written passages, calibrated on the author's own writing. Flags are evidence to weigh, never verdicts. The manuscript is never modified; the tool writes a copy. Runs with no API key.
 
 ## How to work with the user (standing preferences)
-- The user runs on Windows in PowerShell. Give PowerShell commands, not Bash. Repo is at `C:\provenance`.
+- The user runs on Windows in PowerShell. Give PowerShell commands, not Bash. Repo is at `C:\Projects\Provenance`.
 - Ask clarifying questions only if really needed. Keep tokens low in agents and loops. Delegate only when it adds speed or quality.
 - OneDrive can truncate files: check files for truncation before building.
 - No model identifiers in commits or PRs. Commits end with the attribution lines the session gives.
@@ -25,7 +25,7 @@ A local Windows CLI that scans a DOCX manuscript for AI-written passages, calibr
 ## Do this first
 1. Recalibrate at 300-word windows, and read the result against the gates:
    ```powershell
-   cd C:\provenance
+   cd C:\Projects\Provenance
    git pull
    uv sync --extra ml
    uv run provenance calibrate --max-per-stratum 300 --window-words 300
