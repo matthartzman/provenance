@@ -278,7 +278,7 @@ def generate_ai(
     else:
         from .addin.usage import record_usage
 
-        complete = claude_http_completer(model, key, timeout=timeout,
+        complete = claude_http_completer(model, key, timeout=timeout, max_tokens=4000,  # room for its reasoning and a full sample
                                          on_usage=lambda m, u: record_usage(install.ADDIN_HOME, m, u, "calibration samples"))
     try:
         with console.status("Generating (one sample at a time)...") as status:

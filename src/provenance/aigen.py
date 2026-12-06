@@ -136,11 +136,11 @@ class ClaudeKeyError(RuntimeError):
     """Anthropic refused the API key."""
 
 
-def claude_http_completer(model: str, api_key: str, timeout: float = 300, on_usage=None) -> Callable[[str], str]:
+def claude_http_completer(model: str, api_key: str, timeout: float = 300, on_usage=None, max_tokens: int = 900) -> Callable[[str], str]:
     """A ``complete`` function that calls the Anthropic Messages API directly (no extra package to install).
     SENDS the prompt to Anthropic. ``on_usage(model, usage)`` gets each reply's token counts (never any text)."""
     def complete(prompt: str) -> str:
-        body = json.dumps({"model": model, "max_tokens": 900, "messages": [{"role": "user", "content": prompt}]}).encode()
+        body = json.dumps({"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]}).encode()
         req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body, method="POST", headers={
             "x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
         try:
