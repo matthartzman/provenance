@@ -1,6 +1,6 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  CARD_TITLE, GROUP_TITLE, noRewriteText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
   replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
@@ -61,13 +61,14 @@ function watchScan() {
     let sp = null;
     try { sp = await api("/scan-progress"); } catch { /* the next tick tries again */ }
     if (stopped) return;
-    if (!sp || !["reading", "scoring", "finishing"].includes(sp.phase)) {  // still uploading, or the last scan's figures
+    if (!sp || !["reading", "scoring", "pinpointing", "finishing"].includes(sp.phase)) {  // still uploading, or the last scan's figures
       setStatus(`Sending the document to the service on this PC... ${clockText((Date.now() - sentAt) / 1000)}`);
       return setBar("scan-bar", 0);
     }
     const est = scanEstimate(sp);
     setStatus(sp.phase === "reading" ? `Scanning: reading the document · ${clockText(sp.elapsed)} elapsed`
       : sp.phase === "finishing" ? `Scanning: finishing (loading your style examples, first scan only) · ${clockText(sp.elapsed)} elapsed`
+      : sp.phase === "pinpointing" ? timerText(`Finding which paragraphs drive each flag: ${sp.done} of ${sp.total}`, est, sp.elapsed)
       : timerText(`Scanning ${sp.done} of ${sp.total} stretches`, est, sp.elapsed));
     setBar("scan-bar", est.percent);
   };
@@ -85,11 +86,8 @@ function renderRewriteTimer() {
   const done = p.ready >= p.total;
   const dt = done ? 0 : (Date.now() - at) / 1000;
   const now = { ...p, elapsed: p.elapsed == null ? null : p.elapsed + dt, running_for: p.running_for == null ? null : p.running_for + dt };
+  $("progress").textContent = rewriteTimerText(now);
   const est = rewriteEstimate(now);
-  $("progress").textContent = done
-    ? `Suggestions: all ${p.total} paragraphs ready${p.elapsed != null ? ` (took ${clockText(p.elapsed)})` : ""} · ${p.rewriter}`
-    : now.elapsed == null ? `Suggestions: ${p.ready} of ${p.total} paragraphs ready · starting · ${p.rewriter}`
-    : timerText(`Suggestions ${p.ready} of ${p.total} paragraphs (${p.rewriter})`, est, now.elapsed);
   setBar("rewrite-bar", done ? null : est.percent);
 }
 
@@ -178,6 +176,7 @@ async function mark(hashes) {
       const entry = S.byHash.get(h);
       const { passage } = entry;
       if (!(passage.group in GROUP_TITLE)) continue;
+      if (entry.para.key === false) continue;  // part of the passage, but not what drives its score
       const p = await locate(ps.items, entry);
       if (!p) continue;  // its text changed in Word since the scan: no mark rather than a wrong one
       const result = p.insertAnnotations({
@@ -272,11 +271,11 @@ function renderAll() {
 function renderList() {
   const items = S.scan.passages.filter((p) => S.filter === "all" || p.group === S.filter);
   $("list").innerHTML = items.map((p) => {
-    const first = p.paragraphs[0];
+    const first = p.paragraphs.find((x) => x.key !== false) || p.paragraphs[0];
     const excerpt = first ? first.text.slice(0, 140) + (first.text.length > 140 ? "..." : "") : "(could not be found in Word)";
     const cleared = p.group === "cleared";
     return `<div class="item ${esc(p.group)}" data-hash="${esc(first?.hash || "")}">
-      <span class="meta">${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(numberLine(p))}${p.section ? " · " + esc(p.section) : ""}</span>
+      <span class="meta">${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(numberLine(p))}${p.section ? " · " + esc(p.section) : ""}${pinpointSummary(p) ? " · " + esc(pinpointSummary(p)) : ""}</span>
       <span class="excerpt">${esc(excerpt)}</span></div>`;
   }).join("") || `<p class="muted">Nothing in this group.</p>`;
 }
@@ -287,7 +286,7 @@ function paragraphNav(passage, hash) {
   const prev = passage.paragraphs[i - 1], next = passage.paragraphs[i + 1];
   return `<div class="detail-actions">
     ${prev ? `<button data-go="${esc(prev.hash)}">Previous paragraph</button>` : ""}
-    <span class="muted">Paragraph ${i + 1} of ${passage.paragraphs.length} in this passage</span>
+    <span class="muted">Paragraph ${i + 1} of ${passage.paragraphs.length} in this passage${passage.paragraphs[i]?.key === false ? "" : " (marked)"}</span>
     ${next ? `<button data-go="${esc(next.hash)}">Next paragraph</button>` : ""}</div>`;
 }
 
@@ -311,7 +310,7 @@ function renderDetail(hash) {
   } else if (s.state === "unavailable") {
     body = `<p class="error">${esc(s.reason)}</p>`;
   } else if (!s.rewrites.length) {
-    body = `<p class="muted">${esc(s.reason || "No rewrite scored lower; try the edit below.")}</p>`;
+    body = `<p class="muted">${esc(noRewriteText(passage))}</p>`;
   } else {
     body = s.rewrites.map((r, i) => `<div class="rewrite">
       <div class="text">${esc(r.text)}</div>
@@ -323,6 +322,7 @@ function renderDetail(hash) {
     <h2>${esc(passage.group === "cleared" ? "Cleared" : GROUP_TITLE[passage.group] + " resemblance to AI text")}</h2>
     <div class="number">${esc(numberLine(passage))}</div>
     ${reason ? `<div class="reason">Why: ${esc(reason)}</div>` : ""}
+    ${passage.group !== "cleared" && pinpointText(entry.para, passage) ? `<div class="reason">${esc(pinpointText(entry.para, passage))}</div>` : ""}
     ${paragraphNav(passage, hash)}
     ${body}
     ${passage.tip ? `<div class="tip"><b>Edit it yourself:</b> ${esc(passage.tip)}</div>` : ""}
@@ -431,7 +431,7 @@ function startPolling() {
       S.rw = { p, at: Date.now() };
       renderRewriteTimer();
       // fetch rewrites as they become ready, a few at a time, so the panel has them when a passage is opened
-      const waiting = [...S.byHash.keys()].filter((h) => !S.fetched.has(h) && !S.dismissed.has(h) && S.byHash.get(h).passage.group !== "weak"
+      const waiting = [...S.byHash.keys()].filter((h) => !S.fetched.has(h) && !S.dismissed.has(h) && S.byHash.get(h).passage.group !== "weak" && S.byHash.get(h).para.key !== false
         && !["unavailable"].includes(S.sugg.get(h)?.state) && !(S.sugg.get(h)?.state === "ready" && !S.sugg.get(h).rewrites.length));
       for (const h of waiting.slice(0, 4)) await refreshSuggestion(h, S.current === h);
       if (p.total && p.ready >= p.total && !waiting.length) { clearInterval(S.polling); clearInterval(S.ticker); }

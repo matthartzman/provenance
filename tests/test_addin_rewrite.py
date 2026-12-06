@@ -136,3 +136,13 @@ def test_the_queue_times_each_paragraph_and_remembers_the_average(tmp_path):
     q2.enqueue([_passage("strong", "h1")], cutoff=0.3)
     q2.run_pending()  # from the cache: instant, so it must not drag the average down
     assert q2.timing()["seconds_per_paragraph"] == 40
+
+
+def test_paragraphs_that_do_not_drive_the_flag_wait_to_be_asked_for(tmp_path):
+    q, _ = _queue(tmp_path)
+    p = _passage("strong", "h1")
+    p["paragraphs"].append({"hash": "h2", "text": "nine ten", "pos": 1, "word_index": 2, "key": False})
+    p["paragraphs"][0]["key"] = True
+    q.enqueue([p], cutoff=0.3)
+    assert q.get("h1")["state"] == "pending" and q.get("h2")["state"] == "on_request"
+    assert q.counts() == {"ready": 0, "total": 1}

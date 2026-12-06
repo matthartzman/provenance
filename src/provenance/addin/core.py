@@ -73,6 +73,29 @@ def block_positions(order: list[int], blocks: dict[int, str], word_paragraphs: l
     return dict(zip(order, map_paragraphs([blocks[i] for i in order], word_paragraphs)))
 
 
+MIN_DROP = 0.05  # a paragraph whose removal moves the passage less than this does not stand out
+
+
+def pinpoint(texts: list[str], positions: list[int], score: float, score_fn) -> tuple[dict[int, dict], bool]:
+    """Which paragraphs drive a passage's score: rescore the passage with each one left out.
+
+    A paragraph is key when leaving it out lowers the score by at least half the largest drop (and at least
+    ``MIN_DROP``). When no paragraph moves the score that much, the whole passage reads that way: all are key and
+    ``spread`` is True. The scores stay those of the calibrated detector; only the comparison is new.
+    """
+    if len(positions) < 2:
+        return {pos: {"without": None, "drop": None, "key": True} for pos in positions}, False
+    out = {}
+    for pos in positions:
+        without = round(float(score_fn(texts[:pos] + texts[pos + 1 :])), 3)
+        out[pos] = {"without": without, "drop": round(score - without, 3)}
+    top = max(v["drop"] for v in out.values())
+    spread = top < MIN_DROP
+    for v in out.values():
+        v["key"] = spread or v["drop"] >= max(MIN_DROP, 0.5 * top)
+    return out, spread
+
+
 class Engine:
     """The detector, loaded once, plus the last few scans so suggestions and replacements can refer to them."""
 
@@ -114,15 +137,38 @@ class Engine:
     def scan_progress(self) -> dict:
         """Where the current (or last) scan is: phase, windows scored of the total, and seconds since it started."""
         p = dict(self._progress)
-        start, end = p.pop("started"), p.pop("finished")
-        p["elapsed"] = None if start is None else round((end if end is not None else self.clock()) - start, 1)
+        start, end, phase_start = p.pop("started"), p.pop("finished"), p.pop("phase_started", None)
+        now = end if end is not None else self.clock()
+        p["elapsed"] = None if start is None else round(now - start, 1)
+        p["phase_elapsed"] = None if phase_start is None else round(now - phase_start, 1)
         return p
+
+    def _pinpoint_all(self, passages: list[dict]) -> None:
+        """Strong and Mild passages get per-paragraph figures; Weak ones are below the cut-off, so all stay marked."""
+        todo = [p for p in passages if p["group"] in ("strong", "mild") and len(p["paragraphs"]) > 1]
+        self._progress.update(phase="pinpointing", done=0, total=sum(len(p["paragraphs"]) for p in todo), phase_started=self.clock())
+        for p in passages:
+            p["spread"] = False
+            if p not in todo:
+                for para in p["paragraphs"]:
+                    para.update(without=None, drop=None, key=True)
+                continue
+
+            def counted(texts):
+                score = self.passage_score(texts)
+                self._progress["done"] += 1
+                return score
+
+            figures, p["spread"] = pinpoint(p["texts"], [x["pos"] for x in p["paragraphs"]], p["score"], counted)
+            for para in p["paragraphs"]:
+                para.update(figures[para["pos"]])
 
     def set_scan_phase(self, phase: str, finished: bool = False) -> None:
         self._progress.update(phase=phase, finished=self.clock() if finished else None)
 
     def scan(self, docx_bytes: bytes, word_paragraphs: list[str], sensitivity: str, doc_path: str = "") -> dict:
-        self._progress = {"phase": "reading", "done": 0, "total": 0, "started": self.clock(), "finished": None}
+        now = self.clock()
+        self._progress = {"phase": "reading", "done": 0, "total": 0, "started": now, "phase_started": now, "finished": None}
         try:
             out = self._scan(docx_bytes, word_paragraphs, sensitivity, doc_path)
         except BaseException:
@@ -190,6 +236,7 @@ class Engine:
                     unmatched.append({"passage": passage["id"], "excerpt": p["text"][:80]})
             passages.append(passage)
         passages.sort(key=lambda p: (GROUP_ORDER[p["group"]], p["window"]))
+        self._pinpoint_all(passages)
 
         scan_id = uuid.uuid4().hex[:12]
         self.scans[scan_id] = {

@@ -125,7 +125,7 @@ class RewriteQueue:
     # ------------------------------------------------------------ public
 
     def enqueue(self, passages: list[dict], cutoff: float) -> None:
-        """Register every paragraph of these passages. Strong and Mild ones start; Weak ones wait to be asked for."""
+        """Register every paragraph of these passages. Key paragraphs of Strong and Mild passages start; the rest wait."""
         with self.lock:
             for p in passages:
                 for para in p["paragraphs"]:
@@ -133,10 +133,12 @@ class RewriteQueue:
                     if job and job["state"] in ("ready", "pending", "running"):
                         job.update(texts=p["texts"], pos=para["pos"], original=p["score"], cutoff=cutoff)
                         continue
+                    auto = p["group"] != "weak" and para.get("key") is not False
                     self.jobs[para["hash"]] = {
                         "hash": para["hash"], "paragraph": para["text"], "texts": p["texts"], "pos": para["pos"],
                         "original": p["score"], "cutoff": cutoff, "group": p["group"], "window": p["window"],
-                        "state": "on_request" if p["group"] == "weak" else "pending",
+                        # Weak passages, and paragraphs that do not drive their passage's score, wait to be asked for
+                        "state": "pending" if auto else "on_request", "auto": auto,
                         "rewrites": [], "reason": "", "priority": False,
                     }
             self.lock.notify_all()
@@ -162,7 +164,7 @@ class RewriteQueue:
 
     def counts(self) -> dict:
         with self.lock:
-            active = [j for j in self.jobs.values() if j["group"] != "weak" or j["priority"]]
+            active = [j for j in self.jobs.values() if j.get("auto", True) or j["priority"]]
             return {"ready": sum(j["state"] in ("ready", "unavailable") for j in active), "total": len(active)}
 
     def timing(self) -> dict:
@@ -183,7 +185,7 @@ class RewriteQueue:
             self._per = self._load_timing()
             for j in self.jobs.values():
                 if j["state"] == "unavailable":
-                    j["state"] = "pending" if (j["group"] != "weak" or j["priority"]) else "on_request"
+                    j["state"] = "pending" if (j.get("auto", True) or j["priority"]) else "on_request"
 
     def start(self) -> None:
         if self._thread is None:

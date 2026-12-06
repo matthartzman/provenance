@@ -153,3 +153,32 @@ def test_scan_reports_progress_as_it_scores(book_docx, tmp_path, monkeypatch):
     assert [s["done"] for s in seen] == list(range(1, len(seen) + 1)) and seen[-1]["total"] == len(seen)
     done = eng.scan_progress()
     assert done["phase"] == "done" and done["done"] == done["total"] and done["elapsed"] >= 0
+
+
+def test_pinpoint_finds_the_paragraphs_whose_removal_lowers_the_score():
+    from provenance.addin.core import pinpoint
+
+    texts = ["MARK a", "b", "MARK c", "d"]
+    score_fn = lambda ts: 0.2 + 0.7 * sum("MARK" in t for t in ts) / len(ts)
+    out, spread = pinpoint(texts, [0, 1, 2, 3], score_fn(texts), score_fn)
+    assert not spread and [out[i]["key"] for i in range(4)] == [True, False, True, False]
+    assert out[0]["without"] == 0.433 and out[0]["drop"] == 0.117
+    out, spread = pinpoint(texts, [0, 1, 2, 3], 0.9, lambda ts: 0.9)  # evenly AI-like: no paragraph stands out
+    assert spread and all(v["key"] for v in out.values())
+    out, spread = pinpoint(texts, [2], 0.9, lambda ts: 1 / 0)  # one paragraph: it is the passage, nothing to score
+    assert out == {2: {"without": None, "drop": None, "key": True}} and not spread
+
+
+def test_scan_pinpoints_flagged_passages_and_reports_it(book_docx, tmp_path):
+    eng = _engine(Cal(TABLE), tmp_path)
+    phases = []
+    real = eng.passage_score
+    eng.passage_score = lambda texts: (phases.append(dict(eng.scan_progress())), real(texts))[1]
+    out = eng.scan(book_docx.read_bytes(), [b.text for b in load(book_docx).blocks if b.part == "body"], "balanced")
+    multi = [p for p in out["passages"] if len(p["paragraphs"]) > 1]
+    assert multi, "the sample book needs a passage of several paragraphs"
+    for p in out["passages"]:
+        assert "spread" in p and all({"key", "drop", "without"} <= set(x) for x in p["paragraphs"])
+    assert phases and all(s["phase"] == "pinpointing" for s in phases)
+    assert phases[-1]["total"] == sum(len(p["paragraphs"]) for p in multi) and phases[-1]["done"] == phases[-1]["total"] - 1
+    assert 0 <= phases[-1]["phase_elapsed"] <= phases[-1]["elapsed"]  # time left is estimated from this phase alone

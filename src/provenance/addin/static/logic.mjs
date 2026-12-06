@@ -104,7 +104,8 @@ export function scanEstimate(p) {
   // From the 300-word stretches scored so far; the rest of a scan (reading, matching) is quick.
   if (p.phase === "finishing" || p.phase === "done") return { percent: 100, remaining: null };
   if (!p.total || !p.done) return { percent: 0, remaining: null };
-  return { percent: Math.round((100 * p.done) / p.total), remaining: Math.round((p.elapsed / p.done) * (p.total - p.done)) };
+  const spent = p.phase === "pinpointing" ? p.phase_elapsed : p.elapsed;  // each phase has its own pace
+  return { percent: Math.round((100 * p.done) / p.total), remaining: Math.round((spent / p.done) * (p.total - p.done)) };
 }
 
 export function rewriteEstimate(p) {
@@ -131,4 +132,39 @@ export function leftText(seconds) {
 
 export function timerText(label, est, elapsed) {
   return `${label}: ${est.percent}% · ${clockText(elapsed)} elapsed · ${leftText(est.remaining)}`;
+}
+
+// ------------------------------------------------------------------ which paragraphs drive a passage
+
+export function pinpointSummary(passage) {
+  const n = passage.paragraphs.length;
+  if (n < 2) return "";
+  if (passage.spread) return `spread evenly over ${n} paragraphs`;
+  return `${passage.paragraphs.filter((x) => x.key).length} of ${n} paragraphs drive the score`;
+}
+
+export function pinpointText(para, passage) {
+  if (passage.spread) return "No single paragraph stands out: the whole passage reads this way.";
+  if (para.drop == null) return "";
+  const from = Number(passage.score).toFixed(2), to = Number(para.without).toFixed(2);
+  return para.key
+    ? `Leaving this paragraph out lowers the passage from ${from} to ${to}: it is one of the paragraphs driving the score.`
+    : `Leaving this paragraph out changes the passage only from ${from} to ${to}: rewrite the marked paragraphs first.`;
+}
+
+export function rewriteTimerText(p) {
+  if (!p.total) return "";
+  if (p.ready >= p.total) return `Suggestions: all ${p.total} paragraphs ready${p.elapsed != null ? ` (took ${clockText(p.elapsed)})` : ""} · ${p.rewriter}`;
+  if (p.elapsed == null) return `Suggestions: ${p.ready} of ${p.total} paragraphs ready · starting · ${p.rewriter}`;
+  const label = `Suggestions ${p.ready} of ${p.total} paragraphs (${p.rewriter})`;
+  if (!p.seconds_per_paragraph && p.running_for != null) {  // nothing timed yet: show the work in hand rather than a frozen bar
+    return `${label}: writing paragraph ${p.ready + 1} for ${clockText(p.running_for)} · ${clockText(p.elapsed)} elapsed · time left shows once a paragraph has been timed`;
+  }
+  return timerText(label, rewriteEstimate(p), p.elapsed);
+}
+
+export function noRewriteText(passage) {
+  const n = passage.paragraphs.length;
+  const base = `The drafts written for this paragraph did not lower the passage's score (${Number(passage.score).toFixed(2)}), so none is shown.`;
+  return n > 1 ? `${base} This paragraph is one of ${n} in the passage, so changing it alone moves the score little.` : base;
 }
