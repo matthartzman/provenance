@@ -191,3 +191,11 @@ test("each alternative says how it is graded, in plain words", async () => {
   assert.equal(alternativeLine({ text: "x", grade: "rare", own_per_10k: 0, ai_per_10k: 0 }), "too rare in the samples to grade");
   assert.equal(alternativeLine({ text: "note. The", grade: "rare", computed: true }), "the same words, punctuated plainly");
 });
+
+test("an in-context version says how far it moves its passage, or that it is not graded", async () => {
+  const { contextLabel, contextWaitText } = await import("../../src/provenance/addin/static/logic.mjs");
+  assert.equal(contextLabel({ toward: 0.25 }), "moves the passage 25% of the way to the cut-off");
+  assert.equal(contextLabel({ toward: 0 }), "does not move the passage's score");
+  assert.equal(contextLabel({ toward: null }), "not in a flagged passage, so not graded");
+  assert.equal(contextWaitText({ elapsed: 75, rewriter: "gemma4:latest" }), "Writing three versions of this sentence with gemma4:latest · 1:15");
+});

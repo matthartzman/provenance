@@ -1,6 +1,6 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, alternativeLine, decisionText, noRewriteText, phraseLine, progressLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  CARD_TITLE, GROUP_TITLE, alternativeLine, contextLabel, contextWaitText, decisionText, noRewriteText, phraseLine, progressLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
   replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
@@ -554,6 +554,8 @@ async function showPhrase(k, select) {
       <div class="label">${esc(alternativeLine(a))}</div>
       <div class="actions"><button class="primary" data-alt="${i}" data-phrase-k="${k}">Use</button></div></div>`).join("")
       : `<p class="muted">No listed option for this one: it needs the sentence rewritten.</p>`}
+    <h3>In context</h3>
+    <div id="context"><button id="phrase-context" data-phrase-k="${k}" title="The rewriter writes this sentence three ways, in your style; a version you use is recorded in the review log">Suggest in context</button></div>
     <div class="detail-actions"><button id="phrase-dismiss">Remove this mark</button></div>`;
   $("phrase-dismiss").onclick = async () => {
     const ids = [...S.phraseAnn].filter(([, v]) => v === k).map(([id]) => id);
@@ -609,6 +611,83 @@ async function useAlternative(k, i) {
     $("detail").innerHTML = `<p class="muted">Changed to "${esc(alt.text.trim() || alt.text)}". Rescan to see the passage's new score.</p>`;
   } catch (e) {
     setStatus(e.message, "error");
+  }
+}
+
+// ------------------------------------------------------------------ in-context suggestions for a phrase hint
+
+async function suggestInContext(k) {
+  const hit = S.phrases[k];
+  const box = $("context");
+  if (!hit || !box || !S.scan) return;
+  let job;
+  try {
+    job = (await api("/phrase-suggest", { scan_id: S.scan.scan_id, word_index: hit.word_index, hash: hit.hash,
+      start: hit.start, length: hit.length, phrase: hit.phrase })).job;
+  } catch (e) { box.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
+  S.contextFor = k;
+  const tick = async () => {
+    if (S.contextFor !== k || !$("context")) return;  // the author moved on to something else
+    let r;
+    try { r = await api(`/phrase-suggest?job=${encodeURIComponent(job)}`); } catch (e) { $("context").innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
+    if (r.state === "running") {
+      $("context").innerHTML = `<p class="waiting">${esc(contextWaitText(r))}. If paragraph rewrites are running, this waits for the current one.</p>`;
+      setTimeout(tick, 1000);
+      return;
+    }
+    if (r.state !== "ready" || !r.versions.length) { $("context").innerHTML = `<p class="muted">${esc(r.reason || "No version came back.")}</p>`; return; }
+    $("context").innerHTML = r.versions.map((v, i) => `<div class="rewrite">
+      <div class="text">${esc(v.text)}</div>
+      <div class="label">${esc(contextLabel(v))} <span class="caveat">Written by ${esc(r.rewriter)}; recorded in the review log if used.</span></div>
+      <div class="actions"><button class="primary" data-ctx="${i}" data-job="${esc(job)}" data-phrase-k="${k}">Use</button></div></div>`).join("");
+  };
+  tick();
+}
+
+async function useInContext(k, job, i) {
+  const hit = S.phrases[k];
+  if (!hit || !S.scan) return;
+  if (!Office.context.document.url) { setStatus("Save the document first, so the review log knows which file the change belongs to.", "error"); return; }
+  try {
+    let res;
+    await Word.run(async (ctx) => {
+      const found = await phraseRange(ctx, hit);
+      if (!found) throw new Error("This paragraph changed since the scan; Rescan.");
+      const current = wordText(found.p.text);
+      const check = replaceAllowed({ ...(await countBlockers(ctx, found.p)), currentHash: await paraHash(current), scannedHash: hit.hash });
+      if (!check.ok) throw new Error(check.why);
+      res = await api("/phrase-replace", { scan_id: S.scan.scan_id, job, index: i, current_text: current });
+      found.p.insertText(res.paragraph, "Replace");
+      await ctx.sync();
+    });
+    // every mark in this paragraph has moved: drop them rather than leave them in the wrong place
+    const gone = S.phrases.map((h, j) => [h, j]).filter(([h]) => h.word_index === hit.word_index && h.hash === hit.hash).map(([, j]) => j);
+    const ids = [...S.phraseAnn].filter(([, v]) => gone.includes(v)).map(([id]) => id);
+    await Word.run(async (ctx) => { for (const id of ids) ctx.document.getAnnotationById(id).delete(); await ctx.sync(); }).catch(() => {});
+    for (const id of ids) S.phraseAnn.delete(id);
+    for (const j of gone) S.phraseDismissed.add(j);
+    S.paragraphs[hit.word_index] = res.paragraph;
+    let message = "Changed. Recorded in the review log.";
+    const entry = [...S.byHash.values()].find((x) => x.para.word_index === hit.word_index);
+    if (entry && res.passage_id) {
+      const before = entry.passage.score;
+      await removeMarks(entry.passage.paragraphs.map((x) => x.hash), false);
+      S.byHash.delete(entry.para.hash);
+      entry.para.hash = res.new_hash;
+      entry.para.text = res.paragraph;
+      entry.passage.score = res.score;
+      entry.passage.group = res.group || "cleared";
+      entry.passage.progress = res.progress;
+      S.byHash.set(res.new_hash, entry);
+      if (res.group) await mark(entry.passage.paragraphs.map((x) => x.hash));
+      renderAll();
+      message = replacedText(res, before);
+    }
+    $("detail").innerHTML = `<p class="muted">${esc(message)}</p>`;
+  } catch (e) {
+    const box = $("context");
+    if (box) box.insertAdjacentHTML("beforeend", `<p class="error">${esc(e.message)}</p>`);
+    else setStatus(e.message, "error");
   }
 }
 
@@ -692,6 +771,8 @@ function wire() {
   $("detail").onclick = async (ev) => {
     const t = ev.target;
     if (t.dataset.alt !== undefined) return useAlternative(Number(t.dataset.phraseK), Number(t.dataset.alt));
+    if (t.id === "phrase-context") return suggestInContext(Number(t.dataset.phraseK));
+    if (t.dataset.ctx !== undefined) return useInContext(Number(t.dataset.phraseK), t.dataset.job, Number(t.dataset.ctx));
     if (t.dataset.replace !== undefined) return replace(S.current, Number(t.dataset.replace));
     if (t.dataset.go) return show(t.dataset.go, true);
     if (t.id === "suggest") {
