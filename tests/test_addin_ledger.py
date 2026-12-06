@@ -42,6 +42,16 @@ def test_disclosure_names_replaced_passages_and_rewriters(scanned, tmp_path):
     assert ids["P-001"] not in [f["id"] for f in unresolved(led)]
 
 
+def test_disclosure_counts_replaced_paragraphs_and_does_not_claim_the_text_is_untouched(scanned, tmp_path):
+    report, flags, unsure = scanned
+    led, ids = open_ledger("C:/books/draft.docx", report, flags, unsure, "balanced", home=tmp_path)
+    record_replace(led, ids["P-001"], "a1", "b2", "gemma4:latest", 0.91, 0.80)
+    record_replace(led, ids["P-001"], "c3", "d4", "gemma4:latest", 0.80, 0.55)
+    md = disclosure_markdown(led, "draft.docx", "0" * 64)
+    assert "2 paragraph(s) in all" in md.split("## Draft disclosure statement")[1].split("##")[0]
+    assert "changes no text of the manuscript" not in md
+
+
 def test_ledger_reopens_for_the_same_document_and_keeps_history(scanned, tmp_path):
     report, flags, unsure = scanned
     led, ids = open_ledger("C:/books/draft.docx", report, flags, unsure, "balanced", home=tmp_path)
