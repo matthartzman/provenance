@@ -1,7 +1,7 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, alternativeLine, scoreChange, sentenceSpan, usageLine, contextLabel, contextWaitText, decisionText, noRewriteText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
-  replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, underlined, uploadTooLarge, wordText, clockText,
+  CARD_TITLE, GROUP_TITLE, alternativeLine, scoreChange, sentenceSpan, usageLine, contextLabel, contextWaitText, decisionText, noRewriteText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteProgress, scanStep, scanSummary, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -46,6 +46,13 @@ async function api(path, body) {
   return data;
 }
 
+// Progress in the status line: a bold step, then the detail, styled apart from the actions.
+function setProgress({ head, detail }) {
+  const el = $("status");
+  el.className = "progress-msg";
+  el.innerHTML = `<b>${esc(head)}</b>${esc(detail)}`;
+}
+
 function setStatus(text, kind = "muted") {
   const el = $("status");
   el.className = kind;
@@ -66,14 +73,11 @@ function watchScan() {
     try { sp = await api("/scan-progress"); } catch { /* the next tick tries again */ }
     if (stopped) return;
     if (!sp || !["reading", "scoring", "pinpointing", "finishing"].includes(sp.phase)) {  // still uploading, or the last scan's figures
-      setStatus(`Sending the document to the service on this PC... ${clockText((Date.now() - sentAt) / 1000)}`);
+      setProgress(scanStep(null, null, (Date.now() - sentAt) / 1000));
       return setBar("scan-bar", 0);
     }
     const est = scanEstimate(sp);
-    setStatus(sp.phase === "reading" ? `Scanning: reading the document · ${clockText(sp.elapsed)} elapsed`
-      : sp.phase === "finishing" ? `Scanning: finishing (loading your style examples, first scan only) · ${clockText(sp.elapsed)} elapsed`
-      : sp.phase === "pinpointing" ? timerText(`Finding which paragraphs drive each flag: ${sp.done} of ${sp.total}`, est, sp.elapsed)
-      : timerText(`Scanning ${sp.done} of ${sp.total} stretches`, est, sp.elapsed));
+    setProgress(scanStep(sp, est));
     setBar("scan-bar", est.percent);
   };
   let stopped = false;
@@ -86,13 +90,18 @@ function renderRewriteTimer() {
   // Between polls the clock keeps moving: add the seconds since the last answer.
   if (!S.rw) return;
   const { p, at } = S.rw;
-  if (!p.total) { $("progress").textContent = ""; return setBar("rewrite-bar", null); }
   const done = p.ready >= p.total;
   const dt = done ? 0 : (Date.now() - at) / 1000;
   const now = { ...p, elapsed: p.elapsed == null ? null : p.elapsed + dt, running_for: p.running_for == null ? null : p.running_for + dt };
-  $("progress").textContent = rewriteTimerText(now);
-  const est = rewriteEstimate(now);
-  setBar("rewrite-bar", done ? null : est.percent);
+  const r = rewriteProgress(now);
+  const el = $("progress"), hint = $("progress-hint");
+  el.hidden = !r;
+  hint.hidden = !r || !r.hint;
+  if (!r) return setBar("rewrite-bar", null);
+  el.className = r.done ? "muted" : "progress-msg";
+  el.innerHTML = r.done ? esc(r.detail) : `<b>${esc(r.head)}</b>${esc(r.detail)}`;
+  hint.textContent = r.hint;
+  setBar("rewrite-bar", done ? null : rewriteEstimate(now).percent);
 }
 
 // ------------------------------------------------------------------ reading the document
@@ -229,7 +238,8 @@ async function scan() {
   S.busy = true;
   $("scan").disabled = true;
   try {
-    setStatus("Reading the document...");
+    const began = Date.now();
+    setProgress(scanStep(null, null, 0));
     const [bytes, paragraphs] = await Promise.all([readFileBytes(), readParagraphs()]);
     if (uploadTooLarge(bytes.length)) {
       setStatus(`This document is ${(bytes.length / 1048576).toFixed(0)} MB; the add-in can send up to about ${MAX_UPLOAD_BYTES / 1048576} MB. Split it or scan it with the command line.`, "error");
@@ -258,11 +268,14 @@ async function scan() {
       passage.first_group = passage.group;
       for (const para of passage.paragraphs) S.byHash.set(para.hash, { passage, para });
     }
+    setProgress(scanStep({ phase: "marking" }));
     renderAll();
     await mark([...S.byHash.keys()]);
     await markPhrases();
+    S.scanCount = (S.scanCount || 0) + 1;
     const when = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    setStatus(`Scanned at ${when}: ${out.passages.length} passage(s) to review.` + (S.annotations ? "" : " (Underlines need a newer Word; use the list below.)"));
+    setStatus(scanSummary(out.passages, (Date.now() - began) / 1000, S.scanCount) + ` Finished at ${when}.`
+      + (S.annotations ? "" : " (Underlines need a newer Word; use the list below.)"));
     startPolling();
   } catch (e) {
     setStatus(e.message.includes("Failed to fetch") ? "The local service is not running. Start it with: uv run provenance serve" : e.message, "error");
@@ -277,8 +290,6 @@ async function scan() {
 function renderAll() {
   const out = S.scan;
   $("scan").textContent = "Rescan";
-  $("warning").hidden = out.gates_passed;
-  $("warning").textContent = "This calibration did not pass all its checks: treat scores as indicative only.";
   const c = groupCounts(out.passages, out.tables);
   $("groups").hidden = false;
   $("count-all").textContent = out.passages.length;
@@ -461,7 +472,7 @@ async function replace(hash, index, btn) {
   if (!entry || !S.scan) return;
   if (!Office.context.document.url) { detailMessage("Save the document first, so the review log knows which file the replacement belongs to."); return; }
   const done = busy(btn, "Replacing...");
-  detailMessage("Replacing, then rescoring the passage...", "muted");
+  detailMessage("Replacing, then rescoring the passage...", "waiting");
   try {
     await Word.run(async (ctx) => {
       const p = await findParagraph(ctx, entry);
