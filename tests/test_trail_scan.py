@@ -116,7 +116,8 @@ def test_scan_without_a_model_still_reports_other_signals(book_docx):
     assert report.meta["signals"]["surprisal"] is False
 
 
-def test_cli_scan_writes_report_and_honours_overrides(book_docx, tmp_path):
+def test_cli_scan_writes_report_and_honours_overrides(book_docx, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # away from any calibration/model.json of the author's, which would need the model
     runner = CliRunner()
     res = runner.invoke(app, ["scan", str(book_docx), "--no-model", "--out", str(tmp_path / "out")])
     assert res.exit_code == 0, res.output
