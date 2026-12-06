@@ -10,12 +10,14 @@ import base64
 import binascii
 import json
 import os
+import re
 import secrets
 import threading
 import time
 from pathlib import Path
 from typing import Optional
 
+from ..aigen import ollama_model_details
 from ..remediate import save_ledger
 from .core import Engine, para_hash
 from .install import ADDIN_HOME
@@ -37,6 +39,21 @@ def ollama_factory(model: str):
     return lambda t: ollama_completer(model, temperature=t, timeout=600, min_words=1)
 
 
+def model_descriptors(name: str, size: float, parameter_size: str) -> list[str]:
+    """Plain words for a local model: speed from its size on disk, strength from its parameter count, both on this PC."""
+    out = []
+    gb = (size or 0) / 1e9
+    if gb > 0:
+        out.append("fastest" if gb < 3 else "fast" if gb < 6 else "slower" if gb < 9 else "slowest")
+    m = re.match(r"([\d.]+)\s*([BM])", parameter_size or "", re.I)
+    if m:
+        billions = float(m.group(1)) / (1000 if m.group(2).upper() == "M" else 1)
+        out.append("weaker" if billions < 4 else "moderate" if billions < 10 else "stronger")
+    if "code" in name.lower():
+        out.append("made for code, not prose")
+    return out
+
+
 def claude_factory(model: str):
     from ..aigen import anthropic_completer
 
@@ -54,6 +71,7 @@ class Api:
         self.phrases: dict = {}  # phrase -> counts in your writing and the AI samples; built with the style examples
         self.alts = load_alternatives()
         self.jobs: dict = {}  # in-context suggestion jobs, by id
+        self.model_lister = ollama_model_details  # replaced in tests
         self.alt_grades: dict = {}  # alternative -> grade from the same samples; ungraded until they load
         self.settings = {
             "rewriter": queue.rewriter,
@@ -79,6 +97,7 @@ class Api:
             ("GET", "/phrase-suggest"): self.phrase_poll,
             ("POST", "/phrase-replace"): self.phrase_replace,
             ("GET", "/settings"): self.get_settings,
+            ("GET", "/models"): self.models,
             ("POST", "/settings"): self.set_settings,
         }
         fn = routes.get((method, path))
@@ -356,6 +375,20 @@ class Api:
             save_ledger(led, path)
             p["decision"] = status
         return 200, {"status": status, "ledger_id": ledger_id}
+
+    def models(self, q: dict):
+        """The local models installed in Ollama, for the rewriter list, each with plain descriptors."""
+        current = self.settings["local_rewriter"]
+        try:
+            found = self.model_lister()
+        except Exception as exc:  # Ollama not running: the panel keeps the current name and says why
+            return 200, {"models": [], "current": current, "error": f"Ollama is not reachable, so the list is empty: {exc}"}
+        models = []
+        for m in found:
+            words = model_descriptors(m["name"], m.get("size") or 0, m.get("parameter_size") or "")
+            size = f"{m['size'] / 1e9:.1f} GB" if m.get("size") else ""
+            models.append({"name": m["name"], "descriptors": words, "label": " · ".join([m["name"], *([size] if size else []), *words])})
+        return 200, {"models": models, "current": current, "error": ""}
 
     def get_settings(self, q: dict):
         return 200, {**self.settings, "rewriter": self.queue.rewriter, "claude_notice": CLAUDE_NOTICE,

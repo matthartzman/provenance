@@ -199,3 +199,19 @@ test("an in-context version says how far it moves its passage, or that it is not
   assert.equal(contextLabel({ toward: null }), "not in a flagged passage, so not graded");
   assert.equal(contextWaitText({ elapsed: 75, rewriter: "gemma4:latest" }), "Writing three versions of this sentence with gemma4:latest · 1:15");
 });
+
+test("scoreChange shows where a passage started and where it is now", async () => {
+  const { scoreChange } = await import("../../src/provenance/addin/static/logic.mjs");
+  assert.equal(scoreChange({ score: 0.97, first_score: 0.97 }), "");
+  assert.equal(scoreChange({ score: 0.62, first_score: 0.97, progress: 0.4 }), "Score 0.97 → 0.62 · 40% of the way to the cut-off");
+  assert.equal(scoreChange({ score: 0.97, first_score: 0.97, progress: 0.25 }), "Score still 0.97 (flat this high) · 25% of the way to the cut-off");
+  assert.equal(scoreChange({ score: 0.3, first_score: 0.97, progress: 1, group: "cleared" }), "Score 0.97 → 0.30 · cleared");
+});
+
+test("sentenceSpan matches the Python side", async () => {
+  const { sentenceSpan } = await import("../../src/provenance/addin/static/logic.mjs");
+  const t = "First one. Moreover, the barn fell. Last.";
+  const [s, e] = sentenceSpan(t, 11, 20);
+  assert.equal(t.slice(s, e), "Moreover, the barn fell.");
+  assert.deepEqual(sentenceSpan("No stop here", 3, 7), [0, 12]);
+});

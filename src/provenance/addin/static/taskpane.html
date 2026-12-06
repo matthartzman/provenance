@@ -46,9 +46,10 @@
 </footer>
 
 <section id="settings" hidden>
-  <label>Local rewriter (Ollama model)
-    <input id="local-rewriter" type="text" value="gemma4:latest">
+  <label>Local rewriter (installed Ollama models; speed and strength are for this PC)
+    <select id="local-rewriter"><option value="gemma4:latest">gemma4:latest</option></select>
   </label>
+  <div id="models-msg" class="muted"></div>
   <label class="check"><input id="include-undated" type="checkbox"> Also use my undated long documents as style examples</label>
   <div class="claude">
     <label class="check"><input id="claude" type="checkbox"> Use Claude to write rewrites</label>

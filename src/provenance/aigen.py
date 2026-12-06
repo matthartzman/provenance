@@ -160,6 +160,17 @@ def ollama_models(host: str = "http://localhost:11434", timeout: float = 10) -> 
         raise OllamaError(f"cannot reach Ollama at {host}: {exc}") from exc
 
 
+def ollama_model_details(host: str = "http://localhost:11434", timeout: float = 10) -> list[dict]:
+    """Each installed model's name, size on disk in bytes and parameter count as Ollama reports it ("7.6B")."""
+    try:
+        with urllib.request.urlopen(host.rstrip("/") + "/api/tags", timeout=timeout) as r:
+            models = json.load(r).get("models", [])
+    except (urllib.error.URLError, OSError) as exc:
+        raise OllamaError(f"cannot reach Ollama at {host}: {exc}") from exc
+    return [{"name": m["name"], "size": m.get("size") or 0, "parameter_size": (m.get("details") or {}).get("parameter_size", "")}
+            for m in models]
+
+
 def ollama_completer(model: str, host: str = "http://localhost:11434", temperature: float = 0.8, timeout: float = 900, min_words: int = 40):
     """A ``complete`` function backed by a local Ollama server (no key, nothing leaves your PC)."""
     url = host.rstrip("/") + "/api/chat"
