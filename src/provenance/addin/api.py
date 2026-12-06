@@ -167,10 +167,20 @@ class Api:
         expected = para_hash(text) if body.get("applied") else para["hash"]
         if para_hash(str(body.get("current_text", ""))) != expected:
             return 409, {"error": STALE}
+        cutoff = self.engine.threshold(stored["sensitivity"])
+        progress = None
+        if hasattr(self.engine, "passage_both"):  # near the top the shown score is flat: measure on the raw score
+            start = p.setdefault("start_raw", self.engine.passage_both(p["texts"])[1])  # where the passage began
         texts = list(p["texts"])
         texts[para["pos"]] = text
-        score = round(self.engine.passage_score(texts), 3)
-        cutoff = self.engine.threshold(stored["sensitivity"])
+        if hasattr(self.engine, "passage_both"):
+            score, raw = self.engine.passage_both(texts)
+            cut = self.engine.logit_at(cutoff)
+            if start > cut:
+                progress = round(min(1.0, max(0.0, (start - raw) / (start - cut))), 2)
+        else:
+            score = self.engine.passage_score(texts)
+        score = round(score, 3)
         group = "strong" if score > self.engine.threshold("strict") else "mild" if score > cutoff else "weak" if score >= 0.5 * cutoff else None
         before = para["hash"]
         with self.lock:
@@ -181,9 +191,10 @@ class Api:
             ledger_id = stored.get("ledger_ids", {}).get(p["id"], p["id"])
             record_replace(led, ledger_id, before, para_hash(text), self.queue.rewriter, p["score"], score)
             save_ledger(led, path)
-            p["texts"], p["score"], p["group"] = texts, score, group or "cleared"
-            para["text"], para["hash"] = text, para_hash(text)
-        return 200, {"text": text, "score": score, "clears": score <= cutoff, "group": group, "new_hash": para["hash"], "ledger_id": ledger_id}
+            p["texts"], p["score"], p["group"], p["progress"] = texts, score, group or "cleared", progress
+            para["text"], para["hash"], para["replaced"] = text, para_hash(text), True
+        return 200, {"text": text, "score": score, "clears": score <= cutoff, "group": group, "new_hash": para["hash"],
+                     "ledger_id": ledger_id, "progress": progress}
 
     def get_settings(self, q: dict):
         return 200, {**self.settings, "rewriter": self.queue.rewriter, "claude_notice": CLAUDE_NOTICE,
