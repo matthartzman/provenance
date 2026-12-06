@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
@@ -79,6 +80,8 @@ class Engine:
         self.cal, self.scorer, self.lexicon, self.home = cal, scorer, lexicon, Path(home)
         self.scans: "OrderedDict[str, dict]" = OrderedDict()
         self.scoring = threading.RLock()  # the language model's tokenizer is not safe across threads
+        self.clock = time.monotonic
+        self._progress = {"phase": "idle", "done": 0, "total": 0, "started": None, "finished": None}
 
     @classmethod
     def load_default(cls, calibration: Path = Path("calibration/model.json")) -> "Engine":
@@ -108,7 +111,30 @@ class Engine:
 
     # ------------------------------------------------------------ scanning
 
+    def scan_progress(self) -> dict:
+        """Where the current (or last) scan is: phase, windows scored of the total, and seconds since it started."""
+        p = dict(self._progress)
+        start, end = p.pop("started"), p.pop("finished")
+        p["elapsed"] = None if start is None else round((end if end is not None else self.clock()) - start, 1)
+        return p
+
+    def set_scan_phase(self, phase: str, finished: bool = False) -> None:
+        self._progress.update(phase=phase, finished=self.clock() if finished else None)
+
     def scan(self, docx_bytes: bytes, word_paragraphs: list[str], sensitivity: str, doc_path: str = "") -> dict:
+        self._progress = {"phase": "reading", "done": 0, "total": 0, "started": self.clock(), "finished": None}
+        try:
+            out = self._scan(docx_bytes, word_paragraphs, sensitivity, doc_path)
+        except BaseException:
+            self.set_scan_phase("failed", finished=True)
+            raise
+        self.set_scan_phase("done", finished=True)
+        return out
+
+    def _scored(self, done: int, total: int) -> None:
+        self._progress.update(phase="scoring", done=done, total=total)
+
+    def _scan(self, docx_bytes: bytes, word_paragraphs: list[str], sensitivity: str, doc_path: str = "") -> dict:
         if sensitivity not in ("strict", "balanced", "sensitive"):
             raise ValueError("sensitivity must be strict, balanced or sensitive")
         tmp = self.home / "tmp"
@@ -121,7 +147,7 @@ class Engine:
                 raise ValueError("Word sent a document that could not be read: " + "; ".join(check.problems))
             parsed = load(path)
             with self.scoring:
-                report = run_scan(path, scorer=self.scorer, model=self.cal, sensitivity=sensitivity, config=segment_config_for(self.cal))
+                report = run_scan(path, scorer=self.scorer, model=self.cal, sensitivity=sensitivity, config=segment_config_for(self.cal), progress=self._scored)
             flags = build_flags(report, parsed, sensitivity, self.lexicon)
             uncertain = build_uncertain(report, parsed)
             table_flags = build_flags(report, parsed, sensitivity, self.lexicon, table=True)

@@ -111,3 +111,28 @@ def test_cache_survives_a_new_queue(tmp_path):
 
 def test_prompt_asks_for_about_the_same_length():
     assert "about the same length as the passage (4 words)" in rewrite_prompt("One two three four.", [])
+
+
+def test_the_queue_times_each_paragraph_and_remembers_the_average(tmp_path):
+    clock = [100.0]
+    mid = []
+
+    def reply(prompt):
+        clock[0] += 20  # each draft takes 20 s; two drafts per paragraph
+        mid.append(q.timing()["running_for"])
+        return "short one"
+
+    q, _ = _queue(tmp_path, reply)
+    q.clock = lambda: clock[0]
+    assert q.timing() == {"elapsed": None, "seconds_per_paragraph": None, "running_for": None}
+    q.enqueue([_passage("strong", "h1"), _passage("mild", "h2", window=2)], cutoff=0.3)
+    q.run_pending()
+    assert mid == [20, 40, 20, 40]  # how long the paragraph in hand has been running
+    assert q.timing() == {"elapsed": 80, "seconds_per_paragraph": 40, "running_for": None}
+
+    q2, _ = _queue(tmp_path, reply)  # a new session starts from the average it learned
+    q2.clock = lambda: clock[0]
+    assert q2.timing()["seconds_per_paragraph"] == 40
+    q2.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q2.run_pending()  # from the cache: instant, so it must not drag the average down
+    assert q2.timing()["seconds_per_paragraph"] == 40

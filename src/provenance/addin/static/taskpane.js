@@ -1,7 +1,7 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
   CARD_TITLE, GROUP_TITLE, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
-  replaceAllowed, rewriteLabel, toBase64, uploadTooLarge, wordText,
+  replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -20,6 +20,8 @@ const S = {
   current: null,         // paragraph hash shown in the detail area
   annotations: false,    // Word supports critique annotations (WordApi 1.7)
   polling: null,
+  ticker: null,          // redraws the suggestions timer every second
+  rw: null,              // last /progress answer and when it came
   busy: false,
 };
 
@@ -44,6 +46,51 @@ function setStatus(text, kind = "muted") {
   const el = $("status");
   el.className = kind;
   el.textContent = text;
+}
+
+function setBar(id, percent) {
+  const bar = $(id);
+  bar.hidden = percent == null;
+  if (percent != null) bar.firstElementChild.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+}
+
+function watchScan() {
+  // Polls the service once a second while a scan runs; returns a function that stops it.
+  const sentAt = Date.now();
+  const tick = async () => {
+    let sp = null;
+    try { sp = await api("/scan-progress"); } catch { /* the next tick tries again */ }
+    if (stopped) return;
+    if (!sp || !["reading", "scoring", "finishing"].includes(sp.phase)) {  // still uploading, or the last scan's figures
+      setStatus(`Sending the document to the service on this PC... ${clockText((Date.now() - sentAt) / 1000)}`);
+      return setBar("scan-bar", 0);
+    }
+    const est = scanEstimate(sp);
+    setStatus(sp.phase === "reading" ? `Scanning: reading the document · ${clockText(sp.elapsed)} elapsed`
+      : sp.phase === "finishing" ? `Scanning: finishing (loading your style examples, first scan only) · ${clockText(sp.elapsed)} elapsed`
+      : timerText(`Scanning ${sp.done} of ${sp.total} stretches`, est, sp.elapsed));
+    setBar("scan-bar", est.percent);
+  };
+  let stopped = false;
+  const timer = setInterval(tick, 1000);
+  tick();
+  return () => { stopped = true; clearInterval(timer); setBar("scan-bar", null); };
+}
+
+function renderRewriteTimer() {
+  // Between polls the clock keeps moving: add the seconds since the last answer.
+  if (!S.rw) return;
+  const { p, at } = S.rw;
+  if (!p.total) { $("progress").textContent = ""; return setBar("rewrite-bar", null); }
+  const done = p.ready >= p.total;
+  const dt = done ? 0 : (Date.now() - at) / 1000;
+  const now = { ...p, elapsed: p.elapsed == null ? null : p.elapsed + dt, running_for: p.running_for == null ? null : p.running_for + dt };
+  const est = rewriteEstimate(now);
+  $("progress").textContent = done
+    ? `Suggestions: all ${p.total} paragraphs ready${p.elapsed != null ? ` (took ${clockText(p.elapsed)})` : ""} · ${p.rewriter}`
+    : now.elapsed == null ? `Suggestions: ${p.ready} of ${p.total} paragraphs ready · starting · ${p.rewriter}`
+    : timerText(`Suggestions ${p.ready} of ${p.total} paragraphs (${p.rewriter})`, est, now.elapsed);
+  setBar("rewrite-bar", done ? null : est.percent);
 }
 
 // ------------------------------------------------------------------ reading the document
@@ -170,13 +217,18 @@ async function scan() {
       setStatus(`This document is ${(bytes.length / 1048576).toFixed(0)} MB; the add-in can send up to about ${MAX_UPLOAD_BYTES / 1048576} MB. Split it or scan it with the command line.`, "error");
       return;
     }
-    setStatus("Scoring the document on this PC (a long manuscript takes a minute or two)...");
-    const out = await api("/scan", {
-      docx_b64: toBase64(bytes),
-      paragraphs,
-      sensitivity: $("sensitivity").value,
-      doc_path: Office.context.document.url || "",
-    });
+    const stopWatching = watchScan();
+    let out;
+    try {
+      out = await api("/scan", {
+        docx_b64: toBase64(bytes),
+        paragraphs,
+        sensitivity: $("sensitivity").value,
+        doc_path: Office.context.document.url || "",
+      });
+    } finally {
+      stopWatching();
+    }
     await removeMarks([...S.annIds.keys()]);
     S.scan = out;
     S.byHash.clear(); S.sugg.clear(); S.fetched.clear(); S.dismissed.clear(); S.current = null;
@@ -371,18 +423,23 @@ async function replace(hash, index) {
 
 function startPolling() {
   clearInterval(S.polling);
-  S.polling = setInterval(async () => {
+  clearInterval(S.ticker);
+  const poll = async () => {
     if (!S.scan) return;
     try {
       const p = await api("/progress");
-      $("progress").textContent = p.total ? `Suggestions ready: ${p.ready} of ${p.total} paragraphs (${p.rewriter})` : "";
+      S.rw = { p, at: Date.now() };
+      renderRewriteTimer();
       // fetch rewrites as they become ready, a few at a time, so the panel has them when a passage is opened
       const waiting = [...S.byHash.keys()].filter((h) => !S.fetched.has(h) && !S.dismissed.has(h) && S.byHash.get(h).passage.group !== "weak"
         && !["unavailable"].includes(S.sugg.get(h)?.state) && !(S.sugg.get(h)?.state === "ready" && !S.sugg.get(h).rewrites.length));
       for (const h of waiting.slice(0, 4)) await refreshSuggestion(h, S.current === h);
-      if (p.total && p.ready >= p.total && !waiting.length) clearInterval(S.polling);
+      if (p.total && p.ready >= p.total && !waiting.length) { clearInterval(S.polling); clearInterval(S.ticker); }
     } catch { /* the next tick tries again */ }
-  }, 8000);
+  };
+  S.polling = setInterval(poll, 5000);
+  S.ticker = setInterval(renderRewriteTimer, 1000);  // the clock moves every second between polls
+  poll();
 }
 
 // ------------------------------------------------------------------ settings
@@ -443,6 +500,7 @@ function wire() {
     if (t.dataset.go) return show(t.dataset.go, true);
     if (t.id === "suggest") {
       try { await api("/prioritise", { scan_id: S.scan.scan_id, hash: S.current }); } catch (e) { return detailMessage(e.message); }
+      startPolling();  // a Weak paragraph joins the queue: keep its timer running
       return refreshSuggestion(S.current, true);
     }
     if (t.id === "dismiss") {

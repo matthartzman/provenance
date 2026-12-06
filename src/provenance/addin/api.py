@@ -62,6 +62,7 @@ class Api:
             ("POST", "/scan"): self.scan,
             ("GET", "/suggestions"): self.suggestions,
             ("GET", "/progress"): self.progress,
+            ("GET", "/scan-progress"): lambda q: (200, self.engine.scan_progress()),
             ("POST", "/prioritise"): self.prioritise,
             ("POST", "/replace"): self.replace,
             ("GET", "/settings"): self.get_settings,
@@ -91,8 +92,10 @@ class Api:
         doc_path = str(body.get("doc_path") or "")
         out = self.engine.scan(data, paragraphs, sensitivity, doc_path)
         stored = self.engine.scans[out["scan_id"]]
-        if self._loader is not None:  # the first scan after start waits for the style examples (they load in ~40 s)
+        if self._loader is not None and self._loader.is_alive():  # the first scan after start waits for the style examples (~40 s)
+            self.engine.set_scan_phase("finishing")
             self._loader.join(timeout=120)
+            self.engine.set_scan_phase("done", finished=True)
         with self.lock:
             led, ids = open_ledger(doc_path, stored["report"], stored["flags"], stored["uncertain"], sensitivity, home=self.home)
             stored["ledger_ids"] = ids
@@ -126,7 +129,7 @@ class Api:
                      "cutoff": self.engine.threshold(stored["sensitivity"]), "rewriter": self.queue.rewriter}
 
     def progress(self, q: dict):
-        return 200, {**self.queue.counts(), "rewriter": self.queue.rewriter}
+        return 200, {**self.queue.counts(), **self.queue.timing(), "rewriter": self.queue.rewriter}
 
     def prioritise(self, body: dict):
         stored = self.engine.scans.get(body.get("scan_id", ""))
