@@ -255,7 +255,7 @@ function renderDetail(hash) {
   } else if (s.state === "on_request") {
     body = `<button id="suggest">Suggest rewrites</button>`;
   } else if (s.state === "pending" || s.state === "running") {
-    body = `<p class="muted">Preparing suggestions${s.ahead ? ` (${s.ahead} paragraph(s) ahead)` : ""}... about a minute each.</p>`;
+    body = `<p class="waiting">${s.state === "running" ? "Writing suggestions for this paragraph now" : `Writing suggestions in your style${s.ahead ? `; ${s.ahead} paragraph(s) ahead of this one` : "; this paragraph is next"}`}. On this PC that takes a few minutes per paragraph; they appear here when ready.</p>`;
   } else if (s.state === "unavailable") {
     body = `<p class="error">${esc(s.reason)}</p>`;
   } else if (!s.rewrites.length) {
@@ -306,6 +306,9 @@ async function show(hash, select = false) {
   }
   renderDetail(hash);
   await refreshSuggestion(hash, true);
+  if (S.sugg.get(hash)?.state === "pending") {  // the paragraph the author is looking at goes to the front of the queue
+    try { await api("/prioritise", { scan_id: S.scan.scan_id, hash }); await refreshSuggestion(hash, true); } catch { /* the queue still gets to it */ }
+  }
 }
 
 // ------------------------------------------------------------------ replace
@@ -372,7 +375,7 @@ function startPolling() {
     if (!S.scan) return;
     try {
       const p = await api("/progress");
-      $("progress").textContent = p.total ? `Suggestions ready: ${p.ready} of ${p.total} (${p.rewriter})` : "";
+      $("progress").textContent = p.total ? `Suggestions ready: ${p.ready} of ${p.total} paragraphs (${p.rewriter})` : "";
       // fetch rewrites as they become ready, a few at a time, so the panel has them when a passage is opened
       const waiting = [...S.byHash.keys()].filter((h) => !S.fetched.has(h) && !S.dismissed.has(h) && S.byHash.get(h).passage.group !== "weak"
         && !["unavailable"].includes(S.sugg.get(h)?.state) && !(S.sugg.get(h)?.state === "ready" && !S.sugg.get(h).rewrites.length));
