@@ -31,6 +31,9 @@ test("number line: ratio, floored ratio, and old calibrations", () => {
 test("rewrite labels say whether the flag clears", () => {
   assert.equal(rewriteLabel({ clears: true, score: 0.412 }, 0.9), "clears the flag (0.41)");
   assert.equal(rewriteLabel({ clears: false, score: 0.7 }, 0.91), "lowers the passage from 0.91 to 0.70");
+  assert.equal(rewriteLabel({ clears: false, score: 0.947, toward: 0.38 }, 0.947), "moves the passage 38% of the way to the cut-off");
+  assert.equal(rewriteLabel({ clears: false, score: 0.889, toward: 0.6 }, 0.947), "moves the passage 60% of the way to the cut-off (0.95 to 0.89)");
+  assert.equal(rewriteLabel({ clears: false, score: 0.947, toward: 0.001 }, 0.947), "moves the passage 1% of the way to the cut-off");
 });
 
 test("colours by group", () => {
@@ -104,10 +107,11 @@ test("pinpointing estimates from its own phase and says plainly which paragraphs
   assert.equal(pinpointSummary(passage), "2 of 3 paragraphs drive the score");
   assert.equal(pinpointSummary({ ...passage, spread: true }), "spread evenly over 3 paragraphs");
   assert.equal(pinpointSummary({ score: 0.9, spread: false, paragraphs: [{ key: true, drop: null }] }), "");
-  assert.equal(pinpointText({ key: true, drop: 0.33, without: 0.62 }, passage),
-    "Leaving this paragraph out lowers the passage from 0.95 to 0.62: it is one of the paragraphs driving the score.");
-  assert.equal(pinpointText({ key: false, drop: 0.02, without: 0.93 }, passage),
-    "Leaving this paragraph out changes the passage only from 0.95 to 0.93: rewrite the marked paragraphs first.");
+  assert.equal(pinpointText({ key: true, drop: 1.2, toward: 0.3 }, passage),
+    "Leaving this paragraph out would move the passage 30% of the way to the cut-off: it is one of the paragraphs driving the score.");
+  assert.equal(pinpointText({ key: false, drop: 0.1, toward: 0.03 }, passage),
+    "Leaving this paragraph out would move the passage only 3% of the way to the cut-off: rewrite the marked paragraphs first.");
+  assert.equal(pinpointText({ key: true, drop: 0.4, toward: null }, passage), "It is one of the paragraphs driving the score.");
   assert.equal(pinpointText({ key: true, drop: 0.01, without: 0.94 }, { ...passage, spread: true }),
     "No single paragraph stands out: the whole passage reads this way.");
   assert.equal(pinpointText({ key: true, drop: null, without: null }, passage), "");

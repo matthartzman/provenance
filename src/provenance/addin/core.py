@@ -124,10 +124,25 @@ class Engine:
     # ------------------------------------------------------------ scoring
 
     def passage_score(self, texts: list[str]) -> float:
-        """The raw probability of a passage made of these paragraphs, scored exactly as a scan window is."""
+        """The probability of a passage made of these paragraphs, scored exactly as a scan window is."""
+        return self.passage_both(texts)[0]
+
+    def passage_both(self, texts: list[str]) -> tuple[float, float]:
+        """The passage's probability and its raw score before calibration (which keeps moving where the
+        probability is flat). A calibration without a raw score gives the probability twice."""
         text = "\n".join(normalise(t) for t in texts)
         with self.scoring:
-            return float(self.cal.probability(extract_features(text, self.scorer, self.lexicon)))
+            feats = extract_features(text, self.scorer, self.lexicon)
+            p = float(self.cal.probability(feats))
+            return p, (float(self.cal.logit(feats)) if hasattr(self.cal, "logit") else p)
+
+    def logit_at(self, p: float) -> float:
+        """The raw score up to which the calibrated probability stays at or below ``p``."""
+        xs, ys = getattr(self.cal, "iso_x", None), getattr(self.cal, "iso_y", None)
+        if not xs:
+            return p
+        below = [x for x, y in zip(xs, ys) if y <= p]
+        return float(below[-1]) if below else float(xs[0])
 
     def threshold(self, sensitivity: str) -> float:
         return float(self.cal.threshold_for(sensitivity))
@@ -143,7 +158,7 @@ class Engine:
         p["phase_elapsed"] = None if phase_start is None else round(now - phase_start, 1)
         return p
 
-    def _pinpoint_all(self, passages: list[dict]) -> None:
+    def _pinpoint_all(self, passages: list[dict], sensitivity: str) -> None:
         """Strong and Mild passages get per-paragraph figures; Weak ones are below the cut-off, so all stay marked."""
         todo = [p for p in passages if p["group"] in ("strong", "mild") and len(p["paragraphs"]) > 1]
         self._progress.update(phase="pinpointing", done=0, total=sum(len(p["paragraphs"]) for p in todo), phase_started=self.clock())
@@ -151,17 +166,21 @@ class Engine:
             p["spread"] = False
             if p not in todo:
                 for para in p["paragraphs"]:
-                    para.update(without=None, drop=None, key=True)
+                    para.update(without=None, drop=None, key=True, toward=None)
                 continue
 
             def counted(texts):
-                score = self.passage_score(texts)
+                raw = self.passage_both(texts)[1]
                 self._progress["done"] += 1
-                return score
+                return raw
 
-            figures, p["spread"] = pinpoint(p["texts"], [x["pos"] for x in p["paragraphs"]], p["score"], counted)
+            # on the raw score: the shown probability is flat at the top, so leaving a paragraph out often shows no change
+            base, cut = self.passage_both(p["texts"])[1], self.logit_at(self.threshold(sensitivity))
+            figures, p["spread"] = pinpoint(p["texts"], [x["pos"] for x in p["paragraphs"]], base, counted)
             for para in p["paragraphs"]:
-                para.update(figures[para["pos"]])
+                f = figures[para["pos"]]
+                toward = None if base <= cut else round(min(1.0, max(0.0, f["drop"] / (base - cut))), 2)
+                para.update(f, toward=toward)
 
     def set_scan_phase(self, phase: str, finished: bool = False) -> None:
         self._progress.update(phase=phase, finished=self.clock() if finished else None)
@@ -236,7 +255,7 @@ class Engine:
                     unmatched.append({"passage": passage["id"], "excerpt": p["text"][:80]})
             passages.append(passage)
         passages.sort(key=lambda p: (GROUP_ORDER[p["group"]], p["window"]))
-        self._pinpoint_all(passages)
+        self._pinpoint_all(passages, sensitivity)
 
         scan_id = uuid.uuid4().hex[:12]
         self.scans[scan_id] = {

@@ -172,13 +172,26 @@ def test_pinpoint_finds_the_paragraphs_whose_removal_lowers_the_score():
 def test_scan_pinpoints_flagged_passages_and_reports_it(book_docx, tmp_path):
     eng = _engine(Cal(TABLE), tmp_path)
     phases = []
-    real = eng.passage_score
-    eng.passage_score = lambda texts: (phases.append(dict(eng.scan_progress())), real(texts))[1]
+    real = eng.passage_both
+    eng.passage_both = lambda texts: (phases.append(dict(eng.scan_progress())), real(texts))[1]
     out = eng.scan(book_docx.read_bytes(), [b.text for b in load(book_docx).blocks if b.part == "body"], "balanced")
     multi = [p for p in out["passages"] if len(p["paragraphs"]) > 1]
     assert multi, "the sample book needs a passage of several paragraphs"
     for p in out["passages"]:
-        assert "spread" in p and all({"key", "drop", "without"} <= set(x) for x in p["paragraphs"])
+        assert "spread" in p and all({"key", "drop", "toward"} <= set(x) for x in p["paragraphs"])
     assert phases and all(s["phase"] == "pinpointing" for s in phases)
-    assert phases[-1]["total"] == sum(len(p["paragraphs"]) for p in multi) and phases[-1]["done"] == phases[-1]["total"] - 1
+    counted = [s for s in phases if s["total"]]  # each passage is scored whole once, then once per paragraph left out
+    assert counted[-1]["total"] == sum(len(p["paragraphs"]) for p in multi) and counted[-1]["done"] == counted[-1]["total"] - 1
     assert 0 <= phases[-1]["phase_elapsed"] <= phases[-1]["elapsed"]  # time left is estimated from this phase alone
+
+
+def test_pinpointing_uses_the_raw_score_so_a_flat_top_still_separates_paragraphs(tmp_path):
+    eng = _engine(Cal(TABLE), tmp_path)
+    eng.passage_both = lambda texts: (0.95, 1.0 + 2.0 * sum("MARK" in t for t in texts))
+    eng.logit_at = lambda p: 2.0
+    passage = {"group": "strong", "score": 0.95, "texts": ["MARK a", "b", "c"],
+               "paragraphs": [{"pos": 0}, {"pos": 1}, {"pos": 2}]}
+    eng._pinpoint_all([passage], "balanced")
+    a, b, c = passage["paragraphs"]
+    assert a["key"] and not b["key"] and not c["key"] and passage["spread"] is False
+    assert a["toward"] == 1.0 and b["toward"] == 0.0  # raw 3.0 -> 1.0 clears the 2.0 cut-off; b changes nothing
