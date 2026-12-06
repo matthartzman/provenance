@@ -85,3 +85,19 @@ def test_web_pages_cannot_call_the_api(running):
     # the panel's own origin is fine (503 here only because no detector is loaded)
     port = base.rsplit(":", 1)[1]
     assert _post(base, "/api/settings", {"Content-Type": "application/json", "Origin": f"https://localhost:{port}"}) == 503
+
+
+def test_serve_says_which_packages_to_install_when_the_model_libraries_are_missing(monkeypatch):
+    from typer.testing import CliRunner
+
+    import provenance.addin.api as api_mod
+    from provenance.cli import app
+    from provenance.signals.surprisal import ScorerUnavailable
+
+    def missing():
+        raise ScorerUnavailable("model libraries missing: run `uv sync --extra ml`")
+
+    monkeypatch.setattr(api_mod, "build_default_api", missing)
+    res = CliRunner().invoke(app, ["serve"])
+    assert res.exit_code == 1
+    assert "uv sync --extra ml --extra addin" in res.output and "Traceback" not in res.output
