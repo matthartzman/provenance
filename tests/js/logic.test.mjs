@@ -215,3 +215,10 @@ test("sentenceSpan matches the Python side", async () => {
   assert.equal(t.slice(s, e), "Moreover, the barn fell.");
   assert.deepEqual(sentenceSpan("No stop here", 3, 7), [0, 12]);
 });
+
+test("usageLine sums Claude token use for the settings panel", async () => {
+  const { usageLine } = await import("../../src/provenance/addin/static/logic.mjs");
+  assert.equal(usageLine({ requests: 0 }), "");
+  assert.equal(usageLine({ requests: 12, input_tokens: 30412, output_tokens: 5120 }),
+    "Claude so far: 12 request(s), 30,412 tokens sent, 5,120 written back (counted on this PC, for estimating the cost).");
+});
