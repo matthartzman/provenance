@@ -1,0 +1,488 @@
+// The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
+import {
+  CARD_TITLE, GROUP_TITLE, colourFor, groupCounts, joinSlices, numberLine, paraHash, replaceAllowed, rewriteLabel,
+  toBase64, wordText,
+} from "./logic.mjs";
+
+const API = location.origin + "/api";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const S = {
+  scan: null,            // the last /scan answer
+  byHash: new Map(),     // paragraph hash -> { passage, para }
+  annIds: new Map(),     // paragraph hash -> [annotation ids]
+  hashByAnn: new Map(),  // annotation id -> paragraph hash
+  sugg: new Map(),       // paragraph hash -> last /suggestions answer
+  carded: new Set(),     // hashes whose card already carries ready rewrites
+  dismissed: new Set(),
+  filter: "all",
+  current: null,         // paragraph hash shown in the detail area
+  annotations: false,    // Word supports critique annotations (WordApi 1.7)
+  polling: null,
+  busy: false,
+};
+
+// ------------------------------------------------------------------ service calls
+
+async function api(path, body) {
+  const res = await fetch(API + path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (res.status === 204) return null;
+  let data = {};
+  try { data = await res.json(); } catch { /* empty */ }
+  if (!res.ok) {
+    const err = new Error(data.error || `The service answered ${res.status}.`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function setStatus(text, kind = "muted") {
+  const el = $("status");
+  el.className = kind;
+  el.textContent = text;
+}
+
+// ------------------------------------------------------------------ reading the document
+
+function readFileBytes() {
+  return new Promise((resolve, reject) => {
+    Office.context.document.getFileAsync(Office.FileType.Compressed, { sliceSize: 4 * 1024 * 1024 }, (r) => {
+      if (r.status !== Office.AsyncResultStatus.Succeeded) return reject(new Error(r.error.message));
+      const file = r.value;
+      const slices = [];
+      const next = (i) => {
+        if (i >= file.sliceCount) {
+          file.closeAsync();
+          return resolve(joinSlices(slices));
+        }
+        file.getSliceAsync(i, (s) => {
+          if (s.status !== Office.AsyncResultStatus.Succeeded) { file.closeAsync(); return reject(new Error(s.error.message)); }
+          slices.push(new Uint8Array(s.value.data));
+          next(i + 1);
+        });
+      };
+      next(0);
+    });
+  });
+}
+
+async function readParagraphs() {
+  return Word.run(async (ctx) => {
+    const ps = ctx.document.body.paragraphs;
+    ps.load("items/text");
+    await ctx.sync();
+    return ps.items.map((p) => wordText(p.text));
+  });
+}
+
+// ------------------------------------------------------------------ finding a paragraph in Word
+
+async function locate(items, entry) {
+  const want = entry.para.hash;
+  const at = items[entry.para.word_index];
+  if (at && (await paraHash(at.text)) === want) return at;
+  for (let i = 0; i < items.length; i++) {  // the document moved since the scan: look for the same text
+    if ((await paraHash(items[i].text)) === want) { entry.para.word_index = i; return items[i]; }
+  }
+  return null;
+}
+
+async function findParagraph(ctx, entry) {
+  const ps = ctx.document.body.paragraphs;
+  ps.load("items/text");
+  await ctx.sync();
+  return locate(ps.items, entry);
+}
+
+// ------------------------------------------------------------------ underlines
+
+async function removeMarks(hashes) {
+  if (!S.annotations) return;
+  const ids = hashes.flatMap((h) => S.annIds.get(h) || []);
+  if (!ids.length) return;
+  await Word.run(async (ctx) => {
+    for (const id of ids) ctx.document.getAnnotationById(id).delete();
+    await ctx.sync().catch(() => {});
+  });
+  for (const h of hashes) {
+    for (const id of S.annIds.get(h) || []) S.hashByAnn.delete(id);
+    S.annIds.delete(h);
+    S.carded.delete(h);
+  }
+}
+
+async function mark(hashes) {
+  if (!S.annotations) return;
+  hashes = hashes.filter((h) => S.byHash.has(h) && !S.dismissed.has(h));
+  await removeMarks(hashes);
+  if (!hashes.length) return;
+  await Word.run(async (ctx) => {
+    const ps = ctx.document.body.paragraphs;
+    ps.load("items/text");
+    await ctx.sync();
+    const pending = [];
+    for (const h of hashes) {
+      const entry = S.byHash.get(h);
+      const { passage } = entry;
+      if (!(passage.group in GROUP_TITLE)) continue;
+      const p = await locate(ps.items, entry);
+      if (!p) continue;  // its text changed in Word since the scan: no mark rather than a wrong one
+      const ready = (S.sugg.get(h)?.rewrites || []).map((r) => r.text);
+      const result = p.insertAnnotations({
+        critiques: [{
+          colorScheme: colourFor(passage.group),
+          start: 0,
+          length: p.text.length,
+          popupOptions: {
+            brandingTextResourceId: "Card.Brand",
+            subtitleResourceId: "Card.Subtitle",
+            titleResourceId: CARD_TITLE[passage.group],
+            suggestions: ready,
+          },
+        }],
+      });
+      pending.push([h, result, ready.length > 0]);
+    }
+    await ctx.sync();
+    for (const [h, result, carded] of pending) {
+      const ids = result.value || [];
+      S.annIds.set(h, ids);
+      for (const id of ids) S.hashByAnn.set(id, h);
+      if (carded) S.carded.add(h);
+    }
+  });
+}
+
+// ------------------------------------------------------------------ scanning
+
+async function scan() {
+  if (S.busy) return;
+  S.busy = true;
+  $("scan").disabled = true;
+  try {
+    setStatus("Reading the document...");
+    const [bytes, paragraphs] = await Promise.all([readFileBytes(), readParagraphs()]);
+    setStatus("Scoring the document on this PC (a long manuscript takes a minute or two)...");
+    const out = await api("/scan", {
+      docx_b64: toBase64(bytes),
+      paragraphs,
+      sensitivity: $("sensitivity").value,
+      doc_path: Office.context.document.url || "",
+    });
+    await removeMarks([...S.annIds.keys()]);
+    S.scan = out;
+    S.byHash.clear(); S.sugg.clear(); S.carded.clear(); S.dismissed.clear(); S.current = null;
+    for (const passage of out.passages) for (const para of passage.paragraphs) S.byHash.set(para.hash, { passage, para });
+    renderAll();
+    await mark([...S.byHash.keys()]);
+    const when = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    setStatus(`Scanned at ${when}: ${out.passages.length} passage(s) to review.` + (S.annotations ? "" : " (Underlines need a newer Word; use the list below.)"));
+    startPolling();
+  } catch (e) {
+    setStatus(e.message.includes("Failed to fetch") ? "The local service is not running. Start it with: uv run provenance serve" : e.message, "error");
+  } finally {
+    S.busy = false;
+    $("scan").disabled = false;
+  }
+}
+
+// ------------------------------------------------------------------ rendering
+
+function renderAll() {
+  const out = S.scan;
+  $("scan").textContent = "Rescan";
+  $("warning").hidden = out.gates_passed;
+  $("warning").textContent = "This calibration did not pass all its checks: treat scores as indicative only.";
+  const c = groupCounts(out.passages, out.tables);
+  $("groups").hidden = false;
+  $("count-all").textContent = out.passages.length;
+  for (const g of ["strong", "mild", "weak"]) {
+    $(`count-${g}`).textContent = c[g];
+    $(`range-${g}`).textContent = out.ranges[g] ? `${out.ranges[g]} more common in AI text` : "";
+  }
+  $("tables").textContent = c.tables ? `Tables (untested): ${c.tables} passage(s) listed in the service only; not marked.` : "";
+  for (const b of document.querySelectorAll(".group")) b.classList.toggle("active", b.dataset.group === S.filter);
+  renderList();
+  const um = out.unmatched || [];
+  $("unmatched").hidden = !um.length;
+  $("unmatched").innerHTML = um.length ? `Could not mark ${um.length} paragraph(s) (their text differs in Word): ` + um.slice(0, 5).map((u) => `"${esc(u.excerpt)}..."`).join("; ") : "";
+  if (S.current) renderDetail(S.current);
+}
+
+function renderList() {
+  const items = S.scan.passages.filter((p) => S.filter === "all" || p.group === S.filter);
+  $("list").innerHTML = items.map((p) => {
+    const first = p.paragraphs[0];
+    const excerpt = first ? first.text.slice(0, 140) + (first.text.length > 140 ? "..." : "") : "(could not be found in Word)";
+    const cleared = p.group === "cleared";
+    return `<div class="item ${esc(p.group)}" data-hash="${esc(first?.hash || "")}">
+      <span class="meta">${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(numberLine(p))}${p.section ? " · " + esc(p.section) : ""}</span>
+      <span class="excerpt">${esc(excerpt)}</span></div>`;
+  }).join("") || `<p class="muted">Nothing in this group.</p>`;
+}
+
+function paragraphNav(passage, hash) {
+  const i = passage.paragraphs.findIndex((x) => x.hash === hash);
+  if (passage.paragraphs.length < 2) return "";
+  const prev = passage.paragraphs[i - 1], next = passage.paragraphs[i + 1];
+  return `<div class="detail-actions">
+    ${prev ? `<button data-go="${esc(prev.hash)}">Previous paragraph</button>` : ""}
+    <span class="muted">Paragraph ${i + 1} of ${passage.paragraphs.length} in this passage</span>
+    ${next ? `<button data-go="${esc(next.hash)}">Next paragraph</button>` : ""}</div>`;
+}
+
+function renderDetail(hash) {
+  const entry = S.byHash.get(hash);
+  const el = $("detail");
+  if (!entry) { el.hidden = true; return; }
+  S.current = hash;
+  const { passage } = entry;
+  const s = S.sugg.get(hash);
+  const reason = (passage.reasons || [])[0];
+  let body = "";
+  if (passage.group === "cleared") {
+    body = `<p>This passage now scores below the cut-off. Lower on this detector only.</p>`;
+  } else if (!s || s.state === "unknown") {
+    body = `<p class="muted">Loading suggestions...</p>`;
+  } else if (s.state === "on_request") {
+    body = `<button id="suggest">Suggest rewrites</button>`;
+  } else if (s.state === "pending" || s.state === "running") {
+    body = `<p class="muted">Preparing suggestions${s.ahead ? ` (${s.ahead} paragraph(s) ahead)` : ""}... about a minute each.</p>`;
+  } else if (s.state === "unavailable") {
+    body = `<p class="error">${esc(s.reason)}</p>`;
+  } else if (!s.rewrites.length) {
+    body = `<p class="muted">${esc(s.reason || "No rewrite scored lower; try the edit below.")}</p>`;
+  } else {
+    body = s.rewrites.map((r, i) => `<div class="rewrite">
+      <div class="text">${esc(r.text)}</div>
+      <div class="label">${esc(rewriteLabel(r, passage.score))} <span class="caveat">Lower on this detector only.</span></div>
+      <div class="actions"><button class="primary" data-replace="${i}">Replace</button></div></div>`).join("");
+  }
+  el.hidden = false;
+  el.innerHTML = `
+    <h2>${esc(passage.group === "cleared" ? "Cleared" : GROUP_TITLE[passage.group] + " resemblance to AI text")}</h2>
+    <div class="number">${esc(numberLine(passage))}</div>
+    ${reason ? `<div class="reason">Why: ${esc(reason)}</div>` : ""}
+    ${paragraphNav(passage, hash)}
+    ${body}
+    ${passage.tip ? `<div class="tip"><b>Edit it yourself:</b> ${esc(passage.tip)}</div>` : ""}
+    <div id="detail-msg"></div>
+    <div class="detail-actions"><button id="dismiss">Dismiss</button></div>`;
+  if (s && (s.state === "pending" || s.state === "running")) setTimeout(() => S.current === hash && refreshSuggestion(hash, true), 5000);
+}
+
+function detailMessage(text, kind = "error") {
+  const m = $("detail-msg");
+  if (m) { m.className = kind; m.textContent = text; }
+}
+
+async function refreshSuggestion(hash, rerender = false) {
+  if (!S.scan) return;
+  try {
+    const s = await api(`/suggestions?scan_id=${encodeURIComponent(S.scan.scan_id)}&hash=${encodeURIComponent(hash)}`);
+    S.sugg.set(hash, s);
+    if (s.state === "ready" && s.rewrites.length && !S.carded.has(hash)) await mark([hash]);
+  } catch (e) {
+    if (e.status === 410) setStatus("The service restarted, so this scan expired; press Rescan.", "error");
+  }
+  if (rerender && S.current === hash) renderDetail(hash);
+}
+
+async function show(hash, select = false) {
+  if (!S.byHash.has(hash)) return;
+  if (select) {
+    await Word.run(async (ctx) => {
+      const p = await findParagraph(ctx, S.byHash.get(hash));
+      if (p) { p.select("Start"); await ctx.sync(); }
+    }).catch(() => {});
+  }
+  renderDetail(hash);
+  await refreshSuggestion(hash, true);
+}
+
+// ------------------------------------------------------------------ replace
+
+async function countBlockers(ctx, p) {
+  const n = {};
+  const tryCount = async (key, make) => {
+    try { const c = make(); c.load("items"); await ctx.sync(); n[key] = c.items.length; } catch { n[key] = 0; }
+  };
+  await tryCount("footnotes", () => p.footnotes);
+  await tryCount("endnotes", () => p.endnotes);
+  await tryCount("comments", () => p.getRange().getComments());
+  await tryCount("fields", () => p.fields);
+  await tryCount("hyperlinks", () => p.getRange().getHyperlinkRanges());
+  await tryCount("contentControls", () => p.contentControls);
+  await tryCount("revisions", () => p.getTrackedChanges());
+  return n;
+}
+
+async function replace(hash, index) {
+  const entry = S.byHash.get(hash);
+  if (!entry || !S.scan) return;
+  try {
+    await Word.run(async (ctx) => {
+      const p = await findParagraph(ctx, entry);
+      if (!p) { detailMessage("This paragraph changed since the scan; Rescan."); return; }
+      const current = wordText(p.text);
+      const check = replaceAllowed({ ...(await countBlockers(ctx, p)), currentHash: await paraHash(current), scannedHash: hash });
+      if (!check.ok) { detailMessage(check.why); return; }
+      const res = await api("/replace", {
+        scan_id: S.scan.scan_id, passage_id: entry.passage.id, hash, current_text: current, rewrite_index: index,
+      });
+      p.insertText(res.text, "Replace");
+      await ctx.sync();
+      await removeMarks(entry.passage.paragraphs.map((x) => x.hash));
+      S.byHash.delete(hash);
+      entry.para.hash = res.new_hash;
+      entry.para.text = res.text;
+      entry.passage.score = res.score;
+      entry.passage.group = res.group || "cleared";
+      S.byHash.set(res.new_hash, entry);
+      S.sugg.delete(hash);
+      if (res.group) await mark(entry.passage.paragraphs.map((x) => x.hash));
+      renderAll();
+      renderDetail(res.new_hash);
+      detailMessage(res.clears ? `Replaced. The passage now scores ${res.score.toFixed(2)}, below the cut-off. Recorded in the review log.`
+        : `Replaced. The passage now scores ${res.score.toFixed(2)}. Recorded in the review log.`, "muted");
+    });
+  } catch (e) {
+    detailMessage(e.message);
+  }
+}
+
+// ------------------------------------------------------------------ background refresh
+
+function startPolling() {
+  clearInterval(S.polling);
+  S.polling = setInterval(async () => {
+    if (!S.scan) return;
+    try {
+      const p = await api("/progress");
+      $("progress").textContent = p.total ? `Suggestions ready: ${p.ready} of ${p.total} (${p.rewriter})` : "";
+      // give cards their rewrites as they become ready, a few at a time
+      const waiting = [...S.byHash.keys()].filter((h) => !S.carded.has(h) && !S.dismissed.has(h) && S.byHash.get(h).passage.group !== "weak"
+        && !["unavailable"].includes(S.sugg.get(h)?.state) && !(S.sugg.get(h)?.state === "ready" && !S.sugg.get(h).rewrites.length));
+      for (const h of waiting.slice(0, 4)) await refreshSuggestion(h, S.current === h);
+      if (p.total && p.ready >= p.total && !waiting.length) clearInterval(S.polling);
+    } catch { /* the next tick tries again */ }
+  }, 8000);
+}
+
+// ------------------------------------------------------------------ settings
+
+async function openSettings() {
+  const panel = $("settings");
+  panel.hidden = !panel.hidden;
+  if (panel.hidden) return;
+  try {
+    const s = await api("/settings");
+    $("local-rewriter").value = s.local_rewriter;
+    $("include-undated").checked = s.include_undated;
+    $("claude").checked = s.claude_opt_in;
+    $("claude-notice").textContent = s.claude_notice;
+    $("settings-msg").textContent = `Rewrites now come from ${s.rewriter}.` + (s.excerpts_ready ? "" : " Your style examples are still loading.");
+  } catch (e) { $("settings-msg").textContent = e.message; }
+}
+
+async function saveSettings(extra = {}) {
+  try {
+    const s = await api("/settings", { local_rewriter: $("local-rewriter").value.trim(), include_undated: $("include-undated").checked, ...extra });
+    $("claude").checked = s.claude_opt_in;
+    $("settings-msg").className = "muted";
+    $("settings-msg").textContent = `Saved. Rewrites now come from ${s.rewriter}.`;
+  } catch (e) {
+    $("settings-msg").className = "error";
+    $("settings-msg").textContent = e.message;
+    $("claude").checked = false;
+  }
+}
+
+// ------------------------------------------------------------------ wiring
+
+function wire() {
+  $("scan").onclick = scan;
+  $("clear").onclick = async () => { await removeMarks([...S.annIds.keys()]); setStatus("Marks cleared. Rescan to bring them back."); };
+  $("settings-toggle").onclick = openSettings;
+  $("settings-save").onclick = () => saveSettings();
+  $("claude").onchange = () => {
+    if ($("claude").checked) { $("claude-confirm").hidden = false; }
+    else { $("claude-confirm").hidden = true; saveSettings({ claude_opt_in: false }); }
+  };
+  $("claude-yes").onclick = () => { $("claude-confirm").hidden = true; saveSettings({ claude_opt_in: true, acknowledged_notice: true, send_excerpts_to_claude: $("claude-excerpts").checked }); };
+  $("claude-no").onclick = () => { $("claude-confirm").hidden = true; $("claude").checked = false; };
+  $("groups").onclick = (ev) => {
+    const b = ev.target.closest(".group");
+    if (!b || !S.scan) return;
+    S.filter = b.dataset.group;
+    renderAll();
+  };
+  $("list").onclick = (ev) => {
+    const item = ev.target.closest(".item");
+    if (item?.dataset.hash) show(item.dataset.hash, true);
+  };
+  $("detail").onclick = async (ev) => {
+    const t = ev.target;
+    if (t.dataset.replace !== undefined) return replace(S.current, Number(t.dataset.replace));
+    if (t.dataset.go) return show(t.dataset.go, true);
+    if (t.id === "suggest") {
+      try { await api("/prioritise", { scan_id: S.scan.scan_id, hash: S.current }); } catch (e) { return detailMessage(e.message); }
+      return refreshSuggestion(S.current, true);
+    }
+    if (t.id === "dismiss") {
+      const h = S.current;
+      S.dismissed.add(h);
+      await removeMarks([h]);
+      $("detail").hidden = true;
+      S.current = null;
+    }
+  };
+}
+
+async function onSelectionChanged() {
+  if (!S.scan) return;
+  try {
+    const text = await Word.run(async (ctx) => {
+      const p = ctx.document.getSelection().paragraphs.getFirst();
+      p.load("text");
+      await ctx.sync();
+      return p.text;
+    });
+    const h = await paraHash(text);
+    if (h !== S.current && S.byHash.has(h) && !S.dismissed.has(h)) await show(h, false);  // updates the panel only
+  } catch { /* selection in a place Word cannot report */ }
+}
+
+async function listenForAnnotations() {
+  await Word.run(async (ctx) => {
+    ctx.document.onAnnotationClicked.add(async (args) => {
+      const h = S.hashByAnn.get(args.id);
+      if (h) await show(h, false);
+    });
+    ctx.document.onAnnotationPopupAction.add(async (args) => {
+      const h = S.hashByAnn.get(args.id);
+      const chosen = args.critiqueSuggestion ?? args.suggestion ?? args.text;
+      if (!h || chosen == null) return;
+      const i = (S.sugg.get(h)?.rewrites || []).findIndex((r) => r.text === chosen);
+      if (i >= 0) { await show(h, false); await replace(h, i); }
+    });
+    await ctx.sync();
+  });
+}
+
+Office.onReady(async () => {
+  wire();
+  S.annotations = Office.context.requirements.isSetSupported("WordApi", "1.7");
+  if (S.annotations) await listenForAnnotations().catch(() => { S.annotations = false; });
+  Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, onSelectionChanged);
+  try {
+    const st = await api("/status");
+    setStatus(st.ready ? "Ready. Press Scan." : "The service is running without the detector (test mode). Restart it with: uv run provenance serve", st.ready ? "muted" : "warning");
+  } catch {
+    setStatus("The local service is not running. Start it with: uv run provenance serve", "error");
+  }
+});

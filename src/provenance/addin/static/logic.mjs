@@ -1,0 +1,77 @@
+// Pure helpers for the task pane (no Office.js here, so node --test can check them).
+
+export function wordText(text) {
+  // Word reports soft line breaks as \v and may include \r; the service reads them as line breaks.
+  return String(text ?? "").replace(/\r\n?|\v/g, "\n");
+}
+
+export function normalise(text) {
+  // Same as provenance.segment.normalise: collapse spaces, tabs and non-breaking spaces; trim each line.
+  const t = wordText(text).replace(/[ \t\u00a0\u2009\u202f]+/g, " ");
+  return t.split("\n").map((l) => l.trim()).join("\n").trim();
+}
+
+export async function paraHash(text) {
+  // Same as provenance.addin.core.para_hash: first 16 hex digits of SHA-1 of the normalised text.
+  const data = new TextEncoder().encode(normalise(text));
+  const digest = await globalThis.crypto.subtle.digest("SHA-1", data);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+}
+
+export function joinSlices(slices) {
+  const total = slices.reduce((n, s) => n + s.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const s of slices) { out.set(s, at); at += s.length; }
+  return out;
+}
+
+export function toBase64(bytes) {
+  let bin = "";
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) bin += String.fromCharCode(...bytes.subarray(i, i + step));
+  return btoa(bin);
+}
+
+export function groupCounts(passages, tables = []) {
+  const c = { strong: 0, mild: 0, weak: 0, tables: tables.length };
+  for (const p of passages) if (p.group in c) c[p.group] += 1;
+  return c;
+}
+
+function times(r) {
+  return r >= 10 ? r.toFixed(0) : String(Number(r.toFixed(1)));
+}
+
+export function numberLine(p) {
+  const score = Number(p.score).toFixed(2);
+  if (p.ratio == null) return `${score} · recalibrate to see how much more common in AI text`;
+  return `${p.ratio_floored ? "over " : ""}${times(p.ratio)}× more common in AI text than in your writing · ${score}`;
+}
+
+export function rewriteLabel(rewrite, original) {
+  if (rewrite.clears) return `clears the flag (${Number(rewrite.score).toFixed(2)})`;
+  return `lowers the passage from ${Number(original).toFixed(2)} to ${Number(rewrite.score).toFixed(2)}`;
+}
+
+export const GROUP_TITLE = { strong: "Strong", mild: "Mild", weak: "Weak" };
+export const CARD_TITLE = { strong: "Card.Strong", mild: "Card.Mild", weak: "Card.Weak" };
+const COLOURS = { strong: "Red", mild: "Berry", weak: "Lavender" };
+
+export function colourFor(group) {
+  return COLOURS[group] ?? "Lavender";
+}
+
+export function replaceAllowed(info) {
+  if (info.currentHash !== info.scannedHash) {
+    return { ok: false, why: "This paragraph changed since the scan; Rescan." };
+  }
+  const blockers = [
+    ["footnotes", "a footnote"], ["endnotes", "an endnote"], ["comments", "a comment"], ["fields", "a field or citation"],
+    ["hyperlinks", "a link"], ["contentControls", "a content control"], ["revisions", "a tracked change"],
+  ].filter(([k]) => (info[k] ?? 0) > 0).map(([, label]) => label);
+  if (blockers.length) {
+    return { ok: false, why: `It holds ${blockers.join(", ")}, which Replace would delete: edit this one by hand.` };
+  }
+  return { ok: true, why: "" };
+}

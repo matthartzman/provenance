@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI text review</title>
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<link rel="stylesheet" href="taskpane.css">
+</head>
+<body>
+<header>
+  <h1>AI text review</h1>
+  <div class="row">
+    <button id="scan" class="primary">Scan</button>
+    <select id="sensitivity" title="How many of your own passages may be flagged by mistake">
+      <option value="strict">Strict (about 1 in 100 of yours)</option>
+      <option value="balanced" selected>Balanced (about 3 in 100)</option>
+      <option value="sensitive">Sensitive (about 5 in 100)</option>
+    </select>
+  </div>
+  <div id="status" class="muted">Not scanned yet.</div>
+  <div id="warning" class="warning" hidden></div>
+</header>
+
+<section id="groups" hidden>
+  <button class="group" data-group="all"><span class="name">All findings</span><span class="count" id="count-all"></span></button>
+  <button class="group strong" data-group="strong"><span class="name">Strong</span><span class="range" id="range-strong"></span><span class="count" id="count-strong"></span></button>
+  <button class="group mild" data-group="mild"><span class="name">Mild</span><span class="range" id="range-mild"></span><span class="count" id="count-mild"></span></button>
+  <button class="group weak" data-group="weak"><span class="name">Weak</span><span class="range" id="range-weak"></span><span class="count" id="count-weak"></span></button>
+  <div id="tables" class="muted"></div>
+  <div id="progress" class="muted"></div>
+</section>
+
+<section id="detail" hidden></section>
+
+<section id="list"></section>
+
+<section id="unmatched" class="muted" hidden></section>
+
+<footer>
+  <button id="clear">Clear marks</button>
+  <button id="settings-toggle">Settings</button>
+</footer>
+
+<section id="settings" hidden>
+  <label>Local rewriter (Ollama model)
+    <input id="local-rewriter" type="text" value="gemma4:latest">
+  </label>
+  <label class="check"><input id="include-undated" type="checkbox"> Also use my undated long documents as style examples</label>
+  <div class="claude">
+    <label class="check"><input id="claude" type="checkbox"> Use Claude to write rewrites</label>
+    <div id="claude-confirm" hidden>
+      <p class="warning" id="claude-notice"></p>
+      <label class="check"><input id="claude-excerpts" type="checkbox"> Also send my style excerpts</label>
+      <button id="claude-yes">I understand, switch on</button>
+      <button id="claude-no">Cancel</button>
+    </div>
+  </div>
+  <button id="settings-save">Save settings</button>
+  <div id="settings-msg" class="muted"></div>
+</section>
+
+<script type="module" src="taskpane.js"></script>
+</body>
+</html>
