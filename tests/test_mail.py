@@ -156,7 +156,7 @@ def test_extract_sent_copies_only_your_mail_and_loads_identically(tmp_path):
 
 def test_cli_extract_sent(tmp_path):
     src = all_mail(tmp_path)
-    out = tmp_path / "Sent.mbox"
+    out = tmp_path / "out" / "Sent.mbox"  # not beside the source: Windows sees sent.mbox and Sent.mbox as one file
     res = CliRunner().invoke(app, ["extract-sent", str(src), "--out", str(out)])
     assert res.exit_code == 0, res.output
     assert "Copied 4 of 11" in " ".join(res.output.split()) and out.exists()
