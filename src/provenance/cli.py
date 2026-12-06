@@ -574,14 +574,9 @@ def scan(
                 scorer = HFScorer(model)
         except ScorerUnavailable as exc:
             console.print(f"[yellow]Surprisal skipped:[/yellow] {exc}")
-    cfg = SegmentConfig(
-        window_words=cal.window_words if cal else 150,  # the scan uses the window size the calibration was made with
-        min_window_words=cal.window_words // 2 if cal and cal.window_words > 150 else 0,  # shorter sections still get scored
-        grid_cell_min_words=grid_min_words,
-        table_passages=tables,
-        include_titles=tuple(include_section or ()),
-        exclude_titles=tuple(exclude_section or ()),
-    )
+    from .scan import segment_config_for
+
+    cfg = segment_config_for(cal, grid_min_words, tables, include_section, exclude_section)
     with Progress(console=console) as bar:
         task = bar.add_task("Scoring windows", total=None)
         report = run_scan(
