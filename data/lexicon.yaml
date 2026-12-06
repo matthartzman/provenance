@@ -2,7 +2,7 @@
 # many of these too. Counts become rates per 1,000 words, and Milestone 3 learns how much
 # each category matters against YOUR own writing (a phrase you use often gets no weight).
 # Review this list every quarter and add phrases you see in real AI output.
-version: 2
+version: 3
 
 phrases:
   ai_vocabulary:
@@ -78,6 +78,278 @@ phrases:
     - a systematic approach
     - stay ahead
 
+  # From outside research on AI-style wording (2026-12), added as written except exact duplicates and the items it
+  # rated 0. The calibration learns how much they count for you; a phrase hint shows only where your samples agree.
+  research_vocabulary:
+    - essential
+    - significant
+    - fundamental
+    - transformative
+    - innovative
+    - dynamic
+    - powerful
+    - strategic
+    - effective
+    - efficient
+    - meaningful
+    - valuable
+    - relevant
+    - substantial
+    - sophisticated
+    - compelling
+    - remarkable
+    - noteworthy
+    - exceptional
+    - intrinsic
+    - interconnected
+    - interdependent
+    - underlying
+    - evolving
+    - emerging
+    - unprecedented
+    - tailored
+    - scalable
+    - adaptable
+    - resilient
+    - inclusive
+    - intentional
+    - optimal
+    - paradigmatic
+    - expansive
+    - encompassing
+    - granular
+    - disproportionate
+    - synergistic
+    - facilitate
+    - enhance
+    - elevate
+    - empower
+    - navigate
+    - unpack
+    - uncover
+    - illuminate
+    - highlight
+    - showcase
+    - emphasize
+    - articulate
+    - synthesize
+    - optimize
+    - transform
+    - revolutionize
+    - bolster
+    - harness
+    - cultivate
+    - champion
+    - spearhead
+    - encompass
+    - mitigate
+    - operationalize
+    - unravel
+    - interrogate
+    - contextualize
+    - substantiate
+    - elucidate
+    - demystify
+    - reimagine
+    - bridge
+    - catalyze
+    - orchestrate
+    - reinforce
+    - align
+    - integrate
+    - realm
+    - ecosystem
+    - paradigm
+    - framework
+    - nuance
+    - interplay
+    - intersection
+    - synergy
+    - complexity
+    - dimension
+    - facet
+    - trajectory
+    - implication
+    - consideration
+    - perspective
+    - cornerstone
+    - bedrock
+    - catalyst
+    - pillar
+    - spectrum
+    - avenue
+    - advancement
+    - transformation
+    - impetus
+    - convergence
+    - dichotomy
+    - symbiosis
+    - continuum
+    - modality
+    - consequently
+    - notably
+    - importantly
+    - essentially
+    - fundamentally
+    - inherently
+    - arguably
+    - collectively
+    - conversely
+    - accordingly
+    - meaningfully
+    - strategically
+    - thoughtfully
+    - proactively
+  research_phrases:
+    - paradigm shift
+    - value proposition
+    - particularly noteworthy
+    - more importantly
+    - equally important
+    - to a large extent
+    - in many respects
+    - broadly speaking
+    - "in today's rapidly evolving"
+    - "in today's digital age"
+    - in an increasingly interconnected world
+    - in the modern landscape
+    - in the ever-changing landscape
+    - it is important to understand
+    - it is essential to recognize
+    - it is worth noting that
+    - it is important to note that
+    - at the heart of
+    - against this backdrop
+    - with this in mind
+    - to fully understand
+    - to better understand
+    - this raises an important question
+    - one of the most significant
+    - there is no denying
+    - it goes without saying
+    - a growing body of
+    - cannot be overstated
+    - as technology continues to evolve
+    - continues to evolve
+    - this highlights the importance
+    - this underscores the need
+    - serves as a reminder
+    - this illustrates how
+    - this demonstrates
+    - this points to
+    - brings into focus
+    - sheds light on
+    - valuable insight
+    - a broader pattern
+    - this is particularly relevant
+    - this is especially important
+    - it is important to consider
+    - worth considering
+    - a key consideration
+    - another important factor
+    - one critical aspect
+    - the underlying issue
+    - the broader implications
+    - the implications extend
+    - several factors at play
+    - a closer examination
+    - upon closer examination
+    - taken together
+    - through this lens
+    - from this perspective
+    - creates an opportunity
+    - a unique opportunity
+    - reinforces the idea
+    - raises broader questions
+    - nonetheless
+    - that said
+    - having said that
+    - of particular importance
+    - in a similar vein
+    - along similar lines
+    - in this regard
+    - in this respect
+    - in light of this
+    - against this background
+    - building on this
+    - expanding on this
+    - to put this into perspective
+    - moving forward
+    - looking ahead
+    - all things considered
+    - with that in mind
+    - it is important to recognize
+    - despite these challenges
+    - this does not mean
+    - both perspectives
+    - no one-size-fits-all
+    - it depends on the specific
+    - advantages and disadvantages
+    - on the one hand
+    - the reality is more nuanced
+    - not straightforward
+    - a matter of balancing
+    - inherently superior
+    - this is not to suggest
+    - an oversimplification
+    - the distinction is important
+    - a degree of uncertainty
+    - more complicated than it appears
+    - the best approach is
+    - a more effective approach
+    - a useful starting point
+    - worth exploring
+    - a proactive approach
+    - holistic approach
+    - strategic approach
+    - leverage existing
+    - unlock the full potential
+    - maximize the benefits
+    - drive meaningful change
+    - lasting impact
+    - foster a culture
+    - a strong foundation
+    - comprehensive strategy
+    - actionable solutions
+    - overall effectiveness
+    - streamline the process
+    - seamless experience
+    - bridge the gap
+    - measurable results
+    - new opportunities
+    - root causes
+    - roadmap for success
+    - a clear pathway
+    - key takeaway
+    - the path forward
+    - the broader lesson
+    - what matters most
+    - the possibilities are endless
+    - significant potential
+    - success depends on
+    - by embracing
+    - where the real opportunity lies
+    - the journey
+    - translate insight into action
+    - great question
+    - happy to help
+    - "let's break this down"
+    - "let's dive in"
+    - "let's unpack"
+    - "here's the breakdown"
+    - "here's what you need to know"
+    - "let's explore"
+    - "let's take a closer look"
+    - think of it this way
+    - the short answer
+    - the simple answer
+    - "here's the thing"
+    - the good news is
+    - i hope this helps
+    - would you like me to
+    - "here's a practical example"
+    - "here's a useful way"
+
 structures:
   # "not just X, but Y" / "it isn't merely X; it's Y"
   contrast_frame: '\b(?:not|isn''t|aren''t|wasn''t|weren''t|doesn''t|don''t)\s+(?:just|merely|only|simply)\b[^.?!]{0,90}?(?:[,;:—-]|\bbut\b)\s*(?:it''s|it is|but|they''re|they are|this is|that''s)?'
@@ -94,3 +366,13 @@ structures:
   bullet_item: '^\s*[-•*]\s+\S'
   markdown_emphasis: '\*\*?[^*\n]{2,60}\*\*?'
   template_placeholder: '\[[A-Z][A-Za-z'' ]{2,30}\]'
+  # From the same research: sentence patterns that can be counted
+  by_doing_can: '(?:^|(?<=[.!?] ))By [a-z]+ing\b[^.?!]{0,80},[^.?!]{0,40}\bcan\b'
+  not_only_but_also: '\bnot only\b[^.?!]{0,80}\bbut also\b'
+  three_adjectives: '\b[a-z]+(?:al|ive|ic|ous|ful|ent|ant|able)\b, [a-z]+(?:al|ive|ic|ous|ful|ent|ant|able)\b,? and [a-z]+(?:al|ive|ic|ous|ful|ent|ant|able)\b'
+  from_x_to_y: '\bfrom [a-z]+(?: [a-z]+)? to [a-z]+'
+  whether_or: '\bwhether\b[^.?!]{0,60}\bor\b'
+  while_opening: '(?:^|(?<=[.!?] ))While [^.?!]{3,80},'
+  although_opening: '(?:^|(?<=[.!?] ))Although [^.?!]{3,80},'
+  this_opening: '(?:^|(?<=[.!?] ))This\b'
+  it_is_opening: '(?:^|(?<=[.!?] ))It is\b'
