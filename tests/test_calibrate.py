@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from provenance.calibrate import (
     CalibratedModel, CalibrationError, FeatureCache, build_rows, expected_calibration_error, extract_features,
-    fit_and_evaluate, smooth, wilson_upper,
+    ai_ratio_table, fit_and_evaluate, smooth, wilson_upper,
 )
 from provenance.cli import app
 from provenance.corpus import Sample
@@ -516,3 +516,36 @@ def test_settings_use_their_whole_false_flag_budget_despite_isotonic_steps():
     labels = np.r_[np.zeros(300), np.ones(100)]
     plain = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(scores, labels).predict(scores)
     assert np.max(np.abs(_calibrate(_calibration_curve(scores, labels), scores) - plain)) <= 1e-6
+
+
+# ---------------------------------------------------------------- how much more common in AI text
+
+
+def test_ai_ratio_table_counts_shares_and_floors_thin_tails():
+    p_own = np.array([0.1] * 90 + [0.5] * 8 + [0.95] * 2)  # 100 own windows
+    p_ai = np.array([0.2] * 10 + [0.6] * 40 + [0.97] * 50)  # 100 AI windows
+    t = ai_ratio_table(p_own, p_ai)
+    i = t["score"].index(0.95)
+    assert t["floored"][i] is True  # only 2 own windows score 0.95 or more: counted as 5
+    assert t["ratio"][i] == pytest.approx(0.90 / 0.05)  # carried up from the 0.60 step: it never falls
+    j = t["score"].index(0.5)
+    assert t["ratio"][j] == pytest.approx(1.00 / 0.10) and t["floored"][j] is False  # from the 0.20 step
+    assert all(a <= b for a, b in zip(t["ratio"], t["ratio"][1:]))  # never falls as the score rises
+
+
+def test_ratio_for_uses_the_step_at_or_below_the_score_and_old_models_have_none():
+    cal, _ = fitted()
+    assert cal.ai_ratio  # a new calibration carries the table
+    cal.ai_ratio = {}
+    assert cal.ratio_for(0.9) is None
+    cal.ai_ratio = {"score": [0.0, 0.5, 0.9], "ratio": [1.0, 4.0, 30.0], "floored": [False, False, True]}
+    assert cal.ratio_for(0.93) == (30.0, True)
+    assert cal.ratio_for(0.62) == (4.0, False)
+
+
+def test_old_model_json_without_ai_ratio_still_loads(tmp_path):
+    cal, _ = fitted()
+    data = asdict(cal)
+    data.pop("ai_ratio")
+    (tmp_path / "old.json").write_text(json.dumps(data), encoding="utf-8")
+    assert CalibratedModel.load(tmp_path / "old.json").ratio_for(0.9) is None

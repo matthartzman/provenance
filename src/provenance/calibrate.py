@@ -219,6 +219,19 @@ class CalibratedModel:
     created: str = ""
     window_words: int = 150
     thresholds: dict = field(default_factory=dict)  # strict / balanced / sensitive
+    ai_ratio: dict = field(default_factory=dict)  # score -> how much more common that score is in AI text (ai_ratio_table)
+
+    def ratio_for(self, p: float) -> Optional[tuple[float, bool]]:
+        """How many times more common a score of at least ``p`` is in AI text than in your own writing.
+
+        Returns ``(ratio, floored)``; ``floored`` means so few of your own passages scored that high that the
+        figure is a lower bound ("over N times"). None for calibrations made before the table existed.
+        """
+        if not self.ai_ratio:
+            return None
+        scores = self.ai_ratio["score"]
+        i = max(0, int(np.searchsorted(scores, p, side="right")) - 1)
+        return float(self.ai_ratio["ratio"][i]), bool(self.ai_ratio["floored"][i])
 
     def threshold_for(self, sensitivity: str) -> float:
         """The flagging threshold for a named setting; calibrations made before the settings existed only have one."""
@@ -354,6 +367,23 @@ def expected_calibration_error(p: np.ndarray, y: np.ndarray, bins: int = 10) -> 
         if m.any():
             ece += m.sum() / n * abs(p[m].mean() - y[m].mean())
     return float(ece)
+
+
+def ai_ratio_table(p_own: np.ndarray, p_ai: np.ndarray, floor: int = 5) -> dict:
+    """For score steps 0.00, 0.05 ... 1.00: (share of AI windows at or above the step) / (share of your own).
+
+    Fewer than ``floor`` own windows at a step count as ``floor``, so a thin tail never gives an inflated or
+    infinite figure; those steps are marked ``floored``. The ratio never falls as the score rises.
+    """
+    p_own, p_ai = np.asarray(p_own, dtype=float), np.asarray(p_ai, dtype=float)
+    scores = [round(0.05 * k, 2) for k in range(21)]
+    ratios, floored = [], []
+    for s in scores:
+        k_ai, k_own = int((p_ai >= s).sum()), int((p_own >= s).sum())
+        floored.append(k_own < floor)
+        ratios.append((k_ai / max(len(p_ai), 1)) / (max(k_own, floor) / max(len(p_own), 1)))
+    ratios = np.maximum.accumulate(np.array(ratios))
+    return {"score": scores, "ratio": [round(float(r), 1) for r in ratios], "floored": floored}
 
 
 def window_flags(p: Sequence[float], threshold: float, stay: float = 0.8) -> np.ndarray:
@@ -640,6 +670,7 @@ def fit_and_evaluate(
         iso_y=[float(v) for v in iso[1]],
         threshold=threshold,
         thresholds=thresholds,
+        ai_ratio=ai_ratio_table(p_cf[own_mask], p_cf[y == 1]),
         stay=stay,
         profile=asdict(profile) if profile else None,
         own_distance_q=q,
