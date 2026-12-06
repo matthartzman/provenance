@@ -181,3 +181,13 @@ test("a passage the author answered says so, in the list and in the detail", asy
   assert.equal(decisionText("disclosed"), "Declared AI-assisted. The disclosure report will list it. Recorded in the review log.");
   assert.equal(decisionText(undefined), "");
 });
+
+test("each alternative says how it is graded, in plain words", async () => {
+  const { alternativeLine } = await import("../../src/provenance/addin/static/logic.mjs");
+  assert.equal(alternativeLine({ text: "Explore", grade: "yours", own_per_10k: 4, ai_per_10k: 1.2 }),
+    "sounds like you: 4 per 10,000 words in your writing, 1.2 in the AI samples");
+  assert.equal(alternativeLine({ text: "Dig", grade: "neutral", own_per_10k: 0.5, ai_per_10k: 0.8 }),
+    "neutral: 0.5 per 10,000 words in your writing, 0.8 in the AI samples");
+  assert.equal(alternativeLine({ text: "x", grade: "rare", own_per_10k: 0, ai_per_10k: 0 }), "too rare in the samples to grade");
+  assert.equal(alternativeLine({ text: "note. The", grade: "rare", computed: true }), "the same words, punctuated plainly");
+});

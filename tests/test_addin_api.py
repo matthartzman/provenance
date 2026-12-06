@@ -253,6 +253,19 @@ def test_scan_returns_phrase_marks_with_offsets_in_word_paragraphs(service, book
     hit = [h for h in out["phrases"] if h["phrase"] == "delve"]
     assert hit and hit[-1]["word_index"] == len(word) - 1 and (hit[-1]["start"], hit[-1]["length"]) == (8, 5)
     assert hit[-1]["ratio"] == 16.7 and hit[-1]["hash"]
+    assert [a["text"] for a in hit[-1]["alternatives"]] == ["look", "dig", "explore"]  # ungraded: the list's order
+
+
+def test_phrase_alternatives_skip_ones_common_in_ai_text(service, book_docx):
+    base, api, eng, queue, _ = service
+    api.phrases = {"delve": {"label": "delve", "ratio": 16.7, "own_hits": 0, "ai_hits": 11}}
+    api.alt_grades = {"look": {"grade": "ai", "own_per_10k": 0.0, "ai_per_10k": 9.0},
+                      "explore": {"grade": "yours", "own_per_10k": 4.0, "ai_per_10k": 1.0}}
+    word = ["Here we Delve into it."]
+    body = {"docx_b64": base64.b64encode(book_docx.read_bytes()).decode(), "paragraphs": word, "sensitivity": "balanced", "doc_path": "C:/b/d.docx"}
+    status, out = call(base + "/scan", body)
+    alts = out["phrases"][0]["alternatives"]
+    assert [a["text"] for a in alts] == ["Explore", "Dig", "Get into"] and alts[0]["grade"] == "yours"
 
 
 def test_keep_and_declare_are_recorded_and_remembered_on_rescan(service, book_docx):

@@ -1,6 +1,6 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, decisionText, noRewriteText, phraseLine, progressLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  CARD_TITLE, GROUP_TITLE, alternativeLine, decisionText, noRewriteText, phraseLine, progressLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
   replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
@@ -528,7 +528,8 @@ async function markPhrases() {
     for (const [i, ks] of byPara) {
       const critiques = ks.map((k) => ({
         colorScheme: "Blue", start: S.phrases[k].start, length: S.phrases[k].length,
-        popupOptions: { brandingTextResourceId: "Card.Brand", subtitleResourceId: "Card.PhraseSubtitle", titleResourceId: "Card.Phrase", suggestions: [] },
+        popupOptions: { brandingTextResourceId: "Card.Brand", subtitleResourceId: "Card.PhraseSubtitle", titleResourceId: "Card.Phrase",
+          suggestions: (S.phrases[k].alternatives || []).map((a) => a.text) },  // a plain swap from the list: nothing to log
       }));
       pending.push([ks, ps.items[i].insertAnnotations({ critiques })]);
     }
@@ -548,6 +549,11 @@ async function showPhrase(k, select) {
     <div class="number">${esc(phraseLine(hit))}</div>
     <p>${phraseContext(hit)}</p>
     <div class="tip">A hint, not a finding: people use these too. Keep it if it is how you write; otherwise say it your own way.</div>
+    ${(hit.alternatives || []).length ? `<h3>Plainer options</h3>` + hit.alternatives.map((a, i) => `<div class="rewrite">
+      <div class="text">${esc(a.text.trim() ? a.text : JSON.stringify(a.text))}</div>
+      <div class="label">${esc(alternativeLine(a))}</div>
+      <div class="actions"><button class="primary" data-alt="${i}" data-phrase-k="${k}">Use</button></div></div>`).join("")
+      : `<p class="muted">No listed option for this one: it needs the sentence rewritten.</p>`}
     <div class="detail-actions"><button id="phrase-dismiss">Remove this mark</button></div>`;
   $("phrase-dismiss").onclick = async () => {
     const ids = [...S.phraseAnn].filter(([, v]) => v === k).map(([id]) => id);
@@ -558,15 +564,51 @@ async function showPhrase(k, select) {
   };
   if (select) {
     await Word.run(async (ctx) => {
-      const found = await phraseRange(ctx, hit);
-      if (!found) return;
-      const needle = found.text.slice(hit.start, hit.start + hit.length);
-      const before = found.text.slice(0, hit.start).toLowerCase().split(needle.toLowerCase()).length - 1;  // same occurrence
-      const ranges = found.p.search(needle.slice(0, 255), { matchCase: false });
-      ranges.load("items");
-      await ctx.sync();
-      if (ranges.items[before]) { ranges.items[before].select(); await ctx.sync(); }
+      const found = await phraseOccurrence(ctx, hit);
+      if (found) { found.range.select(); await ctx.sync(); }
     }).catch(() => {});
+  }
+}
+
+// The marked words themselves in Word: the paragraph nearest where the scan found them, then the same occurrence.
+async function phraseOccurrence(ctx, hit) {
+  const found = await phraseRange(ctx, hit);
+  if (!found) return null;
+  const needle = found.text.slice(hit.start, hit.start + hit.length);
+  const before = found.text.slice(0, hit.start).toLowerCase().split(needle.toLowerCase()).length - 1;
+  const ranges = found.p.search(needle.slice(0, 255), { matchCase: false });
+  ranges.load("items");
+  await ctx.sync();
+  return ranges.items[before] ? { range: ranges.items[before], text: found.text, needle } : null;
+}
+
+// Swap a listed alternative in for the marked words. Not logged: a dictionary swap is not AI-written text.
+async function useAlternative(k, i) {
+  const hit = S.phrases[k], alt = hit?.alternatives?.[i];
+  if (!alt) return;
+  try {
+    await Word.run(async (ctx) => {
+      const found = await phraseOccurrence(ctx, hit);
+      if (!found) throw new Error("These words changed since the scan; Rescan.");
+      found.range.insertText(alt.text, "Replace");
+      await ctx.sync();
+      const now = found.text.slice(0, hit.start) + alt.text + found.text.slice(hit.start + hit.length);
+      const delta = alt.text.length - hit.length, newHash = await paraHash(now);
+      for (const other of S.phrases) {  // the other marks in this paragraph move with the text
+        if (other === hit || other.word_index !== hit.word_index || other.hash !== hit.hash) continue;
+        if (other.start >= hit.start + hit.length) other.start += delta;
+        other.hash = newHash;
+      }
+      S.paragraphs[hit.word_index] = now;
+      hit.hash = newHash;
+    });
+    const ids = [...S.phraseAnn].filter(([, v]) => v === k).map(([id]) => id);
+    await Word.run(async (ctx) => { for (const id of ids) ctx.document.getAnnotationById(id).delete(); await ctx.sync(); }).catch(() => {});
+    for (const id of ids) S.phraseAnn.delete(id);
+    S.phraseDismissed.add(k);
+    $("detail").innerHTML = `<p class="muted">Changed to "${esc(alt.text.trim() || alt.text)}". Rescan to see the passage's new score.</p>`;
+  } catch (e) {
+    setStatus(e.message, "error");
   }
 }
 
@@ -649,6 +691,7 @@ function wire() {
   };
   $("detail").onclick = async (ev) => {
     const t = ev.target;
+    if (t.dataset.alt !== undefined) return useAlternative(Number(t.dataset.phraseK), Number(t.dataset.alt));
     if (t.dataset.replace !== undefined) return replace(S.current, Number(t.dataset.replace));
     if (t.dataset.go) return show(t.dataset.go, true);
     if (t.id === "suggest") {

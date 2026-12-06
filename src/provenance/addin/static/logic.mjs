@@ -210,3 +210,11 @@ export function decisionText(status) {
   if (status === "disclosed") return "Declared AI-assisted. The disclosure report will list it. Recorded in the review log.";
   return "";
 }
+
+// How a listed alternative for a phrase hint is graded, from counts in your writing and the AI samples.
+export function alternativeLine(a) {
+  if (a.computed) return "the same words, punctuated plainly";
+  if (a.grade === "rare") return "too rare in the samples to grade";
+  const counts = `${a.own_per_10k} per 10,000 words in your writing, ${a.ai_per_10k} in the AI samples`;
+  return `${a.grade === "yours" ? "sounds like you" : "neutral"}: ${counts}`;
+}
