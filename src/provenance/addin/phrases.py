@@ -30,6 +30,15 @@ STRUCTURE_LABELS = {
     "bullet_item": "a bulleted list item",
     "markdown_emphasis": "chat-style **bold** markers",
     "template_placeholder": "a [Placeholder] left in",
+    "by_doing_can": '"By doing X, ... can Y" framing',
+    "not_only_but_also": '"not only X, but also Y" framing',
+    "three_adjectives": "three adjectives in a row",
+    "from_x_to_y": '"from X to Y" sweep',
+    "whether_or": '"whether X or Y" framing',
+    "while_opening": 'a sentence opening with "While X,"',
+    "although_opening": 'a sentence opening with "Although X,"',
+    "this_opening": 'a sentence opening with "This"',
+    "it_is_opening": 'a sentence opening with "It is"',
 }
 
 
