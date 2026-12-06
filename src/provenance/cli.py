@@ -904,8 +904,14 @@ def serve(
 ) -> None:
     """Run the local service the Word add-in talks to. Leave it running while you use the panel; Ctrl+C stops it."""
     _need_addin_extra()
-    from .addin.server import make_server
+    from .addin import server as addin_server
 
+    try:  # take the port first: finding it taken after a minute of loading would waste the wait
+        srv = addin_server.make_server(port=port)
+    except OSError:
+        console.print(f"[red]FAIL[/red] The Provenance service is already running on port {port}, perhaps in another window. "
+                      "Stop that copy (Ctrl+C in its window, or close the window) and try again.")
+        raise typer.Exit(1)
     api = None
     if not no_detector:
         from .addin import api as addin_api
@@ -916,8 +922,9 @@ def serve(
                 api = addin_api.build_default_api()
         except ScorerUnavailable as exc:
             console.print(f"[red]FAIL[/red] {exc}. Install both parts at once: `uv sync --extra ml --extra addin`.")
+            srv.server_close()
             raise typer.Exit(1)
-    srv = make_server(port=port, api=api)
+    srv.api = api
     console.print(f"[green]Ready[/green] on https://localhost:{port} (this PC only). Open the add-in in Word. Ctrl+C to stop.")
     try:
         srv.serve_forever()

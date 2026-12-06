@@ -98,6 +98,33 @@ def test_serve_says_which_packages_to_install_when_the_model_libraries_are_missi
         raise ScorerUnavailable("model libraries missing: run `uv sync --extra ml`")
 
     monkeypatch.setattr(api_mod, "build_default_api", missing)
+    monkeypatch.setattr(srv_mod, "make_server", lambda **kw: type("Srv", (), {"server_close": lambda self: None})())
     res = CliRunner().invoke(app, ["serve"])
     assert res.exit_code == 1
     assert "uv sync --extra ml --extra addin" in res.output and "Traceback" not in res.output
+
+
+def test_a_second_service_on_the_same_port_is_refused(running):
+    # On Windows two servers could share a port, and Word would talk to whichever answered: an old copy, say
+    _, srv = running
+    with pytest.raises(OSError):
+        make_server(port=srv.server_address[1], tls=False)
+
+
+def test_serve_says_when_the_service_is_already_running_before_loading_the_detector(monkeypatch):
+    from typer.testing import CliRunner
+
+    import provenance.addin.api as api_mod
+    from provenance.cli import app
+
+    def busy(**kw):
+        raise OSError(10048, "Only one usage of each socket address is normally permitted")
+
+    def never():
+        raise AssertionError("loaded the detector before finding the port taken")
+
+    monkeypatch.setattr(srv_mod, "make_server", busy)
+    monkeypatch.setattr(api_mod, "build_default_api", never)
+    res = CliRunner().invoke(app, ["serve"])
+    assert res.exit_code == 1
+    assert "already running" in res.output and "Traceback" not in res.output

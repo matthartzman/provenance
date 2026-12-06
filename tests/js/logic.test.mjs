@@ -150,3 +150,14 @@ test("a phrase mark says how much more common it is in AI text than in your writ
   assert.equal(phraseLine({ phrase: "contrast_frame", label: '"not just X, but Y" framing', ratio: 14.1, own_hits: 11, ai_hits: 223 }),
     '"not just X, but Y" framing: 14× more common in the AI samples than in your writing');
 });
+
+test("only the selected group is underlined; All findings underlines everything", async () => {
+  const { underlined } = await import("../../src/provenance/addin/static/logic.mjs");
+  assert.equal(underlined("all", "strong"), true);
+  assert.equal(underlined("all", "phrases"), true);
+  assert.equal(underlined("strong", "strong"), true);
+  assert.equal(underlined("strong", "mild"), false);
+  assert.equal(underlined("strong", "phrases"), false);
+  assert.equal(underlined("phrases", "phrases"), true);
+  assert.equal(underlined("phrases", "weak"), false);
+});

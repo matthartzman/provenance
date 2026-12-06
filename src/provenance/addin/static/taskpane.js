@@ -1,7 +1,7 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
   CARD_TITLE, GROUP_TITLE, noRewriteText, phraseLine, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
-  replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, uploadTooLarge, wordText, clockText,
+  replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -25,6 +25,7 @@ const S = {
   phrases: [],           // phrase hints from the last scan
   paragraphs: [],        // the paragraph texts sent with the last scan
   phraseAnn: new Map(),  // annotation id -> index into S.phrases
+  phraseDismissed: new Set(),  // indexes into S.phrases whose mark the author removed
   busy: false,
 };
 
@@ -150,7 +151,7 @@ async function findParagraph(ctx, entry) {
 
 // ------------------------------------------------------------------ underlines
 
-async function removeMarks(hashes) {
+async function removeMarks(hashes, forget = true) {
   if (!S.annotations) return;
   const ids = hashes.flatMap((h) => S.annIds.get(h) || []);
   if (!ids.length) return;
@@ -161,7 +162,7 @@ async function removeMarks(hashes) {
   for (const h of hashes) {
     for (const id of S.annIds.get(h) || []) S.hashByAnn.delete(id);
     S.annIds.delete(h);
-    S.fetched.delete(h);
+    if (forget) S.fetched.delete(h);
   }
 }
 
@@ -180,6 +181,7 @@ async function mark(hashes) {
       const { passage } = entry;
       if (!(passage.group in GROUP_TITLE)) continue;
       if (entry.para.key === false) continue;  // part of the passage, but not what drives its score
+      if (!underlined(S.filter, passage.group)) continue;  // only the group button selected is underlined
       const p = await locate(ps.items, entry);
       if (!p) continue;  // its text changed in Word since the scan: no mark rather than a wrong one
       const result = p.insertAnnotations({
@@ -204,6 +206,18 @@ async function mark(hashes) {
       for (const id of ids) S.hashByAnn.set(id, h);
     }
   });
+}
+
+// Swap the underlines for the selected group's when a group button is clicked.
+let remarking = Promise.resolve();  // one swap at a time, so quick clicks cannot leave two sets of underlines
+function remark() {
+  remarking = remarking.then(async () => {
+    await removeMarks([...S.annIds.keys()], false);
+    await removePhraseMarks();
+    await mark([...S.byHash.keys()]);
+    await markPhrases();
+  }).catch((e) => setStatus(`Underlines could not be updated: ${e.message}`, "warning"));
+  return remarking;
 }
 
 // ------------------------------------------------------------------ scanning
@@ -236,7 +250,7 @@ async function scan() {
     S.scan = out;
     S.phrases = out.phrases || [];
     S.paragraphs = paragraphs;
-    S.byHash.clear(); S.sugg.clear(); S.fetched.clear(); S.dismissed.clear(); S.current = null;
+    S.byHash.clear(); S.sugg.clear(); S.fetched.clear(); S.dismissed.clear(); S.phraseDismissed.clear(); S.current = null;
     for (const passage of out.passages) for (const para of passage.paragraphs) S.byHash.set(para.hash, { passage, para });
     renderAll();
     await mark([...S.byHash.keys()]);
@@ -469,7 +483,7 @@ async function phraseRange(ctx, hit) {
 }
 
 async function markPhrases() {
-  if (!S.annotations || !S.phrases.length) return;
+  if (!S.annotations || !S.phrases.length || !underlined(S.filter, "phrases")) return;
   await Word.run(async (ctx) => {
     const ps = ctx.document.body.paragraphs;
     ps.load("items/text");
@@ -477,6 +491,7 @@ async function markPhrases() {
     const hashes = await Promise.all(ps.items.map((p) => paraHash(p.text)));
     const byPara = new Map();
     S.phrases.forEach((hit, k) => {
+      if (S.phraseDismissed.has(k)) return;
       const i = nearestIndex(hashes, hit.hash, hit.word_index);
       if (i < 0) return;  // edited since the scan: no mark rather than a wrong one
       if (!byPara.has(i)) byPara.set(i, []);
@@ -511,6 +526,7 @@ async function showPhrase(k, select) {
     const ids = [...S.phraseAnn].filter(([, v]) => v === k).map(([id]) => id);
     await Word.run(async (ctx) => { for (const id of ids) ctx.document.getAnnotationById(id).delete(); await ctx.sync(); }).catch(() => {});
     for (const id of ids) S.phraseAnn.delete(id);
+    S.phraseDismissed.add(k);
     el.hidden = true;
   };
   if (select) {
@@ -597,6 +613,7 @@ function wire() {
     if (!b || !S.scan) return;
     S.filter = b.dataset.group;
     renderAll();
+    remark();
   };
   $("list").onclick = (ev) => {
     const item = ev.target.closest(".item");

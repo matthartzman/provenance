@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import socket
 import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -96,6 +97,14 @@ class _Handler(BaseHTTPRequestHandler):
 
 class AddinServer(ThreadingHTTPServer):
     daemon_threads = True
+    # Never share the port: on Windows a second copy could otherwise bind it too, and Word would talk to whichever
+    # answered (an old copy still running elsewhere, say). A second start fails instead.
+    allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")  # elsewhere reuse only skips TIME_WAIT on restart
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def __init__(self, address, api=None):
         super().__init__(address, _Handler)

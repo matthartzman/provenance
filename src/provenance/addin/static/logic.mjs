@@ -182,3 +182,8 @@ export function phraseLine(hit) {
   if (!hit.own_hits) return `${name}: ${hit.ai_hits} times in the AI samples; never in your writing`;
   return `${name}: ${times(hit.ratio)}× more common in the AI samples than in your writing`;
 }
+
+// Underline only what the selected group button shows: one group, the phrase hints, or (All findings) everything.
+export function underlined(filter, kind) {
+  return filter === "all" || filter === kind;
+}
