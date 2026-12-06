@@ -95,3 +95,43 @@ test("times read plainly", () => {
   assert.equal(leftText(4500), "about 1 h 15 min left");
   assert.equal(timerText("Scanning", { percent: 25, remaining: 90 }, 30), "Scanning: 25% · 0:30 elapsed · about 2 min left");
 });
+
+import { pinpointSummary, pinpointText } from "../../src/provenance/addin/static/logic.mjs";
+
+test("pinpointing estimates from its own phase and says plainly which paragraphs matter", () => {
+  assert.deepEqual(scanEstimate({ phase: "pinpointing", done: 3, total: 9, elapsed: 60, phase_elapsed: 30 }), { percent: 33, remaining: 60 });
+  const passage = { score: 0.95, spread: false, paragraphs: [{ key: true }, { key: false }, { key: true }] };
+  assert.equal(pinpointSummary(passage), "2 of 3 paragraphs drive the score");
+  assert.equal(pinpointSummary({ ...passage, spread: true }), "spread evenly over 3 paragraphs");
+  assert.equal(pinpointSummary({ score: 0.9, spread: false, paragraphs: [{ key: true, drop: null }] }), "");
+  assert.equal(pinpointText({ key: true, drop: 0.33, without: 0.62 }, passage),
+    "Leaving this paragraph out lowers the passage from 0.95 to 0.62: it is one of the paragraphs driving the score.");
+  assert.equal(pinpointText({ key: false, drop: 0.02, without: 0.93 }, passage),
+    "Leaving this paragraph out changes the passage only from 0.95 to 0.93: rewrite the marked paragraphs first.");
+  assert.equal(pinpointText({ key: true, drop: 0.01, without: 0.94 }, { ...passage, spread: true }),
+    "No single paragraph stands out: the whole passage reads this way.");
+  assert.equal(pinpointText({ key: true, drop: null, without: null }, passage), "");
+});
+
+import { noRewriteText, rewriteTimerText } from "../../src/provenance/addin/static/logic.mjs";
+
+test("the suggestions line says what is happening even before a paragraph has been timed", () => {
+  const p = { ready: 3, total: 9, rewriter: "gemma4:latest" };
+  assert.equal(rewriteTimerText({ ...p, elapsed: 273, seconds_per_paragraph: null, running_for: 231 }),
+    "Suggestions 3 of 9 paragraphs (gemma4:latest): writing paragraph 4 for 3:51 · 4:33 elapsed · time left shows once a paragraph has been timed");
+  assert.equal(rewriteTimerText({ ...p, elapsed: 273, seconds_per_paragraph: 240, running_for: 60 }),
+    "Suggestions 3 of 9 paragraphs (gemma4:latest): 36% · 4:33 elapsed · about 23 min left");
+  assert.equal(rewriteTimerText({ ...p, ready: 9, elapsed: 2000, seconds_per_paragraph: 240, running_for: null }),
+    "Suggestions: all 9 paragraphs ready (took 33:20) · gemma4:latest");
+  assert.equal(rewriteTimerText({ ...p, elapsed: null, seconds_per_paragraph: null, running_for: null }),
+    "Suggestions: 3 of 9 paragraphs ready · starting · gemma4:latest");
+  assert.equal(rewriteTimerText({ ready: 0, total: 0 }), "");
+});
+
+test("when no draft lowered the score, say why instead of pointing at the tip again", () => {
+  const passage = { score: 0.95, paragraphs: [{}, {}, {}] };
+  assert.equal(noRewriteText(passage),
+    "The drafts written for this paragraph did not lower the passage's score (0.95), so none is shown. This paragraph is one of 3 in the passage, so changing it alone moves the score little.");
+  assert.equal(noRewriteText({ score: 0.95, paragraphs: [{}] }),
+    "The drafts written for this paragraph did not lower the passage's score (0.95), so none is shown.");
+});

@@ -121,6 +121,8 @@ text in three groups: **Strong** (above the strict cut-off), **Mild** (above you
 look, not flagged). Each passage shows "N× more common in AI text than in your writing", worked out from the
 calibration (recalibrate once to get the figure; older calibrations show the score only). Clicking an underline, or
 moving the cursor into a marked paragraph, shows up to two rewrites in your style and one edit to make yourself;
+In a flagged passage of several paragraphs, the scan rescores the passage with each paragraph left out: only
+the paragraphs that drive the score are underlined and rewritten automatically (the others can be asked for).
 **Replace** swaps a rewrite in and records it in the review log (save the document first). To write the disclosure
 from that log, run `uv run provenance disclose <the .docx> --addin`; it names those passages.
 
