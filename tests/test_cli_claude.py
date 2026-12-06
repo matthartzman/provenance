@@ -48,6 +48,7 @@ def test_generate_ai_with_claude_uses_the_saved_key_and_counts_tokens(home, tmp_
 
     def fake(req, timeout=0):
         seen.append(req.headers.get("X-api-key"))
+        assert json.loads(req.data)["max_tokens"] == 4000  # reasoning counts against the cap: a sample must not be cut short
         return io.BytesIO(json.dumps(reply).encode())
     monkeypatch.setattr(aigen.urllib.request, "urlopen", fake)
     out = tmp_path / "samples"
