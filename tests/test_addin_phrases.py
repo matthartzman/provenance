@@ -44,3 +44,11 @@ def test_a_habit_of_yours_is_not_marked_even_if_ai_overuses_it_more():
     own = ["Moreover it rains. " + "word " * 996] * 10   # 10 per 10,000 words: a habit
     ai = ["Moreover it rains. " * 10 + "word " * 970] * 10  # 100 per 10,000 words
     assert phrase_table(own, ai, PATTERNS) == {}
+
+
+def test_an_em_dash_mark_takes_the_spaces_around_it():
+    pats = {"em_dash": ("an em dash", re.compile("—"))}
+    table = {"em_dash": {"ratio": 3.0, "own_hits": 0, "ai_hits": 9, "label": "an em dash"}}
+    text = "One — two—three."
+    hits = find_phrases(text, pats, table)
+    assert [text[h["start"]: h["start"] + h["length"]] for h in hits] == [" — ", "—"]

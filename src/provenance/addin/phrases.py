@@ -73,8 +73,12 @@ def find_phrases(text: str, patterns: dict, table: dict) -> list[dict]:
         if key not in patterns:
             continue
         for m in patterns[key][1].finditer(text):
-            if m.end() > m.start():
-                found.append((m.start(), -(m.end() - m.start()), key))
+            start, end = m.start(), m.end()
+            if key == "em_dash":  # take the spaces around a dash too, so a comma can go in its place
+                start -= start > 0 and text[start - 1] == " "
+                end += end < len(text) and text[end] == " "
+            if end > start:
+                found.append((start, -(end - start), key))
     out, end = [], -1
     for start, neg_len, key in sorted(found):
         if start < end:

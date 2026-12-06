@@ -17,6 +17,7 @@ from typing import Optional
 from ..remediate import save_ledger
 from .core import Engine, para_hash
 from .install import ADDIN_HOME
+from .alternatives import grade_alternatives, load_alternatives, options_for
 from .ledger import DECISIONS, ledger_path, open_ledger, record_decision, record_replace
 from .phrases import find_phrases, phrase_patterns, phrase_table
 from .rewrite import RewriteQueue, own_samples, pick_excerpts
@@ -49,6 +50,8 @@ class Api:
         self._loader: Optional[threading.Thread] = None
         self.patterns = phrase_patterns()
         self.phrases: dict = {}  # phrase -> counts in your writing and the AI samples; built with the style examples
+        self.alts = load_alternatives()
+        self.alt_grades: dict = {}  # alternative -> grade from the same samples; ungraded until they load
         self.settings = {
             "rewriter": queue.rewriter,
             "local_rewriter": queue.rewriter,
@@ -116,7 +119,8 @@ class Api:
                 self.queue.excerpts = pick_excerpts(self.samples, "\n".join(paragraphs), include_undated=self.settings["include_undated"])
             self.queue.enqueue(list(stored["passages"].values()), cutoff=self.engine.threshold(sensitivity))
         out["phrases"] = [
-            {**hit, "word_index": i, "hash": para_hash(text)}
+            {**hit, "word_index": i, "hash": para_hash(text),
+             "alternatives": options_for(text[hit["start"]: hit["start"] + hit["length"]], hit["phrase"], self.alts, self.alt_grades)}
             for i, text in enumerate(paragraphs)
             for hit in find_phrases(text, self.patterns, self.phrases)
         ]
@@ -278,6 +282,8 @@ class Api:
             try:  # counts only: which stock phrases are clearly rarer in your writing than in the AI samples
                 ai = [p.read_text(encoding="utf-8", errors="replace") for p in (self.sources_file.parent / "ai").glob("*.txt")]
                 self.phrases = phrase_table([s.text for s in self.samples], ai, self.patterns) if self.samples and ai else {}
+                every = [a for alts in self.alts.values() for a in alts]
+                self.alt_grades = grade_alternatives(every, [s.text for s in self.samples], ai) if self.samples and ai else {}
             except Exception:
                 self.phrases = {}
 
