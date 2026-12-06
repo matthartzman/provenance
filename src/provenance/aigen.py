@@ -160,7 +160,7 @@ def ollama_models(host: str = "http://localhost:11434", timeout: float = 10) -> 
         raise OllamaError(f"cannot reach Ollama at {host}: {exc}") from exc
 
 
-def ollama_completer(model: str, host: str = "http://localhost:11434", temperature: float = 0.8, timeout: float = 900):
+def ollama_completer(model: str, host: str = "http://localhost:11434", temperature: float = 0.8, timeout: float = 900, min_words: int = 40):
     """A ``complete`` function backed by a local Ollama server (no key, nothing leaves your PC)."""
     url = host.rstrip("/") + "/api/chat"
     counter = {"n": 0}
@@ -197,7 +197,7 @@ def ollama_completer(model: str, host: str = "http://localhost:11434", temperatu
                     continue
                 raise OllamaError(f"cannot reach Ollama at {host}: {exc}") from exc
         text = tidy((data.get("message") or {}).get("content", ""))
-        if len(text.split()) < 40:
+        if len(text.split()) < min_words:
             raise OllamaError(f"{model} returned almost no text; try another model")
         return text
 

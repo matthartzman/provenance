@@ -1,0 +1,109 @@
+"""Rewrites in the author's style: offered only when they lower the passage's score."""
+
+from provenance.addin.rewrite import RewriteQueue, pick_excerpts, qualify, rewrite_prompt
+from provenance.aigen import OllamaError
+from provenance.corpus import Sample
+
+
+class FakeEngine:
+    """Scores a passage by its length: fewer words, lower score."""
+
+    def passage_score(self, texts):
+        return min(0.99, sum(len(t.split()) for t in texts) / 20)
+
+
+def _passage(group, h, text="one two three four five six seven eight", window=1, others=("nine ten",)):
+    texts = [text, *others]
+    return {"id": f"P-{window:03d}", "window": window, "group": group, "score": 0.9, "texts": texts,
+            "paragraphs": [{"hash": h, "text": text, "pos": 0, "word_index": window}]}
+
+
+def test_only_rewrites_that_lower_the_passage_score_qualify():
+    texts = ["aaa bbb ccc ddd eee fff", "ggg hhh"]  # 8 words -> 0.40
+    q = qualify(FakeEngine(), texts, 0, "short", original=0.40, cutoff=0.30)
+    assert q == {"text": "short", "score": 0.15, "clears": True}
+    assert qualify(FakeEngine(), texts, 0, "now it is a good deal longer than before", 0.40, 0.30) is None
+    lowered = qualify(FakeEngine(), texts, 0, "a b c d e", original=0.40, cutoff=0.30)
+    assert lowered["clears"] is False and lowered["score"] == 0.35
+
+
+def test_excerpts_are_pre_2022_and_never_from_the_open_document():
+    s = lambda year, text, stratum="A": Sample(stratum, "x", year, text, len(text.split()))
+    samples = [s(2019, "An old note about the barn roof."), s(2023, "A new note."), s(2018, "Text in the manuscript too."),
+               s(None, "An undated long document.", "D")]
+    ex = pick_excerpts(samples, exclude_text="... Text in the manuscript too. ...", n=5)
+    assert ex == ["An old note about the barn roof."]
+    assert "An undated long document." in pick_excerpts(samples, "", n=5, include_undated=True)
+
+
+def test_excerpts_are_cut_to_about_150_words():
+    long = " ".join(["word"] * 400) + "."
+    assert len(pick_excerpts([Sample("A", "x", 2015, long, 401)], "", n=1)[0].split()) <= 150
+
+
+def test_prompt_carries_excerpts_and_the_paragraph():
+    p = rewrite_prompt("The paragraph.", ["Excerpt one."])
+    assert "Excerpt one." in p and "The paragraph." in p and "do not copy" in p
+    assert "Excerpt" not in rewrite_prompt("The paragraph.", [])
+
+
+def _queue(tmp_path, reply=lambda prompt: "short one", name="gemma4:latest"):
+    seen = []
+
+    def factory(temperature):
+        def complete(prompt):
+            seen.append((temperature, prompt.rsplit("PASSAGE:", 1)[-1].strip()))
+            return reply(prompt)
+        return complete
+
+    return RewriteQueue(FakeEngine(), factory, [], tmp_path, name), seen
+
+
+def test_rewriter_down_still_gives_self_edit(tmp_path):
+    def down(prompt):
+        raise OllamaError("cannot reach Ollama at http://localhost:11434: refused")
+    q, _ = _queue(tmp_path, down)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q.run_pending()
+    r = q.get("h1")
+    assert r["state"] == "unavailable" and "Ollama is not running" in r["reason"]
+
+
+def test_missing_model_is_named(tmp_path):
+    def missing(prompt):
+        raise OllamaError('Ollama refused the request (404): {"error":"model \\"gemma4:latest\\" not found"}')
+    q, _ = _queue(tmp_path, missing)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q.run_pending()
+    assert "ollama pull gemma4:latest" in q.get("h1")["reason"]
+
+
+def test_two_candidates_ready_and_sorted(tmp_path):
+    replies = iter(["a b c", "a b"])
+    q, seen = _queue(tmp_path, lambda p: next(replies))
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q.run_pending()
+    r = q.get("h1")
+    assert r["state"] == "ready" and [x["text"] for x in r["rewrites"]] == ["a b", "a b c"]
+    assert sorted(t for t, _ in seen) == [0.7, 1.0]
+
+
+def test_strong_before_mild_weak_waits_and_prioritise_jumps_the_queue(tmp_path):
+    q, seen = _queue(tmp_path)
+    q.enqueue([_passage("mild", "m", "mild text here", 1), _passage("strong", "s", "strong text here", 2),
+               _passage("weak", "w", "weak text here", 3)], cutoff=0.3)
+    assert q.get("w")["state"] == "on_request"
+    q.prioritise("w")
+    q.run_pending()
+    order = [text for _, text in seen][::2]
+    assert order == ["weak text here", "strong text here", "mild text here"]
+
+
+def test_cache_survives_a_new_queue(tmp_path):
+    q, seen = _queue(tmp_path)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q.run_pending()
+    q2, seen2 = _queue(tmp_path, lambda p: (_ for _ in ()).throw(AssertionError("should not be asked")))
+    q2.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q2.run_pending()
+    assert q2.get("h1")["state"] == "ready" and not seen2

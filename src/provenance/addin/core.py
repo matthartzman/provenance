@@ -131,7 +131,10 @@ class Engine:
             group, score = group_of[r["id"]], r["score"]
             source = by_window.get(r["id"]) or unsure_by_window.get(r["id"]) or {}
             ratio = self.cal.ratio_for(score["probability"]) if hasattr(self.cal, "ratio_for") else None
-            paras = [{"word_index": where[i], "text": blocks[i], "hash": para_hash(blocks[i]), "block": i} for i in r["blocks"]]
+            paras = [
+                {"word_index": where[i], "text": blocks[i], "hash": para_hash(blocks[i]), "block": i, "pos": k}
+                for k, i in enumerate(r["blocks"])
+            ]
             passage = {
                 "id": source.get("id", f"W-{r['id']}"),
                 "window": r["id"],
@@ -145,6 +148,7 @@ class Engine:
                 "section": r.get("section"),
                 "words": r.get("words"),
                 "paragraphs": [p for p in paras if p["word_index"] is not None],
+                "texts": [blocks[i] for i in r["blocks"]],  # the whole window, for rescoring; kept on this side only
             }
             for p in paras:
                 if p["word_index"] is None:
@@ -159,6 +163,7 @@ class Engine:
             "flags": flags,
             "uncertain": uncertain,
             "passages": {p["id"]: p for p in passages},
+            "word_paragraphs": len(word_paragraphs),
             "sensitivity": sensitivity,
             "doc_path": doc_path,
         }
@@ -170,7 +175,7 @@ class Engine:
             "threshold": self.threshold(sensitivity),
             "gates_passed": bool(getattr(self.cal, "gates_passed", False)),
             "ranges": ranges(self.cal, sensitivity) if hasattr(self.cal, "ratio_for") else {},
-            "passages": passages,
+            "passages": [{k: v for k, v in p.items() if k != "texts"} for p in passages],
             "tables": [{"id": f["id"], "score": f["probability"], "section": f["section"], "words": f["words"]} for f in table_flags],
             "unmatched": unmatched,
             "words_scored": report.meta.get("words_scored"),

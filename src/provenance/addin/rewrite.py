@@ -1,0 +1,235 @@
+"""Rewrites of flagged paragraphs in the author's style, offered only when the detector scores them lower.
+
+A rewrite is tested inside its passage: the other paragraphs stay as they are and the passage's raw score is
+recomputed, exactly as a scan scores a window. Rewrites are prepared one paragraph at a time in a background
+thread (Strong first, then Mild; Weak only when asked) and cached on disk by paragraph text and rewriter.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import threading
+from pathlib import Path
+from typing import Callable, Optional
+
+from ..aigen import OllamaError, tidy
+from ..segment import normalise
+
+TEMPERATURES = (0.7, 1.0)
+INSTRUCTIONS = (
+    "Rewrite the passage below the way a thoughtful person would write it from experience: plain words, varied sentence "
+    "length, no stock phrases and no lists of three. Keep every fact and the meaning. Return only the rewritten passage."
+)
+GROUP_RANK = {"strong": 0, "mild": 1, "weak": 2}
+
+
+# ---------------------------------------------------------------- style excerpts
+
+
+def own_samples(sources_file: Path, words: int = 150, include_undated: bool = False) -> list:
+    """The author's own writing from the sources file: dated mail (and, if asked, long documents). Loads nothing else."""
+    from ..corpus import load_own_docx
+    from ..mail import load_mail
+    from ..sources import OWN_STRATA, _resolve, load_specs
+
+    out = []
+    for spec in load_specs(sources_file):
+        if spec.stratum not in OWN_STRATA or not spec.attested or spec.role == "test":
+            continue
+        path = _resolve(spec.path, Path(sources_file))
+        if not path.exists():
+            continue
+        if spec.kind == "email-export":
+            for f in sorted(path.glob("*.mbox")) if path.is_dir() else [path]:
+                out += load_mail(f, spec.stratum, spec.date_from, spec.date_limit, spec.my_addresses, window_words=words).samples
+        elif spec.kind == "docx" and include_undated:
+            for f in sorted(p for p in path.rglob("*.docx") if not p.name.startswith("~$")) if path.is_dir() else [path]:
+                try:
+                    out += load_own_docx(f, spec.only, window_words=words, stratum=spec.stratum)
+                except Exception:  # a damaged file only costs an excerpt
+                    continue
+    return out
+
+
+def pick_excerpts(samples: list, exclude_text: str, n: int = 3, words: int = 150, include_undated: bool = False, seed: int = 0) -> list[str]:
+    """Up to ``n`` excerpts written before 2022 (undated ones only if asked), none found in ``exclude_text``."""
+    doc = normalise(exclude_text)
+    ok = []
+    for s in samples:
+        dated_ok = s.year is not None and s.year < 2022
+        if not (dated_ok or (include_undated and s.year is None)):
+            continue
+        text = " ".join(s.text.split()[:words])
+        if text and normalise(text) not in doc:
+            ok.append(text)
+    random.Random(seed).shuffle(ok)
+    return ok[:n]
+
+
+def rewrite_prompt(paragraph: str, excerpts: list[str]) -> str:
+    parts = [INSTRUCTIONS]
+    if excerpts:
+        parts.append(
+            "Match the voice of these excerpts by the same author (do not copy their content):\n\n"
+            + "\n\n---\n\n".join(excerpts)
+        )
+    parts.append("PASSAGE:\n" + paragraph)
+    return "\n\n".join(parts)
+
+
+# ---------------------------------------------------------------- testing a rewrite
+
+
+def qualify(engine, passage_texts: list[str], index: int, candidate: str, original: float, cutoff: float) -> Optional[dict]:
+    """The rewrite with its new passage score, or None if it does not lower the score."""
+    texts = list(passage_texts)
+    texts[index] = candidate
+    score = round(float(engine.passage_score(texts)), 3)
+    if score >= original:
+        return None
+    return {"text": candidate, "score": score, "clears": score <= cutoff}
+
+
+def _plain_reason(exc: Exception, rewriter: str) -> str:
+    msg = str(exc)
+    if "cannot reach Ollama" in msg:
+        return "Ollama is not running (start it, then Rescan)."
+    if "(404)" in msg or "not found" in msg:
+        return f"Model {rewriter} is not installed (run: ollama pull {rewriter})."
+    return f"The rewriter failed: {msg[:160]}"
+
+
+# ---------------------------------------------------------------- the queue
+
+
+class RewriteQueue:
+    """Prepares rewrites in the background; ``get`` reports what is ready for a paragraph."""
+
+    def __init__(self, engine, completer_factory: Callable[[float], Callable[[str], str]], excerpts: list[str], cache_dir: Path, rewriter: str):
+        self.engine, self.factory, self.excerpts, self.rewriter = engine, completer_factory, excerpts, rewriter
+        self.cache_dir = Path(cache_dir)
+        self.jobs: dict[str, dict] = {}
+        self.lock = threading.Condition()
+        self._thread: Optional[threading.Thread] = None
+        self._busy = False
+
+    # ------------------------------------------------------------ public
+
+    def enqueue(self, passages: list[dict], cutoff: float) -> None:
+        """Register every paragraph of these passages. Strong and Mild ones start; Weak ones wait to be asked for."""
+        with self.lock:
+            for p in passages:
+                for para in p["paragraphs"]:
+                    job = self.jobs.get(para["hash"])
+                    if job and job["state"] in ("ready", "pending", "running"):
+                        job.update(texts=p["texts"], pos=para["pos"], original=p["score"], cutoff=cutoff)
+                        continue
+                    self.jobs[para["hash"]] = {
+                        "hash": para["hash"], "paragraph": para["text"], "texts": p["texts"], "pos": para["pos"],
+                        "original": p["score"], "cutoff": cutoff, "group": p["group"], "window": p["window"],
+                        "state": "on_request" if p["group"] == "weak" else "pending",
+                        "rewrites": [], "reason": "", "priority": False,
+                    }
+            self.lock.notify_all()
+
+    def prioritise(self, h: str) -> bool:
+        with self.lock:
+            job = self.jobs.get(h)
+            if not job:
+                return False
+            job["priority"] = True
+            if job["state"] in ("on_request", "unavailable"):
+                job["state"] = "pending"
+            self.lock.notify_all()
+            return True
+
+    def get(self, h: str) -> dict:
+        with self.lock:
+            job = self.jobs.get(h)
+            if not job:
+                return {"state": "unknown", "rewrites": [], "reason": ""}
+            ahead = sum(1 for j in self.jobs.values() if j["state"] == "pending" and self._rank(j) < self._rank(job))
+            return {"state": job["state"], "rewrites": list(job["rewrites"]), "reason": job["reason"], "ahead": ahead if job["state"] == "pending" else 0}
+
+    def counts(self) -> dict:
+        with self.lock:
+            active = [j for j in self.jobs.values() if j["group"] != "weak" or j["priority"]]
+            return {"ready": sum(j["state"] in ("ready", "unavailable") for j in active), "total": len(active)}
+
+    def set_rewriter(self, factory, rewriter: str) -> None:
+        """Switch rewriters: paragraphs not yet done will use the new one."""
+        with self.lock:
+            self.factory, self.rewriter = factory, rewriter
+            for j in self.jobs.values():
+                if j["state"] == "unavailable":
+                    j["state"] = "pending" if (j["group"] != "weak" or j["priority"]) else "on_request"
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="rewrites")
+            self._thread.start()
+
+    def run_pending(self) -> None:
+        """Do every pending job now, in queue order (the worker thread does the same, one at a time)."""
+        while True:
+            job = self._take()
+            if job is None:
+                return
+            self._do(job)
+
+    # ------------------------------------------------------------ internals
+
+    @staticmethod
+    def _rank(j: dict) -> tuple:
+        return (0 if j["priority"] else 1, GROUP_RANK[j["group"]], j["window"], j["pos"])
+
+    def _take(self) -> Optional[dict]:
+        with self.lock:
+            pending = [j for j in self.jobs.values() if j["state"] == "pending"]
+            if not pending:
+                return None
+            job = min(pending, key=self._rank)
+            job["state"] = "running"
+            return job
+
+    def _loop(self) -> None:
+        while True:
+            with self.lock:
+                while not any(j["state"] == "pending" for j in self.jobs.values()):
+                    self.lock.wait()
+            job = self._take()
+            if job:
+                self._do(job)
+
+    def _cache_file(self, h: str) -> Path:
+        tag = hashlib.sha1(self.rewriter.encode("utf-8")).hexdigest()[:8]
+        return self.cache_dir / f"{h}-{tag}.json"
+
+    def _candidates(self, job: dict) -> list[str]:
+        cache = self._cache_file(job["hash"])
+        if cache.exists():
+            return json.loads(cache.read_text(encoding="utf-8"))
+        prompt = rewrite_prompt(job["paragraph"], self.excerpts)
+        out = []
+        for t in TEMPERATURES:
+            text = tidy(self.factory(t)(prompt)).strip()
+            if text and text not in out:
+                out.append(text)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(out), encoding="utf-8")
+        return out
+
+    def _do(self, job: dict) -> None:
+        try:
+            cands = self._candidates(job)
+            found = [qualify(self.engine, job["texts"], job["pos"], c, job["original"], job["cutoff"]) for c in cands]
+            rewrites = sorted((f for f in found if f), key=lambda f: f["score"])
+            update = {"state": "ready", "rewrites": rewrites, "reason": "" if rewrites else "No rewrite scored lower; try the edit below."}
+        except (OllamaError, OSError) as exc:
+            update = {"state": "unavailable", "rewrites": [], "reason": _plain_reason(exc, self.rewriter)}
+        except Exception as exc:  # one bad paragraph must not stop the queue
+            update = {"state": "unavailable", "rewrites": [], "reason": f"The rewriter failed: {str(exc)[:160]}"}
+        with self.lock:
+            job.update(update)
