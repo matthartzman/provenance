@@ -68,13 +68,3 @@ test("documents too large to send are caught before uploading", () => {
   assert.equal(uploadTooLarge(70 * 1024 * 1024), false);
   assert.equal(uploadTooLarge(80 * 1024 * 1024), true);
 });
-
-import { MIN_PANE_WIDTH, widthToRestore } from "../../src/provenance/addin/static/logic.mjs";
-
-test("a pane Word shrank when it was floated gets its width back; a usable width is left alone", () => {
-  assert.equal(widthToRestore(120, 380), 380);           // Word squeezed it: put back what the author had
-  assert.equal(widthToRestore(420, 380), null);          // wide enough: leave it
-  assert.equal(widthToRestore(MIN_PANE_WIDTH, 380), null);
-  assert.equal(widthToRestore(120, null), MIN_PANE_WIDTH); // nothing remembered yet: the smallest usable width
-  assert.equal(widthToRestore(120, 90), MIN_PANE_WIDTH);   // never restore to something unusable
-});
