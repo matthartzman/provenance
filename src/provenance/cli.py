@@ -861,7 +861,7 @@ def _need_addin_extra() -> None:
     try:
         import cryptography  # noqa: F401
     except ImportError:
-        console.print("[red]FAIL[/red] the add-in needs one more package: run `uv sync --extra addin` (add `--extra ml` to keep the language model).")
+        console.print("[red]FAIL[/red] the add-in needs one more package: run `uv sync --extra ml --extra addin` (name both: uv removes extras you leave out).")
         raise typer.Exit(1)
 
 
@@ -908,10 +908,15 @@ def serve(
 
     api = None
     if not no_detector:
-        from .addin.api import build_default_api
+        from .addin import api as addin_api
+        from .signals.surprisal import ScorerUnavailable
 
-        with console.status("Loading the detector..."):
-            api = build_default_api()
+        try:
+            with console.status("Loading the detector..."):
+                api = addin_api.build_default_api()
+        except ScorerUnavailable as exc:
+            console.print(f"[red]FAIL[/red] {exc}. Install both parts at once: `uv sync --extra ml --extra addin`.")
+            raise typer.Exit(1)
     srv = make_server(port=port, api=api)
     console.print(f"[green]Ready[/green] on https://localhost:{port} (this PC only). Open the add-in in Word. Ctrl+C to stop.")
     try:
