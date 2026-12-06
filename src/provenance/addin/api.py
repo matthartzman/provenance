@@ -18,6 +18,7 @@ from ..remediate import save_ledger
 from .core import Engine, para_hash
 from .install import ADDIN_HOME
 from .ledger import ledger_path, open_ledger, record_replace
+from .phrases import find_phrases, phrase_patterns, phrase_table
 from .rewrite import RewriteQueue, own_samples, pick_excerpts
 
 DEFAULT_REWRITER = "gemma4:latest"
@@ -46,6 +47,8 @@ class Api:
         self.sources_file = sources_file
         self.lock = threading.RLock()
         self._loader: Optional[threading.Thread] = None
+        self.patterns = phrase_patterns()
+        self.phrases: dict = {}  # phrase -> counts in your writing and the AI samples; built with the style examples
         self.settings = {
             "rewriter": queue.rewriter,
             "local_rewriter": queue.rewriter,
@@ -104,6 +107,12 @@ class Api:
             elif self.samples:
                 self.queue.excerpts = pick_excerpts(self.samples, "\n".join(paragraphs), include_undated=self.settings["include_undated"])
             self.queue.enqueue(list(stored["passages"].values()), cutoff=self.engine.threshold(sensitivity))
+        out["phrases"] = [
+            {**hit, "word_index": i, "hash": para_hash(text)}
+            for i, text in enumerate(paragraphs)
+            for hit in find_phrases(text, self.patterns, self.phrases)
+        ]
+        out["phrases_ready"] = bool(self.phrases)
         out["suggestions"] = self.queue.counts()
         out["rewriter"] = self.queue.rewriter
         out["excerpts_ready"] = self.samples is not None
@@ -222,6 +231,11 @@ class Api:
                 self.samples = own_samples(self.sources_file, include_undated=self.settings["include_undated"])
             except Exception:
                 self.samples = []
+            try:  # counts only: which stock phrases are clearly rarer in your writing than in the AI samples
+                ai = [p.read_text(encoding="utf-8", errors="replace") for p in (self.sources_file.parent / "ai").glob("*.txt")]
+                self.phrases = phrase_table([s.text for s in self.samples], ai, self.patterns) if self.samples and ai else {}
+            except Exception:
+                self.phrases = {}
 
         self._loader = threading.Thread(target=work, daemon=True, name="style-excerpts")
         self._loader.start()

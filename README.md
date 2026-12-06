@@ -123,6 +123,9 @@ calibration (recalibrate once to get the figure; older calibrations show the sco
 moving the cursor into a marked paragraph, shows up to two rewrites in your style and one edit to make yourself;
 In a flagged passage of several paragraphs, the scan rescores the passage with each paragraph left out: only
 the paragraphs that drive the score are underlined and rewritten automatically (the others can be asked for).
+Stock AI phrasing from `data/lexicon.yaml` is underlined in blue as a hint, only where your own pre-2022 writing
+uses it less than once per 10,000 words and the AI samples use it at least twice as often; each mark says how much
+more common it is in the AI samples.
 **Replace** swaps a rewrite in and records it in the review log (save the document first). To write the disclosure
 from that log, run `uv run provenance disclose <the .docx> --addin`; it names those passages.
 

@@ -1,0 +1,86 @@
+"""Phrase hints: stock AI phrasing from the lexicon, marked in the text where it is clearly rarer in your writing.
+
+A phrase is a hint, not a finding: business writers use many of these. So each phrase is counted in the author's
+own writing and in the AI samples, and only phrases at least ``MIN_RATIO`` times as common (per word) in the AI
+samples, and used by the author less than once per 10,000 words, are marked. Only the counts are kept, never the texts.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Optional
+
+import yaml
+
+from ..signals.lexicon import default_lexicon_path
+
+MIN_RATIO = 2.0
+MIN_AI_HITS = 3  # fewer than this in the AI samples is too little to say anything
+MAX_OWN_PER_10K = 1.0  # a phrase you use more often than this is a habit of yours: never marked, however often AI uses it
+
+STRUCTURE_LABELS = {
+    "contrast_frame": '"not just X, but Y" framing',
+    "triplet_series": "a list of three",
+    "em_dash": "an em dash",
+    "opener_transition": 'a sentence opening with "Moreover," or similar',
+    "question_answered": "a question the writer answers at once",
+    "colon_lead_in": "a colon lead-in",
+    "numbered_item": "a numbered list item",
+    "bullet_item": "a bulleted list item",
+    "markdown_emphasis": "chat-style **bold** markers",
+    "template_placeholder": "a [Placeholder] left in",
+}
+
+
+def phrase_patterns(path: Optional[Path] = None) -> dict[str, tuple[str, re.Pattern]]:
+    """Every lexicon phrase and structure on its own: key -> (plain label, pattern)."""
+    raw = yaml.safe_load(Path(path or default_lexicon_path()).read_text(encoding="utf-8")) or {}
+    out: dict[str, tuple[str, re.Pattern]] = {}
+    for phrases in (raw.get("phrases") or {}).values():
+        for p in phrases:
+            p = p.lower()
+            out[p] = (p, re.compile(r"\b" + re.escape(p) + r"\b", re.I))
+    for name, pattern in (raw.get("structures") or {}).items():
+        out[name] = (STRUCTURE_LABELS.get(name, name.replace("_", " ")), re.compile(pattern, re.M))
+    return out
+
+
+def phrase_table(own_texts: list[str], ai_texts: list[str], patterns: dict, min_ratio: float = MIN_RATIO, min_ai_hits: int = MIN_AI_HITS,
+                 max_own_per_10k: float = MAX_OWN_PER_10K) -> dict[str, dict]:
+    """The phrases worth marking: key -> {label, ratio, own_hits, ai_hits}. Ratio compares hits per word, with half
+    a hit added to each side so a phrase you never used gets a finite figure."""
+    own_words = max(1, sum(len(t.split()) for t in own_texts))
+    ai_words = max(1, sum(len(t.split()) for t in ai_texts))
+    table = {}
+    for key, (label, rx) in patterns.items():
+        ai_hits = sum(len(rx.findall(t)) for t in ai_texts)
+        if ai_hits < min_ai_hits:
+            continue
+        own_hits = sum(len(rx.findall(t)) for t in own_texts)
+        if own_hits * 10000 / own_words > max_own_per_10k:
+            continue
+        ratio = ((ai_hits + 0.5) / ai_words) / ((own_hits + 0.5) / own_words)
+        if ratio >= min_ratio:
+            table[key] = {"label": label, "ratio": round(ratio, 1), "own_hits": own_hits, "ai_hits": ai_hits}
+    return table
+
+
+def find_phrases(text: str, patterns: dict, table: dict) -> list[dict]:
+    """Marked phrases in one paragraph, in order, never overlapping (the longer one wins where two start together)."""
+    found = []
+    for key, info in table.items():
+        if key not in patterns:
+            continue
+        for m in patterns[key][1].finditer(text):
+            if m.end() > m.start():
+                found.append((m.start(), -(m.end() - m.start()), key))
+    out, end = [], -1
+    for start, neg_len, key in sorted(found):
+        if start < end:
+            continue
+        info = table[key]
+        out.append({"start": start, "length": -neg_len, "phrase": key, "label": info["label"], "ratio": info["ratio"],
+                    "own_hits": info["own_hits"], "ai_hits": info["ai_hits"]})
+        end = start - neg_len
+    return out
