@@ -38,7 +38,7 @@ def service(tmp_path):
 
 def call(url, body=None):
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data, method="POST" if body is not None else "GET")
+    req = urllib.request.Request(url, data=data, method="POST" if body is not None else "GET", headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req) as r:
             raw = r.read()
@@ -146,3 +146,54 @@ def test_first_scan_waits_for_the_style_examples(service, book_docx):
     api._loader.start()
     status, out = _scan(base, book_docx)
     assert status == 200 and out["excerpts_ready"] is True and queue.excerpts
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def _opt_in(base, monkeypatch, excerpts):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    return call(base + "/settings", {"claude_opt_in": True, "acknowledged_notice": True, "send_excerpts_to_claude": excerpts})
+
+
+def test_style_excerpts_never_go_to_claude_unless_ticked_even_after_a_rescan(service, book_docx, monkeypatch):
+    from provenance.corpus import Sample
+
+    base, api, eng, queue, _ = service
+    api.samples = [Sample("A", "x", 2015, "An old note about fixing the gate before winter came.", 10)]
+    assert _opt_in(base, monkeypatch, excerpts=False)[0] == 200
+    _scan(base, book_docx)
+    assert queue.excerpts == []
+    assert _opt_in(base, monkeypatch, excerpts=True)[0] == 200
+    _scan(base, book_docx)
+    assert queue.excerpts
+
+
+def test_replace_needs_a_saved_document(service, book_docx):
+    base, api, eng, queue, home = service
+    eng.passage_score = lambda texts: 0.10 if "Short rewrite." in texts else 0.99
+    status, out = _scan(base, book_docx, doc_path="")
+    p = out["passages"][0]
+    para = p["paragraphs"][0]
+    queue.run_pending()
+    status, res = call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": para["hash"],
+                                           "current_text": para["text"], "rewrite_index": 0})
+    assert status == 400 and "Save the document" in res["error"]
+
+
+def test_a_rewrite_word_already_applied_from_the_card_is_recorded(service, book_docx):
+    base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
+    status, res = call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": para["hash"],
+                                           "current_text": "Short rewrite.", "rewrite_index": 0, "applied": True})
+    assert status == 200 and res["text"] == "Short rewrite."
+    led = load_ledger(ledger_path("C:/books/draft.docx", home))
+    assert [f for f in led["flags"] if f["status"] == "replaced"]
+    status, res = call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": res["new_hash"],
+                                           "current_text": "Something else.", "rewrite_index": 0, "applied": True})
+    assert status != 200  # refused: nothing recorded for text that is not the suggestion
+
+
+def test_the_ledger_remembers_the_document_path(service, book_docx):
+    base, api, eng, queue, home = service
+    _scan(base, book_docx, doc_path="C:/books/draft.docx")
+    assert load_ledger(ledger_path("C:/books/draft.docx", home))["doc_path"] == "C:/books/draft.docx"

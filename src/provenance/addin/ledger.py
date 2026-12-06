@@ -10,6 +10,7 @@ import hashlib
 import os
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote
 
 from ..remediate import _now, load_ledger, new_ledger, save_ledger
 from .install import ADDIN_HOME
@@ -52,12 +53,30 @@ def open_ledger(doc_path: str, report, flags: list[dict], uncertain: list[dict],
     led["manuscript"] = _display_name(doc_path)
     led["scan_meta"] = {**report.meta, "file": led["manuscript"]}
     led["sensitivity"] = sensitivity
+    led["doc_path"] = doc_path  # so `disclose --addin` can find this ledger from the document
     led.setdefault("uncertain", [])
     ids: dict[str, str] = {}
     _merge(flags, led["flags"], lambda f: f["hash"], "P", ids)
     _merge(uncertain, led["uncertain"], lambda u: tuple(u.get("anchors") or [u["window"]]), "U", ids)
     save_ledger(led, path)
     return led, ids
+
+
+def ledgers_for(doc: Path, home: Path = ADDIN_HOME) -> list[Path]:
+    """The add-in ledgers for this document: the one kept under its full path, else any whose file name matches
+    (Word records a web address for a document opened from OneDrive or SharePoint)."""
+    for exact in {ledger_path(str(Path(doc).absolute()), home), ledger_path(str(Path(doc).resolve()), home)}:
+        if exact.is_file():
+            return [exact]
+    found = []
+    for path in sorted((Path(home) / "ledgers").glob("*.ledger.json")):
+        try:
+            led = load_ledger(path)
+        except (OSError, ValueError):
+            continue
+        if unquote(_display_name(led.get("doc_path") or "")).lower() == Path(doc).name.lower():
+            found.append(path)
+    return found
 
 
 def find(led: dict, ledger_id: str) -> Optional[dict]:

@@ -103,3 +103,32 @@ def test_only_the_latest_five_scans_are_kept(book_docx, tmp_path):
     eng = _engine(Cal(), tmp_path)
     ids = [eng.scan(book_docx.read_bytes(), [], "balanced")["scan_id"] for _ in range(6)]
     assert ids[0] not in eng.scans and ids[-1] in eng.scans
+
+
+def test_positions_count_every_block_so_an_earlier_unflagged_copy_is_not_taken():
+    from provenance.addin.core import block_positions
+
+    blocks = {0: "Intro.", 1: "Same words here.", 2: "Middle.", 3: "Same words here."}
+    word = ["Intro.", "Same words here.", "Middle.", "Same words here."]
+    assert block_positions([0, 1, 2, 3], blocks, word)[3] == 3  # the flagged copy, not the first one
+
+
+def test_scoring_is_one_at_a_time_across_threads(tmp_path):
+    import threading
+    import time
+
+    inside = {"n": 0, "max": 0}
+
+    class SlowScorer(FakeScorer):
+        def score(self, text):
+            inside["n"] += 1
+            inside["max"] = max(inside["max"], inside["n"])
+            time.sleep(0.05)
+            inside["n"] -= 1
+            return super().score(text)
+
+    eng = Engine(Cal(), SlowScorer(), load_lexicon(), home=tmp_path)
+    ts = [threading.Thread(target=eng.passage_score, args=(["Some words to score here."],)) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert inside["max"] == 1

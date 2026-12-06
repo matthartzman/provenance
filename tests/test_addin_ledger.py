@@ -60,6 +60,40 @@ def test_a_new_flag_on_rescan_gets_a_fresh_id(scanned, tmp_path):
     assert len(again["flags"]) == len(flags) and len(set(ids2.values())) == len(flags)
 
 
+def test_ledgers_for_finds_the_add_in_ledger_by_path_or_by_name(scanned, tmp_path):
+    from provenance.addin.ledger import ledgers_for
+
+    report, flags, unsure = scanned
+    doc = tmp_path / "books" / "draft.docx"
+    open_ledger(str(doc), report, flags, unsure, "balanced", home=tmp_path)
+    assert ledgers_for(doc, tmp_path) == [ledger_path(str(doc), tmp_path)]
+    # a document Word opened from OneDrive records a web address: the file name still finds it
+    open_ledger("https://d.docs.live.net/abc/Books/Other%20Draft.docx", report, flags, unsure, "balanced", home=tmp_path)
+    assert len(ledgers_for(tmp_path / "copy" / "Other Draft.docx", tmp_path)) == 1
+    assert ledgers_for(tmp_path / "nothing.docx", tmp_path) == []
+
+
+def test_cli_disclose_addin_writes_the_statement_from_the_add_in_ledger(scanned, tmp_path, book_docx, monkeypatch):
+    import shutil
+
+    from typer.testing import CliRunner
+
+    import provenance.addin.install as install
+    from provenance.cli import app
+
+    report, flags, unsure = scanned
+    doc = tmp_path / "draft.docx"
+    shutil.copy(book_docx, doc)
+    led, ids = open_ledger(str(doc), report, flags, unsure, "balanced", home=tmp_path / "home")
+    record_replace(led, ids["P-001"], "a1", "b2", "gemma4:latest", 0.91, 0.55)
+    save_ledger(led, ledger_path(str(doc), tmp_path / "home"))
+    monkeypatch.setattr(install, "ADDIN_HOME", tmp_path / "home")
+    res = CliRunner().invoke(app, ["disclose", str(doc), "--addin", "--out", str(tmp_path / "r")])
+    assert res.exit_code == 0, res.output
+    md = (tmp_path / "r" / "draft.disclosure.md").read_text(encoding="utf-8")
+    assert "suggested rewrite" in md and "gemma4:latest" in md
+
+
 def test_replacing_a_weak_passage_is_recorded_too(scanned, tmp_path):
     report, flags, unsure = scanned
     if not unsure:

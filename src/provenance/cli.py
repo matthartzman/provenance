@@ -795,11 +795,26 @@ def disclose(
     reviewed: Path,
     ledger: Optional[Path] = typer.Option(None, help="Ledger from the scan (default: reports/<name>.ledger.json)."),
     out: Path = typer.Option(Path("reports"), help="Folder for the disclosure file."),
+    addin: bool = typer.Option(False, "--addin", help="Use the log the Word add-in kept for this document (give the .docx you reviewed in Word)."),
 ) -> None:
     """Write the disclosure statement and integrity report (Markdown) from your review."""
-    from .remediate import disclosure_markdown, file_sha256, unresolved
+    from .remediate import disclosure_markdown, file_sha256, load_ledger, unresolved
 
-    stem, ledger_path, data, counts = _load_for_review(reviewed, ledger, out)
+    if addin:
+        from .addin import install
+        from .addin.ledger import ledgers_for
+
+        if not reviewed.is_file():
+            console.print(f"[red]FAIL[/red] {reviewed} not found")
+            raise typer.Exit(1)
+        found = [ledger] if ledger else ledgers_for(reviewed, install.ADDIN_HOME)
+        if len(found) != 1:
+            console.print(f"[red]FAIL[/red] no add-in log for {reviewed.name}; scan it in Word first" if not found
+                          else f"[red]FAIL[/red] several add-in logs match {reviewed.name}; pick one with --ledger:\n" + "\n".join(f"  {p}" for p in found))
+            raise typer.Exit(1)
+        stem, data, counts = reviewed.stem, load_ledger(found[0]), {}
+    else:
+        stem, ledger_path, data, counts = _load_for_review(reviewed, ledger, out)
     text = disclosure_markdown(data, reviewed.name, file_sha256(reviewed), counts.get("edited_unscored", 0))
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"{stem}.disclosure.md"

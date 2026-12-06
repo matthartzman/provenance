@@ -66,12 +66,34 @@ export function replaceAllowed(info) {
   if (info.currentHash !== info.scannedHash) {
     return { ok: false, why: "This paragraph changed since the scan; Rescan." };
   }
-  const blockers = [
-    ["footnotes", "a footnote"], ["endnotes", "an endnote"], ["comments", "a comment"], ["fields", "a field or citation"],
-    ["hyperlinks", "a link"], ["contentControls", "a content control"], ["revisions", "a tracked change"],
-  ].filter(([k]) => (info[k] ?? 0) > 0).map(([, label]) => label);
+  const kinds = [
+    ["footnotes", "a footnote", "footnotes"], ["endnotes", "an endnote", "endnotes"], ["comments", "a comment", "comments"],
+    ["fields", "a field or citation", "fields or citations"], ["hyperlinks", "a link", "links"],
+    ["contentControls", "a content control", "content controls"], ["revisions", "a tracked change", "tracked changes"],
+  ];
+  // -1 means Word could not check (an older Word, or the check failed): never assume there is nothing to lose
+  const unknown = kinds.filter(([k]) => (info[k] ?? -1) < 0).map(([, , plural]) => plural);
+  if (unknown.length) {
+    return { ok: false, why: `Word could not check for ${unknown.join(", ")} in this paragraph: edit this one by hand.` };
+  }
+  const blockers = kinds.filter(([k]) => info[k] > 0).map(([, label]) => label);
   if (blockers.length) {
     return { ok: false, why: `It holds ${blockers.join(", ")}, which Replace would delete: edit this one by hand.` };
   }
   return { ok: true, why: "" };
+}
+
+export function nearestIndex(hashes, want, start) {
+  // The copy of a paragraph nearest to where the scan found it, so a repeated paragraph is not taken for another.
+  let best = -1;
+  for (let i = 0; i < hashes.length; i++) {
+    if (hashes[i] === want && (best < 0 || Math.abs(i - start) < Math.abs(best - start))) best = i;
+  }
+  return best;
+}
+
+export const MAX_UPLOAD_BYTES = 75 * 1024 * 1024;  // the service takes 100 MB of request; base64 adds a third
+
+export function uploadTooLarge(bytes) {
+  return bytes > MAX_UPLOAD_BYTES;
 }

@@ -38,11 +38,28 @@ class _Handler(BaseHTTPRequestHandler):
         if body:
             self.wfile.write(body)
 
+    def _refuse_other_sites(self, method: str) -> Optional[tuple[int, dict]]:
+        """Only the panel served from this address may call the API: not a web page open in some browser."""
+        port = self.server.server_address[1]
+        own = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        if (self.headers.get("Host") or "").lower() not in own:  # stops DNS-rebinding pages
+            return 403, {"error": "Requests must come from the add-in on this PC."}
+        origin = self.headers.get("Origin")
+        if origin and origin.lower().split("://", 1)[-1] not in own:
+            return 403, {"error": "Requests must come from the add-in on this PC."}
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if method == "POST" and ctype != "application/json":  # a page cannot send this cross-site without a preflight
+            return 415, {"error": "The add-in sends JSON only."}
+        return None
+
     def _dispatch(self, method: str) -> None:
         url = urlparse(self.path)
         if url.path == "/api/status":
             return self._send(200, {"ok": True, "version": __version__, "ready": self.server.api is not None})
         if url.path.startswith("/api/"):
+            refusal = self._refuse_other_sites(method)
+            if refusal:
+                return self._send(*refusal)
             body: dict = {}
             if method == "POST":
                 length = int(self.headers.get("Content-Length") or 0)

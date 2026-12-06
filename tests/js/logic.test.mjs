@@ -48,3 +48,23 @@ test("replace is blocked by footnotes and other things it would delete, and by e
   assert.deepEqual(replaceAllowed({ ...clean, currentHash: "x" }), { ok: false, why: "This paragraph changed since the scan; Rescan." });
   assert.match(replaceAllowed({ ...clean, revisions: 2, hyperlinks: 1 }).why, /a link, a tracked change/);
 });
+
+import { nearestIndex, uploadTooLarge } from "../../src/provenance/addin/static/logic.mjs";
+
+test("replace is blocked when Word could not check for footnotes and the rest", () => {
+  const info = { currentHash: "h", scannedHash: "h", footnotes: -1, endnotes: 0, comments: 0, fields: 0, hyperlinks: 0, contentControls: 0, revisions: 0 };
+  const r = replaceAllowed(info);
+  assert.equal(r.ok, false);
+  assert.match(r.why, /could not check for footnotes/);
+});
+
+test("a moved paragraph is looked for nearest to where it was, not the first copy", () => {
+  assert.equal(nearestIndex(["a", "x", "b", "c", "x", "d"], "x", 5), 4);
+  assert.equal(nearestIndex(["a", "x", "b"], "x", 0), 1);
+  assert.equal(nearestIndex(["a", "b"], "x", 1), -1);
+});
+
+test("documents too large to send are caught before uploading", () => {
+  assert.equal(uploadTooLarge(70 * 1024 * 1024), false);
+  assert.equal(uploadTooLarge(80 * 1024 * 1024), true);
+});
