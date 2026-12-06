@@ -49,3 +49,8 @@ def test_every_lexicon_phrase_has_at_least_three_alternatives():
     for word in ("however", "moreover", "furthermore", "additionally", "ultimately", "importantly", "consequently", "notably"):
         assert len(alts.get(word + ",", [])) >= 3
     assert len(alts.get("—", [])) >= 3
+
+
+def test_no_alternative_was_read_as_a_yes_or_no():
+    # YAML reads a bare on, off, yes or no as true or false: every alternative must stay the words written
+    assert not [a for alts in load_alternatives().values() for a in alts if a in ("True", "False")]
