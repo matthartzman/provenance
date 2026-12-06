@@ -144,6 +144,11 @@ test("scan steps are numbered 1 to 3", () => {
   assert.equal(scanStep({ phase: "pinpointing", done: 3, total: 8, elapsed: 30 }, { percent: 37, remaining: 90 }).head, "Analyzing – Step 2 of 3");
   assert.equal(scanStep({ phase: "finishing", elapsed: 40 }).head, "Loading – Step 3 of 3");
   assert.deepEqual(scanStep({ phase: "marking" }), { head: "Loading – Step 3 of 3", detail: "underlining the findings in Word" });
+  // a later scan has no loading step of its own: two steps
+  assert.equal(scanStep({ phase: "scoring", done: 1, total: 4, elapsed: 2 }, { percent: 25, remaining: 6 }, 0, false).head, "Scanning – Step 1 of 2");
+  assert.equal(scanStep({ phase: "pinpointing", done: 1, total: 2, elapsed: 3 }, { percent: 50, remaining: 3 }, 0, false).head, "Analyzing – Step 2 of 2");
+  assert.deepEqual(scanStep({ phase: "marking" }, null, 0, false), { head: "Analyzing – Step 2 of 2", detail: "underlining the findings in Word" });
+  assert.equal(scanStep(null, null, 1, false).head, "Scanning – Step 1 of 2");
 });
 
 test("the scan summary counts passages and the paragraphs that get rewrites", () => {
@@ -215,6 +220,7 @@ test("each alternative says how it is graded, in plain words", async () => {
     "neutral: 0.5 per 10,000 words in your writing, 0.8 in the AI samples");
   assert.equal(alternativeLine({ text: "x", grade: "rare", own_per_10k: 0, ai_per_10k: 0 }), "too rare in the samples to grade");
   assert.equal(alternativeLine({ text: "note. The", grade: "rare", computed: true }), "the same words, punctuated plainly");
+  assert.equal(alternativeLine({ text: ": ", grade: "rare", computed: true, why: "a short ending: a colon introduces it" }), "a short ending: a colon introduces it");
 });
 
 test("an in-context version says how far it moves its passage, or that it is not graded", async () => {

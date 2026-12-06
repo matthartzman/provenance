@@ -26,6 +26,7 @@ const S = {
   paragraphs: [],        // the paragraph texts sent with the last scan
   phraseAnn: new Map(),  // annotation id -> index into S.phrases
   phraseDismissed: new Set(),  // indexes into S.phrases whose mark the author removed
+  phraseDone: new Set(),  // indexes into S.phrases already changed to an option
   busy: false,
 };
 
@@ -73,11 +74,11 @@ function watchScan() {
     try { sp = await api("/scan-progress"); } catch { /* the next tick tries again */ }
     if (stopped) return;
     if (!sp || !["reading", "scoring", "pinpointing", "finishing"].includes(sp.phase)) {  // still uploading, or the last scan's figures
-      setProgress(scanStep(null, null, (Date.now() - sentAt) / 1000));
+      setProgress(scanStep(null, null, (Date.now() - sentAt) / 1000, !S.scanCount));
       return setBar("scan-bar", 0);
     }
     const est = scanEstimate(sp);
-    setProgress(scanStep(sp, est));
+    setProgress(scanStep(sp, est, 0, !S.scanCount));
     setBar("scan-bar", est.percent);
   };
   let stopped = false;
@@ -239,7 +240,7 @@ async function scan() {
   $("scan").disabled = true;
   try {
     const began = Date.now();
-    setProgress(scanStep(null, null, 0));
+    setProgress(scanStep(null, null, 0, !S.scanCount));
     const [bytes, paragraphs] = await Promise.all([readFileBytes(), readParagraphs()]);
     if (uploadTooLarge(bytes.length)) {
       setStatus(`This document is ${(bytes.length / 1048576).toFixed(0)} MB; the add-in can send up to about ${MAX_UPLOAD_BYTES / 1048576} MB. Split it or scan it with the command line.`, "error");
@@ -262,13 +263,13 @@ async function scan() {
     S.scan = out;
     S.phrases = out.phrases || [];
     S.paragraphs = paragraphs;
-    S.byHash.clear(); S.sugg.clear(); S.fetched.clear(); S.dismissed.clear(); S.phraseDismissed.clear(); S.current = null;
+    S.byHash.clear(); S.sugg.clear(); S.fetched.clear(); S.dismissed.clear(); S.phraseDismissed.clear(); S.phraseDone.clear(); S.current = null;
     for (const passage of out.passages) {
       passage.first_score = passage.score;  // where it started, so the panel can show what the author's changes did
       passage.first_group = passage.group;
       for (const para of passage.paragraphs) S.byHash.set(para.hash, { passage, para });
     }
-    setProgress(scanStep({ phase: "marking" }));
+    setProgress(scanStep({ phase: "marking" }, null, 0, !S.scanCount));
     renderAll();
     await mark([...S.byHash.keys()]);
     await markPhrases();
@@ -315,7 +316,9 @@ function phraseContext(hit) {
 
 function renderList() {
   if (S.filter === "phrases") {
-    $("list").innerHTML = S.phrases.map((hit, i) => `<div class="item phrases" data-phrase="${i}">
+    const dashes = S.phrases.filter((h, k) => h.phrase === "em_dash" && !S.phraseDismissed.has(k)).length;
+    $("list").innerHTML = (dashes ? `<button id="fix-dashes" title="Each dash gets the first option shown for it; Undo in Word reverses it">Fix all ${dashes} em dash${dashes === 1 ? "" : "es"} at once</button>` : "")
+      + S.phrases.map((hit, i) => `<div class="item phrases${S.phraseDone.has(i) ? " done" : ""}" data-phrase="${i}">
       <span class="meta">${esc(phraseLine(hit))}</span><span class="excerpt">${phraseContext(hit)}</span></div>`).join("")
       || `<p class="muted">${S.scan.phrases_ready === false ? "Phrase hints need your own writing samples (calibration/sources.yaml) and the AI samples; they load when the service starts." : "No stock AI phrasing found."}</p>`;
     return;
@@ -668,18 +671,17 @@ async function dropPhraseMarks(ks) {
 }
 
 // Swap a listed alternative in for the marked words. Not logged: a dictionary swap is not AI-written text.
-async function useAlternative(k, i, btn) {
+// Swap a listed option in for the marked words in Word, and move the other marks in that paragraph with the text.
+async function swapAlternative(k, i, select = true) {
   const hit = S.phrases[k], alt = hit?.alternatives?.[i];
-  if (!alt) return;
-  const done = busy(btn, "Changing...");
-  try {
-    S.selfSelect = Date.now();
-    await Word.run(async (ctx) => {
+  if (!alt) throw new Error("No such option.");
+  S.selfSelect = Date.now();
+  await Word.run(async (ctx) => {
       const found = await phraseOccurrence(ctx, hit, k);
       if (!found) throw new Error("Could not find these words in the document: they changed since the scan. Rescan.");
       await dropPhraseMarks([k]);  // the underline off first, so Word does not keep a card for words that are gone
       const put = found.range.insertText(alt.text, "Replace");
-      put.select();  // show the change in the document
+      if (select) put.select();  // show the change in the document
       await ctx.sync();
       const now = found.text.slice(0, hit.start) + alt.text + found.text.slice(hit.start + hit.length);
       const delta = alt.text.length - hit.length, newHash = await paraHash(now);
@@ -690,12 +692,60 @@ async function useAlternative(k, i, btn) {
       }
       S.paragraphs[hit.word_index] = now;
       hit.hash = newHash;
-    });
-    $("detail").innerHTML = `<p class="muted">Changed to "${esc(alt.text.trim() || alt.text)}" (selected in the document). Rescan to see the passage's new score.</p>`;
+  });
+  S.phraseDone.add(k);
+  return alt;
+}
+
+const changedText = (alt) => `Changed to "${alt.text.trim() || alt.text}" (selected in the document). Rescan to see the passage's new score.`;
+
+async function useAlternative(k, i, btn) {
+  const done = busy(btn, "Changing...");
+  try {
+    const alt = await swapAlternative(k, i);
+    $("detail").innerHTML = `<p class="muted">${esc(changedText(alt))}</p>`;
+    renderList();
   } catch (e) {
     done();
     phraseMessage(e.message);
   }
+}
+
+// One change for the whole document: every em dash still marked gets the punctuation its sentence needs (its first option).
+async function fixAllDashes(btn) {
+  const ks = S.phrases.map((h, k) => k).filter((k) => S.phrases[k].phrase === "em_dash" && !S.phraseDismissed.has(k) && S.phrases[k].alternatives?.length);
+  if (btn) { btn.disabled = true; btn.textContent = `Changing ${ks.length} dashes...`; }
+  let changed = 0;
+  const missed = [];
+  for (const k of ks) {
+    try { await swapAlternative(k, 0, false); changed++; } catch { missed.push(k); }
+  }
+  renderList();
+  setStatus(`Changed ${changed} em dash${changed === 1 ? "" : "es"}, each to the punctuation its sentence needs.`
+    + (missed.length ? ` ${missed.length} could not be found (their paragraphs changed); Rescan.` : "") + " Use Undo in Word to reverse.");
+}
+
+// ------------------------------------------------------------------ rollover options for a phrase in the list
+
+let popTimer = null;
+function hidePopSoon() { clearTimeout(popTimer); popTimer = setTimeout(() => { $("pop").hidden = true; S.popFor = null; }, 300); }
+
+function showPop(item) {
+  clearTimeout(popTimer);
+  const k = Number(item.dataset.phrase), hit = S.phrases[k];
+  if (!hit || S.popFor === k) return;
+  S.popFor = k;
+  const pop = $("pop");
+  const alts = hit.alternatives || [];
+  pop.innerHTML = `<div class="muted">${esc(phraseLine(hit))}</div>`
+    + (S.phraseDone.has(k) ? `<p class="muted">Changed.</p>`
+      : alts.length ? alts.map((a, i) => `<div class="pop-alt"><span class="text">${esc(a.text.trim() ? a.text : JSON.stringify(a.text))}</span>
+          <button class="primary" data-pop-alt="${i}" data-phrase-k="${k}">Use</button><div class="label">${esc(alternativeLine(a))}</div></div>`).join("")
+        : `<p class="muted">No listed option: click it for versions written in context.</p>`)
+    + `<div class="muted">Click the item to see it in the document and get versions written in context.</div>`;
+  const r = item.getBoundingClientRect();
+  pop.style.top = `${r.bottom + window.scrollY + 2}px`;
+  pop.hidden = false;
 }
 
 // ------------------------------------------------------------------ in-context suggestions for a phrase hint
@@ -897,7 +947,20 @@ function wire() {
     renderAll();
     remark();
   };
+  $("list").onmouseover = (ev) => { const item = ev.target.closest(".item.phrases"); if (item) showPop(item); };
+  $("list").onmouseout = (ev) => { if (ev.target.closest(".item.phrases") && !ev.relatedTarget?.closest?.("#pop, .item.phrases")) hidePopSoon(); };
+  $("pop").onmouseenter = () => clearTimeout(popTimer);
+  $("pop").onmouseleave = hidePopSoon;
+  $("pop").onclick = async (ev) => {
+    const t = ev.target;
+    if (t.dataset.popAlt === undefined || t.disabled) return;
+    const k = Number(t.dataset.phraseK);
+    t.disabled = true; t.textContent = "Changing...";
+    try { const alt = await swapAlternative(k, Number(t.dataset.popAlt)); $("pop").innerHTML = `<p class="muted">${esc(changedText(alt))}</p>`; renderList(); }
+    catch (e) { t.disabled = false; t.textContent = "Use"; $("pop").insertAdjacentHTML("beforeend", `<p class="error">${esc(e.message)}</p>`); }
+  };
   $("list").onclick = (ev) => {
+    if (ev.target.id === "fix-dashes") return fixAllDashes(ev.target);
     const item = ev.target.closest(".item");
     if (item?.dataset.phrase !== undefined) return showPhrase(Number(item.dataset.phrase), true);
     if (item?.dataset.hash) show(item.dataset.hash, true);

@@ -180,8 +180,10 @@ export function rewriteProgress(p) {
 
 // The scan's three steps as the author sees them: Scanning (sending, reading, scoring), Analyzing (which paragraphs
 // drive each flag), Loading (style examples, then the underlines in Word).
-export function scanStep(sp, est, sentFor = 0) {
-  const step1 = "Scanning – Step 1 of 3", step2 = "Analyzing – Step 2 of 3", step3 = "Loading – Step 3 of 3";
+// A later scan has no loading step of its own (the style examples are already loaded): two steps.
+export function scanStep(sp, est, sentFor = 0, first = true) {
+  const of = first ? 3 : 2;
+  const step1 = `Scanning – Step 1 of ${of}`, step2 = `Analyzing – Step 2 of ${of}`, step3 = first ? "Loading – Step 3 of 3" : step2;
   const phase = sp?.phase;
   if (phase === "reading") return { head: step1, detail: `reading the document · ${clockText(sp.elapsed)} elapsed` };
   if (phase === "scoring") return { head: step1, detail: `${sp.done} of ${sp.total} stretches · ${est.percent}% · ${clockText(sp.elapsed)} elapsed · ${leftText(est.remaining)}` };
@@ -245,7 +247,7 @@ export function decisionText(status) {
 
 // How a listed alternative for a phrase hint is graded, from counts in your writing and the AI samples.
 export function alternativeLine(a) {
-  if (a.computed) return "the same words, punctuated plainly";
+  if (a.computed) return a.why || "the same words, punctuated plainly";
   if (a.grade === "rare") return "too rare in the samples to grade";
   const counts = `${a.own_per_10k} per 10,000 words in your writing, ${a.ai_per_10k} in the AI samples`;
   return `${a.grade === "yours" ? "sounds like you" : "neutral"}: ${counts}`;

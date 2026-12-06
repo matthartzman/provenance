@@ -170,7 +170,8 @@ class Api:
             self.queue.enqueue(list(stored["passages"].values()), cutoff=self.engine.threshold(sensitivity))
         out["phrases"] = [
             {**hit, "word_index": i, "hash": para_hash(text),
-             "alternatives": options_for(text[hit["start"]: hit["start"] + hit["length"]], hit["phrase"], self.alts, self.alt_grades)}
+             "alternatives": options_for(text[hit["start"]: hit["start"] + hit["length"]], hit["phrase"], self.alts, self.alt_grades,
+                                         paragraph=text, start=hit["start"])}
             for i, text in enumerate(paragraphs)
             for hit in find_phrases(text, self.patterns, self.phrases)
         ]

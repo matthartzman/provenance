@@ -269,6 +269,15 @@ def test_phrase_alternatives_skip_ones_common_in_ai_text(service, book_docx):
     assert [a["text"] for a in alts] == ["Explore", "Dig", "Get into"] and alts[0]["grade"] == "yours"
 
 
+def test_a_scan_gives_each_dash_the_punctuation_its_sentence_needs_first(service, book_docx):
+    base, api, eng, queue, _ = service
+    api.phrases = {"em_dash": {"label": "an em dash", "ratio": 9.0, "own_hits": 1, "ai_hits": 40}}
+    word = ["He wanted one thing — money."]
+    body = {"docx_b64": base64.b64encode(book_docx.read_bytes()).decode(), "paragraphs": word, "sensitivity": "balanced", "doc_path": "C:/b/d.docx"}
+    alts = call(base + "/scan", body)[1]["phrases"][0]["alternatives"]
+    assert [a["text"] for a in alts] == [": ", ", ", "; "] and "short ending" in alts[0]["why"]
+
+
 def test_keep_and_declare_are_recorded_and_remembered_on_rescan(service, book_docx):
     base, api, eng, queue, home = service
     status, out = _scan(base, book_docx)
