@@ -96,7 +96,9 @@ class Api:
         with self.lock:
             led, ids = open_ledger(doc_path, stored["report"], stored["flags"], stored["uncertain"], sensitivity, home=self.home)
             stored["ledger_ids"] = ids
-            if self.samples:
+            if self.settings["claude_opt_in"] and not self.settings["send_excerpts_to_claude"]:
+                self.queue.excerpts = []  # never sent to Anthropic unless the author ticked it
+            elif self.samples:
                 self.queue.excerpts = pick_excerpts(self.samples, "\n".join(paragraphs), include_undated=self.settings["include_undated"])
             self.queue.enqueue(list(stored["passages"].values()), cutoff=self.engine.threshold(sensitivity))
         out["suggestions"] = self.queue.counts()
@@ -142,13 +144,17 @@ class Api:
         para = next((x for x in (p or {}).get("paragraphs", []) if x["hash"] == body.get("hash")), None)
         if p is None or para is None:
             return 404, {"error": "That paragraph is not in this scan; Rescan."}
-        if para_hash(str(body.get("current_text", ""))) != para["hash"]:
-            return 409, {"error": STALE}
+        if not stored["doc_path"]:
+            raise ValueError("Save the document first, so the review log knows which file the replacement belongs to.")
         rewrites = self.queue.get(para["hash"])["rewrites"]
         i = body.get("rewrite_index")
         if not isinstance(i, int) or not 0 <= i < len(rewrites):
             raise ValueError("That suggestion is no longer available; pick another or Rescan.")
         text = rewrites[i]["text"]
+        # Word's own card may already have put the suggestion in: then the paragraph must hold exactly that text
+        expected = para_hash(text) if body.get("applied") else para["hash"]
+        if para_hash(str(body.get("current_text", ""))) != expected:
+            return 409, {"error": STALE}
         texts = list(p["texts"])
         texts[para["pos"]] = text
         score = round(self.engine.passage_score(texts), 3)

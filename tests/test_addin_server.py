@@ -48,7 +48,7 @@ def test_paths_outside_the_static_folder_are_refused(running):
 
 def test_api_without_a_loaded_detector_says_so(running):
     base, _ = running
-    req = urllib.request.Request(base + "/api/scan", data=b"{}", method="POST")
+    req = urllib.request.Request(base + "/api/scan", data=b"{}", method="POST", headers={"Content-Type": "application/json"})
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req)
     assert e.value.code == 503
@@ -57,7 +57,7 @@ def test_api_without_a_loaded_detector_says_so(running):
 def test_upload_size_limit(running, monkeypatch):
     base, _ = running
     monkeypatch.setattr(srv_mod, "MAX_BODY", 1000)
-    req = urllib.request.Request(base + "/api/scan", data=b"x" * 1001, method="POST")
+    req = urllib.request.Request(base + "/api/scan", data=b"x" * 1001, method="POST", headers={"Content-Type": "application/json"})
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req)
     assert e.value.code == 413 and "too large" in json.loads(e.value.read())["error"]
@@ -68,3 +68,20 @@ def test_panel_scripts_are_served_as_javascript(running):
     for name in ("taskpane.js", "logic.mjs"):
         with urllib.request.urlopen(f"{base}/{name}") as r:
             assert r.headers["Content-Type"] == "text/javascript"
+
+
+def _post(base, path, headers):
+    req = urllib.request.Request(base + path, data=b"{}", method="POST", headers=headers)
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req)
+    return e.value.code
+
+
+def test_web_pages_cannot_call_the_api(running):
+    base, _ = running
+    assert _post(base, "/api/settings", {"Content-Type": "text/plain"}) == 415  # a form or text post needs no preflight
+    assert _post(base, "/api/settings", {"Content-Type": "application/json", "Origin": "https://evil.example"}) == 403
+    assert _post(base, "/api/settings", {"Content-Type": "application/json", "Host": "evil.example:47811"}) == 403
+    # the panel's own origin is fine (503 here only because no detector is loaded)
+    port = base.rsplit(":", 1)[1]
+    assert _post(base, "/api/settings", {"Content-Type": "application/json", "Origin": f"https://localhost:{port}"}) == 503

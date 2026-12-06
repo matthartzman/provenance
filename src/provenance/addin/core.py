@@ -7,6 +7,7 @@ module only arranges them for the panel and maps them onto the paragraphs Word r
 from __future__ import annotations
 
 import hashlib
+import threading
 import uuid
 from collections import OrderedDict
 from pathlib import Path
@@ -65,12 +66,19 @@ def map_paragraphs(block_texts: list[str], word_paragraphs: list[str]) -> list[O
     return out
 
 
+def block_positions(order: list[int], blocks: dict[int, str], word_paragraphs: list[str]) -> dict[int, Optional[int]]:
+    """Word paragraph index of every body block, matched in document order over ALL blocks, so a flagged paragraph
+    is never matched to an earlier, unflagged copy of the same text."""
+    return dict(zip(order, map_paragraphs([blocks[i] for i in order], word_paragraphs)))
+
+
 class Engine:
     """The detector, loaded once, plus the last few scans so suggestions and replacements can refer to them."""
 
     def __init__(self, cal, scorer, lexicon, home: Path = ADDIN_HOME):
         self.cal, self.scorer, self.lexicon, self.home = cal, scorer, lexicon, Path(home)
         self.scans: "OrderedDict[str, dict]" = OrderedDict()
+        self.scoring = threading.RLock()  # the language model's tokenizer is not safe across threads
 
     @classmethod
     def load_default(cls, calibration: Path = Path("calibration/model.json")) -> "Engine":
@@ -92,7 +100,8 @@ class Engine:
     def passage_score(self, texts: list[str]) -> float:
         """The raw probability of a passage made of these paragraphs, scored exactly as a scan window is."""
         text = "\n".join(normalise(t) for t in texts)
-        return float(self.cal.probability(extract_features(text, self.scorer, self.lexicon)))
+        with self.scoring:
+            return float(self.cal.probability(extract_features(text, self.scorer, self.lexicon)))
 
     def threshold(self, sensitivity: str) -> float:
         return float(self.cal.threshold_for(sensitivity))
@@ -111,7 +120,8 @@ class Engine:
             if not check.ok:
                 raise ValueError("Word sent a document that could not be read: " + "; ".join(check.problems))
             parsed = load(path)
-            report = run_scan(path, scorer=self.scorer, model=self.cal, sensitivity=sensitivity, config=segment_config_for(self.cal))
+            with self.scoring:
+                report = run_scan(path, scorer=self.scorer, model=self.cal, sensitivity=sensitivity, config=segment_config_for(self.cal))
             flags = build_flags(report, parsed, sensitivity, self.lexicon)
             uncertain = build_uncertain(report, parsed)
             table_flags = build_flags(report, parsed, sensitivity, self.lexicon, table=True)
@@ -125,8 +135,7 @@ class Engine:
         rows = [r for r in report.windows if r.get("score")]
         group_of = {r["id"]: group_for(r["score"], self.cal, sensitivity) for r in rows}
         marked_rows = [r for r in rows if group_of[r["id"]]]
-        all_blocks = [i for r in marked_rows for i in r["blocks"]]
-        where = dict(zip(all_blocks, map_paragraphs([blocks[i] for i in all_blocks], word_paragraphs)))
+        where = block_positions(sorted(blocks), blocks, word_paragraphs)
         for r in marked_rows:
             group, score = group_of[r["id"]], r["score"]
             source = by_window.get(r["id"]) or unsure_by_window.get(r["id"]) or {}

@@ -1,7 +1,7 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, colourFor, groupCounts, joinSlices, numberLine, paraHash, replaceAllowed, rewriteLabel,
-  toBase64, wordText,
+  CARD_TITLE, GROUP_TITLE, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  replaceAllowed, rewriteLabel, toBase64, uploadTooLarge, wordText,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -85,10 +85,12 @@ async function locate(items, entry) {
   const want = entry.para.hash;
   const at = items[entry.para.word_index];
   if (at && (await paraHash(at.text)) === want) return at;
-  for (let i = 0; i < items.length; i++) {  // the document moved since the scan: look for the same text
-    if ((await paraHash(items[i].text)) === want) { entry.para.word_index = i; return items[i]; }
-  }
-  return null;
+  // the document moved since the scan: take the copy of this text nearest to where it was, never just the first
+  const hashes = await Promise.all(items.map((p) => paraHash(p.text)));
+  const i = nearestIndex(hashes, want, entry.para.word_index);
+  if (i < 0) return null;
+  entry.para.word_index = i;
+  return items[i];
 }
 
 async function findParagraph(ctx, entry) {
@@ -166,6 +168,10 @@ async function scan() {
   try {
     setStatus("Reading the document...");
     const [bytes, paragraphs] = await Promise.all([readFileBytes(), readParagraphs()]);
+    if (uploadTooLarge(bytes.length)) {
+      setStatus(`This document is ${(bytes.length / 1048576).toFixed(0)} MB; the add-in can send up to about ${MAX_UPLOAD_BYTES / 1048576} MB. Split it or scan it with the command line.`, "error");
+      return;
+    }
     setStatus("Scoring the document on this PC (a long manuscript takes a minute or two)...");
     const out = await api("/scan", {
       docx_b64: toBase64(bytes),
@@ -309,7 +315,7 @@ async function show(hash, select = false) {
 async function countBlockers(ctx, p) {
   const n = {};
   const tryCount = async (key, make) => {
-    try { const c = make(); c.load("items"); await ctx.sync(); n[key] = c.items.length; } catch { n[key] = 0; }
+    try { const c = make(); c.load("items"); await ctx.sync(); n[key] = c.items.length; } catch { n[key] = -1; }
   };
   await tryCount("footnotes", () => p.footnotes);
   await tryCount("endnotes", () => p.endnotes);
@@ -321,9 +327,47 @@ async function countBlockers(ctx, p) {
   return n;
 }
 
+async function recordCardReplacement(hash, index) {
+  // Word's card may put the suggestion in by itself: then only record it (the text must now be exactly the suggestion)
+  const entry = S.byHash.get(hash);
+  const rewrite = (S.sugg.get(hash)?.rewrites || [])[index];
+  if (!entry || !rewrite) return false;
+  return Word.run(async (ctx) => {
+    const ps = ctx.document.body.paragraphs;
+    ps.load("items/text");
+    await ctx.sync();
+    const hashes = await Promise.all(ps.items.map((p) => paraHash(p.text)));
+    const i = nearestIndex(hashes, await paraHash(rewrite.text), entry.para.word_index);
+    if (i < 0) return false;  // Word did not apply it: the normal Replace does
+    const res = await api("/replace", {
+      scan_id: S.scan.scan_id, passage_id: entry.passage.id, hash, current_text: wordText(ps.items[i].text), rewrite_index: index, applied: true,
+    });
+    entry.para.word_index = i;
+    await afterReplace(hash, entry, res);
+    return true;
+  });
+}
+
+async function afterReplace(hash, entry, res) {
+  await removeMarks(entry.passage.paragraphs.map((x) => x.hash));
+  S.byHash.delete(hash);
+  entry.para.hash = res.new_hash;
+  entry.para.text = res.text;
+  entry.passage.score = res.score;
+  entry.passage.group = res.group || "cleared";
+  S.byHash.set(res.new_hash, entry);
+  S.sugg.delete(hash);
+  if (res.group) await mark(entry.passage.paragraphs.map((x) => x.hash));
+  renderAll();
+  renderDetail(res.new_hash);
+  detailMessage(res.clears ? `Replaced. The passage now scores ${res.score.toFixed(2)}, below the cut-off. Recorded in the review log.`
+    : `Replaced. The passage now scores ${res.score.toFixed(2)}. Recorded in the review log.`, "muted");
+}
+
 async function replace(hash, index) {
   const entry = S.byHash.get(hash);
   if (!entry || !S.scan) return;
+  if (!Office.context.document.url) { detailMessage("Save the document first, so the review log knows which file the replacement belongs to."); return; }
   try {
     await Word.run(async (ctx) => {
       const p = await findParagraph(ctx, entry);
@@ -336,19 +380,7 @@ async function replace(hash, index) {
       });
       p.insertText(res.text, "Replace");
       await ctx.sync();
-      await removeMarks(entry.passage.paragraphs.map((x) => x.hash));
-      S.byHash.delete(hash);
-      entry.para.hash = res.new_hash;
-      entry.para.text = res.text;
-      entry.passage.score = res.score;
-      entry.passage.group = res.group || "cleared";
-      S.byHash.set(res.new_hash, entry);
-      S.sugg.delete(hash);
-      if (res.group) await mark(entry.passage.paragraphs.map((x) => x.hash));
-      renderAll();
-      renderDetail(res.new_hash);
-      detailMessage(res.clears ? `Replaced. The passage now scores ${res.score.toFixed(2)}, below the cut-off. Recorded in the review log.`
-        : `Replaced. The passage now scores ${res.score.toFixed(2)}. Recorded in the review log.`, "muted");
+      await afterReplace(hash, entry, res);
     });
   } catch (e) {
     detailMessage(e.message);
@@ -468,7 +500,13 @@ async function listenForAnnotations() {
       const chosen = args.critiqueSuggestion ?? args.suggestion ?? args.text;
       if (!h || chosen == null) return;
       const i = (S.sugg.get(h)?.rewrites || []).findIndex((r) => r.text === chosen);
-      if (i >= 0) { await show(h, false); await replace(h, i); }
+      if (i < 0) return;
+      await show(h, false);
+      try {
+        if (!(await recordCardReplacement(h, i))) await replace(h, i);  // Word may already have put it in
+      } catch (e) {
+        detailMessage(e.message);
+      }
     });
     await ctx.sync();
   });
