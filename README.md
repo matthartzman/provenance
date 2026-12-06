@@ -128,6 +128,8 @@ uses it less than once per 10,000 words and the AI samples use it at least twice
 more common it is in the AI samples.
 **Replace** swaps a rewrite in and records it in the review log (save the document first). To write the disclosure
 from that log, run `uv run provenance disclose <the .docx> --addin`; it names those passages.
+**Keep: my own writing** and **Declare AI-assisted** record your answer for a passage in the same log, so the report
+can be ready without rewriting everything; **Dismiss** only hides the underline.
 
 ```powershell
 uv sync --extra addin --extra ml

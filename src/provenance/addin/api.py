@@ -17,7 +17,7 @@ from typing import Optional
 from ..remediate import save_ledger
 from .core import Engine, para_hash
 from .install import ADDIN_HOME
-from .ledger import ledger_path, open_ledger, record_replace
+from .ledger import DECISIONS, ledger_path, open_ledger, record_decision, record_replace
 from .phrases import find_phrases, phrase_patterns, phrase_table
 from .rewrite import RewriteQueue, own_samples, pick_excerpts
 
@@ -68,6 +68,7 @@ class Api:
             ("GET", "/scan-progress"): lambda q: (200, self.engine.scan_progress()),
             ("POST", "/prioritise"): self.prioritise,
             ("POST", "/replace"): self.replace,
+            ("POST", "/decide"): self.decide,
             ("GET", "/settings"): self.get_settings,
             ("POST", "/settings"): self.set_settings,
         }
@@ -102,6 +103,13 @@ class Api:
         with self.lock:
             led, ids = open_ledger(doc_path, stored["report"], stored["flags"], stored["uncertain"], sensitivity, home=self.home)
             stored["ledger_ids"] = ids
+            answered = {f["id"]: f["status"] for f in led["flags"] if f["status"] in ("kept", "disclosed")}
+            for p in stored["passages"].values():  # an answer given on an earlier scan still stands
+                if ids.get(p["id"]) in answered:
+                    p["decision"] = answered[ids[p["id"]]]
+            for p in out["passages"]:
+                if p["id"] in stored["passages"] and "decision" in stored["passages"][p["id"]]:
+                    p["decision"] = stored["passages"][p["id"]]["decision"]
             if self.settings["claude_opt_in"] and not self.settings["send_excerpts_to_claude"]:
                 self.queue.excerpts = []  # never sent to Anthropic unless the author ticked it
             elif self.samples:
@@ -197,6 +205,29 @@ class Api:
             para["text"], para["hash"], para["replaced"] = text, para_hash(text), True
         return 200, {"text": text, "score": score, "clears": score <= cutoff, "group": group, "new_hash": para["hash"],
                      "ledger_id": ledger_id, "progress": progress}
+
+    def decide(self, body: dict):
+        """Keep (the author's own writing) or disclose (AI-assisted) a passage, recorded in the review log."""
+        stored = self.engine.scans.get(body.get("scan_id", ""))
+        if stored is None:
+            return EXPIRED
+        p = stored["passages"].get(body.get("passage_id", ""))
+        if p is None:
+            return 404, {"error": "That passage is not in this scan; Rescan."}
+        if body.get("decision") not in DECISIONS:
+            raise ValueError("Choose Keep or Declare AI-assisted.")
+        if not stored["doc_path"]:
+            raise ValueError("Save the document first, so the review log knows which file the answer belongs to.")
+        with self.lock:
+            path = ledger_path(stored["doc_path"], self.home)
+            from ..remediate import load_ledger
+
+            led = load_ledger(path)
+            ledger_id = stored.get("ledger_ids", {}).get(p["id"], p["id"])
+            status = record_decision(led, ledger_id, body["decision"])
+            save_ledger(led, path)
+            p["decision"] = status
+        return 200, {"status": status, "ledger_id": ledger_id}
 
     def get_settings(self, q: dict):
         return 200, {**self.settings, "rewriter": self.queue.rewriter, "claude_notice": CLAUDE_NOTICE,

@@ -155,3 +155,29 @@ def test_a_replace_that_changed_nothing_does_not_hide_the_one_before_it(scanned,
     record_replace(led, ids["P-001"], "b2", "b2", "gemma4:latest", 1.0, 1.0, words=40)
     statement = disclosure_markdown(led, "draft.docx", "0" * 64).split("## Draft disclosure statement")[1].split("##")[0]
     assert "1 paragraph(s), about 40 words, contain text swapped in" in statement
+
+
+def test_kept_and_declared_passages_reach_the_disclosure(scanned, tmp_path):
+    from provenance.addin.ledger import record_decision
+
+    report, flags, unsure = scanned
+    first = [dict(copy.deepcopy(flags[0]), id="P-001"), dict(copy.deepcopy(flags[0]), id="P-002", hash="two", block_indexes=[999])]
+    led, ids = open_ledger("C:/books/draft.docx", report, first, unsure, "balanced", home=tmp_path)
+    record_decision(led, ids["P-001"], "keep")
+    record_decision(led, ids["P-002"], "disclose")
+    assert unresolved(led) == []
+    md = disclosure_markdown(led, "draft.docx", "0" * 64)
+    assert "NOT READY" not in md and "Kept: the author states it is their own writing" in md
+    assert "Portions of this manuscript were written with the assistance of an AI tool" in md
+
+
+def test_keeping_a_passage_after_a_replace_still_discloses_the_swapped_paragraph(scanned, tmp_path):
+    from provenance.addin.ledger import record_decision
+
+    report, flags, unsure = scanned
+    led, ids = open_ledger("C:/books/draft.docx", report, [copy.deepcopy(flags[0])], unsure, "balanced", home=tmp_path)
+    record_replace(led, ids["P-001"], "a1", "b2", "gemma4:latest", 1.0, 0.95, words=40)
+    record_decision(led, ids["P-001"], "keep")
+    md = disclosure_markdown(led, "draft.docx", "0" * 64)
+    assert "1 paragraph(s), about 40 words, contain text swapped in" in md
+    assert "Replace swapped the rewrites counted above" in md and "changes no text of the manuscript" not in md
