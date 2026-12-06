@@ -640,6 +640,13 @@ def file_sha256(path: str | Path) -> str:
     return h.hexdigest()
 
 
+def _units(swaps: list[dict]) -> str:
+    """'3 paragraph(s) and 2 sentence(s)': paragraph swaps from Replace, sentence swaps from Suggest in context."""
+    sentences = sum(1 for h in swaps if h.get("unit") == "sentence")
+    parts = [f"{len(swaps) - sentences} paragraph(s)" if len(swaps) > sentences else "", f"{sentences} sentence(s)" if sentences else ""]
+    return " and ".join(x for x in parts if x)
+
+
 def _after(f: dict) -> str:
     """A replaced passage's score after its last Replace, beside the score it was flagged with."""
     swaps = [h for h in f.get("history", []) if h.get("event") == "replaced" and h.get("score_after") is not None]
@@ -667,8 +674,9 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
     replaced = by_status.get("replaced", [])
     # every swap counts, whatever the passage's status now: one kept or declared after a Replace still holds that text
     everything = ledger["flags"] + ledger.get("uncertain", [])
-    rewriters = sorted({h["rewriter"] for f in everything for h in f.get("history", []) if h.get("event") == "replaced" and h.get("rewriter")})
-    swaps = [h for f in everything for h in f.get("history", []) if h.get("event") == "replaced" and h.get("after_hash") != h.get("before_hash")]
+    events = [h for f in everything for h in f.get("history", [])] + ledger.get("edits", [])  # edits: sentence swaps
+    rewriters = sorted({h["rewriter"] for h in events if h.get("event") == "replaced" and h.get("rewriter")})
+    swaps = [h for h in events if h.get("event") == "replaced" and h.get("after_hash") != h.get("before_hash")]
     redone = {h.get("before_hash") for h in swaps}
     swaps = [h for h in swaps if h.get("after_hash") not in redone]  # a paragraph replaced again counts once, as it is now
     swapped_words = sum(h["words"] for h in swaps) if swaps and all("words" in h for h in swaps) else None
@@ -692,7 +700,7 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
         )
     if swaps:
         lines.append(
-            f"{len(swaps)} paragraph(s){'' if swapped_words is None else f', about {swapped_words:,} words,'} contain text swapped in from a "
+            f"{_units(swaps)}{'' if swapped_words is None else f', about {swapped_words:,} words,'} contain text swapped in from a "
             f"suggested rewrite produced by an AI tool ({', '.join(rewriters) or 'rewriter not recorded'}); the author chose each one."
         )
     if not by_status.get("disclosed") and not swaps:

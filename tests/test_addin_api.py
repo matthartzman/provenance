@@ -292,3 +292,63 @@ def test_decide_refuses_an_unknown_answer_and_an_unsaved_document(service, book_
     status, out = _scan(base, book_docx, doc_path="")
     status, res = call(base + "/decide", {"scan_id": out["scan_id"], "passage_id": out["passages"][0]["id"], "decision": "keep"})
     assert status == 400 and "Save the document" in res["error"]
+
+
+def _wait(base, job, seconds=10):
+    import time
+
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        status, res = call(f"{base}/phrase-suggest?job={job}")
+        if res["state"] != "running":
+            return res
+        time.sleep(0.05)
+    raise AssertionError("the suggestion job never finished")
+
+
+def test_suggest_in_context_rewrites_the_sentence_and_drops_versions_that_keep_the_phrase(service, book_docx):
+    base, api, eng, queue, home = service
+    queue.factory = lambda t: (lambda prompt: "1. We look into it.\nWe delve into it.\n- Here we look at it.\n")
+    word = [b.text for b in load(book_docx).blocks if b.part == "body"] + ["First part. Here we delve into it. Last part."]
+    body = {"docx_b64": base64.b64encode(book_docx.read_bytes()).decode(), "paragraphs": word, "sensitivity": "balanced", "doc_path": "C:/b/d.docx"}
+    status, out = call(base + "/scan", body)
+    text = word[-1]
+    status, res = call(base + "/phrase-suggest", {"scan_id": out["scan_id"], "word_index": len(word) - 1, "hash": para_hash(text),
+                                                  "start": text.index("delve"), "length": 5, "phrase": "delve"})
+    assert status == 200 and res["job"]
+    done = _wait(base, res["job"])
+    assert done["state"] == "ready" and done["sentence"] == "Here we delve into it."
+    assert [v["text"] for v in done["versions"]] == ["We look into it.", "Here we look at it."]
+    assert done["versions"][0]["paragraph"] == "First part. We look into it. Last part."
+    assert done["versions"][0]["toward"] is None  # this paragraph is not in a flagged passage: not graded
+
+
+def test_suggest_in_context_grades_versions_by_how_far_they_move_the_passage(service, book_docx):
+    base, api, eng, queue, home = service
+    eng.passage_both = lambda texts: (0.99, 5.0 - sum("Plain version." in t for t in texts))
+    eng.logit_at = lambda p: 1.0
+    queue.factory = lambda t: (lambda prompt: "Other version.\nPlain version.")
+    status, out = _scan(base, book_docx)
+    p = out["passages"][0]
+    para = p["paragraphs"][0]
+    status, res = call(base + "/phrase-suggest", {"scan_id": out["scan_id"], "word_index": para["word_index"], "hash": para["hash"],
+                                                  "start": 0, "length": 3, "phrase": "nothing-marked"})
+    done = _wait(base, res["job"])
+    assert [(v["text"], v["toward"]) for v in done["versions"]] == [("Plain version.", 0.25), ("Other version.", 0.0)]
+    # Use: the sentence goes in, the passage moves, and the review log counts a sentence
+    status, used = call(base + "/phrase-replace", {"scan_id": out["scan_id"], "job": res["job"], "index": 0, "current_text": para["text"]})
+    assert status == 200 and used["paragraph"].startswith("Plain version.") and used["progress"] == 0.25
+    led = load_ledger(ledger_path("C:/books/draft.docx", home))
+    assert led["edits"][-1]["unit"] == "sentence" and led["edits"][-1]["words"] == 2
+    from provenance.remediate import disclosure_markdown
+
+    assert "1 sentence(s), about 2 words, contain text swapped in" in disclosure_markdown(led, "draft.docx", "0" * 64)
+    status, again = call(base + "/phrase-replace", {"scan_id": out["scan_id"], "job": res["job"], "index": 0, "current_text": para["text"]})
+    assert status == 409  # the paragraph is no longer what the suggestion was written for
+
+
+def test_suggest_in_context_refuses_a_paragraph_changed_since_the_scan(service, book_docx):
+    base, api, eng, queue, home = service
+    status, out = _scan(base, book_docx)
+    status, res = call(base + "/phrase-suggest", {"scan_id": out["scan_id"], "word_index": 0, "hash": "not-it", "start": 0, "length": 3, "phrase": "x"})
+    assert status == 409

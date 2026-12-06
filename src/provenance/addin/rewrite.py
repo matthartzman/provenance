@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import threading
 import time
 from pathlib import Path
@@ -79,6 +80,32 @@ def rewrite_prompt(paragraph: str, excerpts: list[str]) -> str:
     parts.append(f"Keep it about the same length as the passage ({len(paragraph.split())} words).")
     parts.append("PASSAGE:\n" + paragraph)
     return "\n\n".join(parts)
+
+
+def sentence_prompt(sentence: str, paragraph: str, avoid: str, excerpts: list[str]) -> str:
+    """Ask for three versions of one sentence that do without a stock phrase or pattern."""
+    parts = [
+        "Rewrite the SENTENCE below three different ways. Keep its meaning and every fact. "
+        f"Do not use {avoid}, and avoid stock phrasing such as 'delve', 'moreover', 'crucial', em dashes and "
+        "'not just X, but Y'. Write plainly, as the author of the excerpts would. "
+        "Return exactly three lines, one version per line, with no numbering, quotes or commentary."
+    ]
+    if excerpts:
+        parts.append("The author's own writing, for voice only (do not copy its content):\n\n" + "\n\n---\n\n".join(excerpts))
+    parts.append("The paragraph around it, for context only (do not rewrite it):\n" + paragraph)
+    parts.append("SENTENCE:\n" + sentence)
+    return "\n\n".join(parts)
+
+
+
+def parse_versions(reply: str, n: int = 3) -> list[str]:
+    """The versions in a reply, one per line, without numbering, bullets or wrapping quotes."""
+    out = []
+    for line in tidy(reply).splitlines():
+        line = re.sub(r"^\s*(?:\d+[.)]|[-*•])\s*", "", line).strip().strip('"“”').strip()
+        if line and line not in out:
+            out.append(line)
+    return out[:n]
 
 
 # ---------------------------------------------------------------- testing a rewrite
