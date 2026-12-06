@@ -1,7 +1,7 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
   CARD_TITLE, GROUP_TITLE, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
-  replaceAllowed, rewriteLabel, toBase64, uploadTooLarge, widthToRestore, wordText,
+  replaceAllowed, rewriteLabel, toBase64, uploadTooLarge, wordText,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -14,7 +14,7 @@ const S = {
   annIds: new Map(),     // paragraph hash -> [annotation ids]
   hashByAnn: new Map(),  // annotation id -> paragraph hash
   sugg: new Map(),       // paragraph hash -> last /suggestions answer
-  carded: new Set(),     // hashes whose card already carries ready rewrites
+  fetched: new Set(),    // hashes whose rewrites are ready and already fetched
   dismissed: new Set(),
   filter: "all",
   current: null,         // paragraph hash shown in the detail area
@@ -113,7 +113,7 @@ async function removeMarks(hashes) {
   for (const h of hashes) {
     for (const id of S.annIds.get(h) || []) S.hashByAnn.delete(id);
     S.annIds.delete(h);
-    S.carded.delete(h);
+    S.fetched.delete(h);
   }
 }
 
@@ -133,7 +133,6 @@ async function mark(hashes) {
       if (!(passage.group in GROUP_TITLE)) continue;
       const p = await locate(ps.items, entry);
       if (!p) continue;  // its text changed in Word since the scan: no mark rather than a wrong one
-      const ready = (S.sugg.get(h)?.rewrites || []).map((r) => r.text);
       const result = p.insertAnnotations({
         critiques: [{
           colorScheme: colourFor(passage.group),
@@ -143,18 +142,17 @@ async function mark(hashes) {
             brandingTextResourceId: "Card.Brand",
             subtitleResourceId: "Card.Subtitle",
             titleResourceId: CARD_TITLE[passage.group],
-            suggestions: ready,
+            suggestions: [],  // Word would swap a card suggestion in without telling the add-in, so it could not be logged
           },
         }],
       });
-      pending.push([h, result, ready.length > 0]);
+      pending.push([h, result]);
     }
     await ctx.sync();
-    for (const [h, result, carded] of pending) {
+    for (const [h, result] of pending) {
       const ids = result.value || [];
       S.annIds.set(h, ids);
       for (const id of ids) S.hashByAnn.set(id, h);
-      if (carded) S.carded.add(h);
     }
   });
 }
@@ -181,7 +179,7 @@ async function scan() {
     });
     await removeMarks([...S.annIds.keys()]);
     S.scan = out;
-    S.byHash.clear(); S.sugg.clear(); S.carded.clear(); S.dismissed.clear(); S.current = null;
+    S.byHash.clear(); S.sugg.clear(); S.fetched.clear(); S.dismissed.clear(); S.current = null;
     for (const passage of out.passages) for (const para of passage.paragraphs) S.byHash.set(para.hash, { passage, para });
     renderAll();
     await mark([...S.byHash.keys()]);
@@ -291,7 +289,7 @@ async function refreshSuggestion(hash, rerender = false) {
   try {
     const s = await api(`/suggestions?scan_id=${encodeURIComponent(S.scan.scan_id)}&hash=${encodeURIComponent(hash)}`);
     S.sugg.set(hash, s);
-    if (s.state === "ready" && s.rewrites.length && !S.carded.has(hash)) await mark([hash]);
+    if (s.state === "ready") S.fetched.add(hash);
   } catch (e) {
     if (e.status === 410) setStatus("The service restarted, so this scan expired; press Rescan.", "error");
   }
@@ -325,27 +323,6 @@ async function countBlockers(ctx, p) {
   await tryCount("contentControls", () => p.contentControls);
   await tryCount("revisions", () => p.getTrackedChanges());
   return n;
-}
-
-async function recordCardReplacement(hash, index) {
-  // Word's card may put the suggestion in by itself: then only record it (the text must now be exactly the suggestion)
-  const entry = S.byHash.get(hash);
-  const rewrite = (S.sugg.get(hash)?.rewrites || [])[index];
-  if (!entry || !rewrite) return false;
-  return Word.run(async (ctx) => {
-    const ps = ctx.document.body.paragraphs;
-    ps.load("items/text");
-    await ctx.sync();
-    const hashes = await Promise.all(ps.items.map((p) => paraHash(p.text)));
-    const i = nearestIndex(hashes, await paraHash(rewrite.text), entry.para.word_index);
-    if (i < 0) return false;  // Word did not apply it: the normal Replace does
-    const res = await api("/replace", {
-      scan_id: S.scan.scan_id, passage_id: entry.passage.id, hash, current_text: wordText(ps.items[i].text), rewrite_index: index, applied: true,
-    });
-    entry.para.word_index = i;
-    await afterReplace(hash, entry, res);
-    return true;
-  });
 }
 
 async function afterReplace(hash, entry, res) {
@@ -396,8 +373,8 @@ function startPolling() {
     try {
       const p = await api("/progress");
       $("progress").textContent = p.total ? `Suggestions ready: ${p.ready} of ${p.total} (${p.rewriter})` : "";
-      // give cards their rewrites as they become ready, a few at a time
-      const waiting = [...S.byHash.keys()].filter((h) => !S.carded.has(h) && !S.dismissed.has(h) && S.byHash.get(h).passage.group !== "weak"
+      // fetch rewrites as they become ready, a few at a time, so the panel has them when a passage is opened
+      const waiting = [...S.byHash.keys()].filter((h) => !S.fetched.has(h) && !S.dismissed.has(h) && S.byHash.get(h).passage.group !== "weak"
         && !["unavailable"].includes(S.sugg.get(h)?.state) && !(S.sugg.get(h)?.state === "ready" && !S.sugg.get(h).rewrites.length));
       for (const h of waiting.slice(0, 4)) await refreshSuggestion(h, S.current === h);
       if (p.total && p.ready >= p.total && !waiting.length) clearInterval(S.polling);
@@ -495,43 +472,12 @@ async function listenForAnnotations() {
       const h = S.hashByAnn.get(args.id);
       if (h) await show(h, false);
     });
-    ctx.document.onAnnotationPopupAction.add(async (args) => {
-      const h = S.hashByAnn.get(args.id);
-      const chosen = args.critiqueSuggestion ?? args.suggestion ?? args.text;
-      if (!h || chosen == null) return;
-      const i = (S.sugg.get(h)?.rewrites || []).findIndex((r) => r.text === chosen);
-      if (i < 0) return;
-      await show(h, false);
-      try {
-        if (!(await recordCardReplacement(h, i))) await replace(h, i);  // Word may already have put it in
-      } catch (e) {
-        detailMessage(e.message);
-      }
-    });
     await ctx.sync();
   });
 }
 
-function keepWidth() {
-  // Word can shrink the pane when it is dragged out to float: put back the width the author last had.
-  if (!Office.context.requirements.isSetSupported("TaskPaneApi", "1.1")) return;
-  const KEY = "provenance.paneWidth";
-  let timer;
-  const check = () => {
-    try {
-      const w = window.innerWidth;
-      const back = widthToRestore(w, Number(localStorage.getItem(KEY)) || null);
-      if (back == null) localStorage.setItem(KEY, String(w));
-      else Office.extensionLifeCycle.taskpane.setWidth(back);
-    } catch { /* sizing is a nicety; never break the pane over it */ }
-  };
-  window.addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(check, 300); });
-  check();
-}
-
 Office.onReady(async () => {
   wire();
-  keepWidth();
   S.annotations = Office.context.requirements.isSetSupported("WordApi", "1.7");
   if (S.annotations) await listenForAnnotations().catch(() => { S.annotations = false; });
   Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, onSelectionChanged);

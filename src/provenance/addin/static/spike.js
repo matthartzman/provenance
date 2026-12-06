@@ -8,15 +8,6 @@ Office.onReady((info) => {
     log(`WordApi ${v}: ${Office.context.requirements.isSetSupported("WordApi", v)}`);
   }
   log(`WordApiDesktop 1.1: ${Office.context.requirements.isSetSupported("WordApiDesktop", "1.1")}`);
-  log(`TaskPaneApi 1.1: ${Office.context.requirements.isSetSupported("TaskPaneApi", "1.1")}  width now ${window.innerWidth}px`);
-  let last = window.innerWidth, timer;
-  window.addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(() => {
-    const w = window.innerWidth;
-    if (w >= 300) { last = w; return; }
-    log(`Pane shrank to ${w}px; asking Word for ${last}px`);
-    try { Office.extensionLifeCycle.taskpane.setWidth(last); } catch (e) { log("setWidth failed: " + (e.message || e)); }
-    setTimeout(() => log(`Width after asking: ${window.innerWidth}px`), 500);
-  }, 300); });
   document.getElementById("underline").onclick = underline;
   document.getElementById("events").onclick = listen;
   document.getElementById("remove").onclick = removeAll;

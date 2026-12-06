@@ -80,7 +80,7 @@
         <bt:String id="Card.Mild" DefaultValue="{TITLE_MILD}"/>
         <bt:String id="Card.Weak" DefaultValue="{TITLE_WEAK}"/>
         <bt:String id="Card.Brand" DefaultValue="Provenance (this detector only)"/>
-        <bt:String id="Card.Subtitle" DefaultValue="Suggested rewrites"/>
+        <bt:String id="Card.Subtitle" DefaultValue="Rewrites and Replace are in the Provenance panel"/>
       </bt:ShortStrings>
       <bt:LongStrings>
         <bt:String id="Button.Tooltip" DefaultValue="Scan this document for passages that resemble AI text."/>
