@@ -844,5 +844,73 @@ def check_ready(
     raise typer.Exit(1)
 
 
+# ---------------------------------------------------------------- Word add-in
+
+
+def _need_addin_extra() -> None:
+    try:
+        import cryptography  # noqa: F401
+    except ImportError:
+        console.print("[red]FAIL[/red] the add-in needs one more package: run `uv sync --extra addin` (add `--extra ml` to keep the language model).")
+        raise typer.Exit(1)
+
+
+@app.command("addin-install")
+def addin_install(
+    port: int = typer.Option(47811, help="Local port the add-in uses."),
+    page: str = typer.Option("taskpane.html", help="Panel page to open (spike.html for the first test in Word)."),
+) -> None:
+    """Set up the Word add-in on this PC: a local certificate (Windows asks you to trust it once) and the add-in entry."""
+    _need_addin_extra()
+    from .addin.install import ADDIN_HOME, make_certificate, register_sideload, trust_certificate, write_manifest
+
+    crt, _ = make_certificate(ADDIN_HOME)
+    console.print(f"Certificate for localhost: {crt}")
+    console.print("Windows will now ask whether to trust the 'Provenance add-in local CA'. Choose Yes so Word can open the panel.")
+    if trust_certificate(ADDIN_HOME / "ca.crt"):
+        console.print("[green]Trusted[/green] for your Windows account only.")
+    else:
+        console.print("[yellow]Not trusted[/yellow] (declined or failed). Run this command again to retry; the panel will not load until it is trusted.")
+    manifest = write_manifest(ADDIN_HOME, port, page)
+    register_sideload(manifest)
+    console.print(f"Add-in registered for Word from {manifest}")
+    console.print("Next: run `uv run provenance serve`, restart Word, then Home > AI text review.")
+
+
+@app.command("addin-uninstall")
+def addin_uninstall() -> None:
+    """Remove the Word add-in entry and stop trusting its local certificate."""
+    from .addin.install import untrust_certificate, unregister_sideload
+
+    unregister_sideload()
+    console.print("Add-in entry removed from Word.")
+    console.print("Certificate trust removed." if untrust_certificate() else "Certificate was not in your trusted list (nothing to remove).")
+
+
+@app.command()
+def serve(
+    port: int = typer.Option(47811, help="Local port (must match addin-install)."),
+    no_detector: bool = typer.Option(False, "--no-detector", help="Serve the panel files only (for the first test in Word)."),
+) -> None:
+    """Run the local service the Word add-in talks to. Leave it running while you use the panel; Ctrl+C stops it."""
+    _need_addin_extra()
+    from .addin.server import make_server
+
+    api = None
+    if not no_detector:
+        from .addin.api import build_default_api
+
+        with console.status("Loading the detector..."):
+            api = build_default_api()
+    srv = make_server(port=port, api=api)
+    console.print(f"[green]Ready[/green] on https://localhost:{port} (this PC only). Open the add-in in Word. Ctrl+C to stop.")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        console.print("Stopped.")
+    finally:
+        srv.server_close()
+
+
 if __name__ == "__main__":
     app()
