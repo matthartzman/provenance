@@ -97,3 +97,11 @@ export const MAX_UPLOAD_BYTES = 75 * 1024 * 1024;  // the service takes 100 MB o
 export function uploadTooLarge(bytes) {
   return bytes > MAX_UPLOAD_BYTES;
 }
+
+export const MIN_PANE_WIDTH = 300;  // narrower than this and the group rows and suggestions wrap badly
+
+export function widthToRestore(current, remembered) {
+  // Word can shrink the pane when it is dragged out to float. Return the width to put back, or null to leave it.
+  if (current >= MIN_PANE_WIDTH) return null;
+  return remembered >= MIN_PANE_WIDTH ? remembered : MIN_PANE_WIDTH;
+}

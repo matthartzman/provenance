@@ -1,7 +1,7 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
   CARD_TITLE, GROUP_TITLE, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
-  replaceAllowed, rewriteLabel, toBase64, uploadTooLarge, wordText,
+  replaceAllowed, rewriteLabel, toBase64, uploadTooLarge, widthToRestore, wordText,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -512,8 +512,26 @@ async function listenForAnnotations() {
   });
 }
 
+function keepWidth() {
+  // Word can shrink the pane when it is dragged out to float: put back the width the author last had.
+  if (!Office.context.requirements.isSetSupported("TaskPaneApi", "1.1")) return;
+  const KEY = "provenance.paneWidth";
+  let timer;
+  const check = () => {
+    try {
+      const w = window.innerWidth;
+      const back = widthToRestore(w, Number(localStorage.getItem(KEY)) || null);
+      if (back == null) localStorage.setItem(KEY, String(w));
+      else Office.extensionLifeCycle.taskpane.setWidth(back);
+    } catch { /* sizing is a nicety; never break the pane over it */ }
+  };
+  window.addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(check, 300); });
+  check();
+}
+
 Office.onReady(async () => {
   wire();
+  keepWidth();
   S.annotations = Office.context.requirements.isSetSupported("WordApi", "1.7");
   if (S.annotations) await listenForAnnotations().catch(() => { S.annotations = false; });
   Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, onSelectionChanged);
