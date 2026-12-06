@@ -799,37 +799,71 @@ async function openSettings() {
   if (panel.hidden) return;
   try {
     const s = await api("/settings");
-    await loadModels(s.local_rewriter);
     $("include-undated").checked = s.include_undated;
-    $("claude").checked = s.claude_opt_in;
     $("claude-notice").textContent = s.claude_notice;
-    $("settings-msg").textContent = `Rewrites now come from ${s.rewriter}.` + (s.excerpts_ready ? "" : " Your style examples are still loading.");
-  } catch (e) { $("settings-msg").textContent = e.message; }
+    S.settings = s;
+    await loadModels(s.claude_opt_in ? s.claude_model : s.local_rewriter);
+    settingsMessage(s);
+  } catch (e) { settingsMessage(null, e.message); }
 }
 
+function settingsMessage(s, error = "", saved = false) {
+  const m = $("settings-msg");
+  m.className = error ? "error" : "muted";
+  m.textContent = error || `${saved ? "Saved. " : ""}Rewrites come from ${s.rewriter}.`
+    + (s.key_rejected ? " Anthropic refused your API key: choose a Claude model again to enter it." : "")
+    + (s.excerpts_ready ? "" : " Your style examples are still loading.");
+}
+
+// One list: the models installed in Ollama (nothing leaves the PC), then Claude (sends text to Anthropic).
 async function loadModels(current) {
-  const sel = $("local-rewriter");
+  const sel = $("rewriter");
   try {
     const m = await api("/models");
-    const listed = m.models.some((x) => x.name === current);
-    sel.innerHTML = m.models.map((x) => `<option value="${esc(x.name)}">${esc(x.label)}</option>`).join("")
-      + (listed ? "" : `<option value="${esc(current)}">${esc(current)}${m.error ? "" : " (not installed in Ollama)"}</option>`);
+    S.models = m.models;
+    const opts = (kind) => m.models.filter((x) => x.kind === kind).map((x) => `<option value="${esc(x.name)}">${esc(x.label)}</option>`).join("");
+    const missing = m.models.some((x) => x.name === current) ? "" : `<option value="${esc(current)}">${esc(current)}${m.error ? "" : " (not installed in Ollama)"}</option>`;
+    sel.innerHTML = `<optgroup label="On this PC: nothing leaves it">${missing}${opts("local")}</optgroup>`
+      + `<optgroup label="Claude: sends text to Anthropic, paid per use">${opts("claude")}</optgroup>`;
     sel.value = current;
+    S.rewriterNow = current;
     $("models-msg").textContent = m.error || "";
   } catch (e) { $("models-msg").textContent = e.message; }
 }
 
-async function saveSettings(extra = {}) {
+async function saveSettings(body) {
   try {
-    const s = await api("/settings", { local_rewriter: $("local-rewriter").value.trim(), include_undated: $("include-undated").checked, ...extra });
-    $("claude").checked = s.claude_opt_in;
-    $("settings-msg").className = "muted";
-    $("settings-msg").textContent = `Saved. Rewrites now come from ${s.rewriter}.`;
+    const s = await api("/settings", body);
+    S.settings = s;
+    S.rewriterNow = s.claude_opt_in ? s.claude_model : s.local_rewriter;
+    $("claude-confirm").hidden = true;
+    $("api-key").value = "";
+    settingsMessage(s, "", true);
+    return true;
   } catch (e) {
-    $("settings-msg").className = "error";
-    $("settings-msg").textContent = e.message;
-    $("claude").checked = false;
+    settingsMessage(null, e.message);
+    return false;
   }
+}
+
+function showClaudeConfirm() {
+  const s = S.settings || {};
+  const needKey = !s.has_api_key || s.key_rejected;
+  $("key-entry").hidden = !needKey;
+  $("key-saved").hidden = needKey;
+  $("key-hint").textContent = s.key_hint || "";
+  $("key-note").textContent = s.key_kept === false ? "Kept until the service stops."
+    : "Kept encrypted for your Windows account on this PC; asked for again only if it changes or Anthropic refuses it.";
+  $("claude-excerpts").checked = !!s.send_excerpts_to_claude;
+  $("api-key").value = "";
+  $("claude-confirm").hidden = false;
+}
+
+async function onRewriterChange() {
+  const choice = S.models?.find((x) => x.name === $("rewriter").value);
+  if (choice?.kind === "claude") return showClaudeConfirm();  // nothing changes until the caveats are confirmed
+  $("claude-confirm").hidden = true;
+  if (!(await saveSettings({ rewriter: $("rewriter").value }))) $("rewriter").value = S.rewriterNow;
 }
 
 // ------------------------------------------------------------------ wiring
@@ -838,13 +872,12 @@ function wire() {
   $("scan").onclick = scan;
   $("clear").onclick = async () => { await removeMarks([...S.annIds.keys()]); await removePhraseMarks(); setStatus("Marks cleared. Rescan to bring them back."); };
   $("settings-toggle").onclick = openSettings;
-  $("settings-save").onclick = () => saveSettings();
-  $("claude").onchange = () => {
-    if ($("claude").checked) { $("claude-confirm").hidden = false; }
-    else { $("claude-confirm").hidden = true; saveSettings({ claude_opt_in: false }); }
-  };
-  $("claude-yes").onclick = () => { $("claude-confirm").hidden = true; saveSettings({ claude_opt_in: true, acknowledged_notice: true, send_excerpts_to_claude: $("claude-excerpts").checked }); };
-  $("claude-no").onclick = () => { $("claude-confirm").hidden = true; $("claude").checked = false; };
+  $("rewriter").onchange = onRewriterChange;
+  $("include-undated").onchange = () => saveSettings({ include_undated: $("include-undated").checked });
+  $("key-change").onclick = () => { $("key-saved").hidden = true; $("key-entry").hidden = false; $("api-key").focus(); };
+  $("claude-yes").onclick = () => saveSettings({ rewriter: $("rewriter").value, acknowledged_notice: true,
+    send_excerpts_to_claude: $("claude-excerpts").checked, api_key: $("api-key").value.trim() });
+  $("claude-no").onclick = () => { $("claude-confirm").hidden = true; $("rewriter").value = S.rewriterNow; };
   $("groups").onclick = (ev) => {
     const b = ev.target.closest(".group");
     if (!b || !S.scan) return;

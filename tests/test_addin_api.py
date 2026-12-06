@@ -2,6 +2,7 @@
 
 import base64
 import json
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -152,7 +153,7 @@ def test_claude_opt_in_needs_the_notice_and_a_key(service, monkeypatch):
     status, out = call(base + "/settings", {"claude_opt_in": True})
     assert status == 400 and "notice" in out["error"]
     status, out = call(base + "/settings", {"claude_opt_in": True, "acknowledged_notice": True})
-    assert status == 400 and "ANTHROPIC_API_KEY" in out["error"]
+    assert status == 400 and "API key" in out["error"]
     status, s = call(base + "/settings")
     assert status == 200 and s["claude_opt_in"] is False and s["rewriter"] == "fake-model"
     assert "sent to Anthropic" in s["claude_notice"]
@@ -369,7 +370,7 @@ def test_models_lists_installed_ones_with_descriptors(service):
                                 {"name": "phi4:latest", "size": 9.1e9, "parameter_size": "14.7B"}]
     status, out = call(base + "/models")
     assert status == 200 and out["current"] == "fake-model"
-    assert [m["name"] for m in out["models"]] == ["qwen2.5:7b", "phi4:latest"]
+    assert [m["name"] for m in out["models"] if m["kind"] == "local"] == ["qwen2.5:7b", "phi4:latest"]
     assert out["models"][0]["label"] == "qwen2.5:7b · 4.7 GB · fast · moderate"
 
 
@@ -381,4 +382,44 @@ def test_models_says_why_when_ollama_is_not_running(service):
         raise OllamaError("cannot reach Ollama")
     api.model_lister = down
     status, out = call(base + "/models")
-    assert status == 200 and out["models"] == [] and "Ollama" in out["error"]
+    assert status == 200 and not [m for m in out["models"] if m["kind"] == "local"] and "Ollama" in out["error"]
+
+
+def test_claude_models_are_in_the_rewriter_list(service):
+    base, api, *_ = service
+    api.model_lister = lambda: [{"name": "qwen2.5:7b", "size": 4.7e9, "parameter_size": "7.6B"}]
+    out = call(base + "/models")[1]
+    claude = [m for m in out["models"] if m["kind"] == "claude"]
+    assert [m["name"] for m in claude] == ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+    assert all("sends text to Anthropic" in m["label"] for m in claude)
+    assert out["models"][0]["kind"] == "local"
+
+
+def test_choosing_claude_needs_the_caveats_confirmed_and_a_key_once(service, monkeypatch):
+    base, api, eng, queue, home = service
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    status, out = call(base + "/settings", {"rewriter": "claude-sonnet-5-5"})
+    assert status == 400 and "confirm" in out["error"].lower()
+    status, out = call(base + "/settings", {"rewriter": "claude-sonnet-5-5", "acknowledged_notice": True})
+    assert status == 400 and "API key" in out["error"]
+    status, s = call(base + "/settings", {"rewriter": "claude-sonnet-5-5", "acknowledged_notice": True, "api_key": " sk-ant-test-not-real-9876 "})
+    assert status == 200 and s["rewriter"] == "claude-sonnet-5-5" and s["has_api_key"] and s["key_hint"] == "9876"
+    assert "sk-ant" not in json.dumps(s)  # the key itself never comes back to the panel
+    # a restarted service still has the key, and a second switch to Claude needs no key
+    api2 = Api(eng, queue, home=home, samples=[])
+    assert api2.api_key == "sk-ant-test-not-real-9876" or sys.platform != "win32"
+    status, s = call(base + "/settings", {"rewriter": "qwen2.5:7b"})
+    assert s["rewriter"] == "qwen2.5:7b" and s["claude_opt_in"] is False
+    status, s = call(base + "/settings", {"rewriter": "claude-haiku-5-5", "acknowledged_notice": True})
+    assert status == 200 and s["rewriter"] == "claude-haiku-5-5"
+
+
+def test_a_rejected_key_is_asked_for_again(service, monkeypatch):
+    from provenance.aigen import ClaudeKeyError
+    base, api, *_ = service
+    api.api_key = "sk-ant-old"
+    api._key_rejected(ClaudeKeyError("Anthropic refused the API key (401)"))
+    s = call(base + "/settings")[1]
+    assert s["key_rejected"] is True
+    s = call(base + "/settings", {"api_key": "sk-ant-new-key-not-real-5555"})[1]
+    assert s["key_rejected"] is False and s["key_hint"] == "5555"

@@ -142,9 +142,13 @@ uv run provenance serve                # leave this running while you use the pa
 # restart Word, then Home > AI text review > Scan
 ```
 
-- Runs on this PC. Rewrites come from a local Ollama model (`gemma4:latest` by default, changeable in the panel's
-  Settings). Claude can write them instead only if you switch it on in Settings, after a notice; then the flagged
-  paragraphs (and, if ticked, your style excerpts) are sent to Anthropic.
+- Runs on this PC. Rewrites come from a local Ollama model (`gemma4:latest` by default). Settings has one **Rewriter**
+  list: the models installed in Ollama, each marked for speed and strength on this PC, then three Claude models.
+  Choosing Claude asks you to confirm its caveats first: the text you ask to rewrite (and, if ticked, your style
+  excerpts) is sent to Anthropic and charged to your API account. The first time, it also asks for your Anthropic API
+  key. The key is kept encrypted for your Windows account (`%USERPROFILE%\.provenance\addin\anthropic.key`, Windows
+  data protection), and you are asked for it again only if Anthropic refuses it or you choose **Change key**. Claude
+  is never switched on when the service starts.
 - Style examples are short excerpts of your own writing dated before 2022, taken from `calibration/sources.yaml`.
 - A rewrite is offered only if it lowers its passage's score; it says whether it clears the flag. **Lower on this
   detector only**: other detectors may still flag it.
