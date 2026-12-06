@@ -32,6 +32,7 @@ STATE_TEXT = {
     "kept": "kept: you say it is your own writing",
     "disclosed": "disclosed as AI-assisted",
     "removed": "comment or paragraph removed",
+    "replaced": "replaced with a suggested rewrite",
 }
 _KEEP = re.compile(r"\bkeep\b", re.I)
 _DISCLOSE = re.compile(r"\bai[- ]assisted\b", re.I)
@@ -651,6 +652,11 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
     for f in table_flags:  # what you declared about a table passage belongs in the statement; unanswered ones do not
         if f["status"] in ("disclosed", "kept"):
             by_status.setdefault(f["status"], []).append(f)
+    for f in ledger.get("uncertain", []):  # a passage below the cut-off still counts once a rewrite was swapped in
+        if f.get("status") == "replaced":
+            by_status.setdefault("replaced", []).append(f)
+    replaced = by_status.get("replaced", [])
+    rewriters = sorted({h["rewriter"] for f in replaced for h in f.get("history", []) if h.get("event") == "replaced" and h.get("rewriter")})
     total_words = meta.get("words_total") or 0
     ai_words = sum(f["words"] for f in by_status.get("disclosed", []))
     pending = unresolved(ledger)
@@ -669,8 +675,15 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
             f"Portions of this manuscript were written with the assistance of an AI tool: {len(by_status['disclosed'])} passage(s), "
             f"about {ai_words:,} words{pct}, listed below. The author reviewed and edited them. The author states that all other text is their own work."
         )
-    else:
+    if replaced:
+        lines.append(
+            f"{len(replaced)} passage(s), about {sum(f.get('words') or 0 for f in replaced):,} words, contain text swapped in from a "
+            f"suggested rewrite produced by an AI tool ({', '.join(rewriters) or 'rewriter not recorded'}); the author chose each one."
+        )
+    if not by_status.get("disclosed") and not replaced:
         lines.append("The author states that this manuscript is their own work and that no passages were written with the assistance of an AI tool.")
+    elif not by_status.get("disclosed"):
+        lines.append("The author states that all other text is their own work.")
     lines += ["", "_This statement is a draft built from the author's own replies in the review. Edit it to match your publisher's wording._", ""]
     lines += ["## What the scan found", "", f"- Scanned: {meta.get('words_scored', 0):,} of {total_words:,} words in {meta.get('windows_scored', 0)} windows",
               f"- Passages flagged: {len(flags)} (setting: {ledger.get('sensitivity')}, threshold {ledger.get('threshold')})"]
@@ -682,13 +695,13 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
         )
     lines.append("")
     lines += ["| Outcome | Passages | Words |", "| --- | ---: | ---: |"]
-    for key in ("disclosed", "kept", "resolved", "removed", "still_flagged", "open"):
+    for key in ("disclosed", "replaced", "kept", "resolved", "removed", "still_flagged", "open"):
         items = by_status.get(key, [])
         if items:
             lines.append(f"| {STATE_TEXT[key]} | {len(items)} | {sum(f['words'] for f in items):,} |")
     if not any(by_status.values()):
         lines.append("| (nothing was flagged) | 0 | 0 |")
-    for key, title in (("disclosed", "Declared AI-assisted by the author"), ("kept", "Kept: the author states it is their own writing"), ("resolved", "Resolved by the author's edit"), ("still_flagged", "Unresolved: still flagged after an edit"), ("open", "Unresolved: not yet reviewed")):
+    for key, title in (("disclosed", "Declared AI-assisted by the author"), ("replaced", "Replaced with a suggested rewrite (AI tool)"), ("kept", "Kept: the author states it is their own writing"), ("resolved", "Resolved by the author's edit"), ("still_flagged", "Unresolved: still flagged after an edit"), ("open", "Unresolved: not yet reviewed")):
         items = by_status.get(key, [])
         if items:
             lines += ["", f"### {title}", ""]

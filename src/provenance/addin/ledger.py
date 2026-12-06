@@ -1,0 +1,83 @@
+"""The review ledger for a document reviewed in Word: one file per document, kept across scans.
+
+It uses the CLI's ledger format (``remediate.new_ledger``), so ``disclosure_markdown`` reads it unchanged. A
+passage found again on a later scan keeps its id and history; a new one gets the next free id.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+from typing import Optional
+
+from ..remediate import _now, load_ledger, new_ledger, save_ledger
+from .install import ADDIN_HOME
+
+
+def ledger_path(doc_path: str, home: Path = ADDIN_HOME) -> Path:
+    key = os.path.normcase(os.path.normpath(doc_path or "untitled"))
+    return Path(home) / "ledgers" / f"{hashlib.sha1(key.encode('utf-8')).hexdigest()[:16]}.ledger.json"
+
+
+def _display_name(doc_path: str) -> str:
+    name = (doc_path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return name or "Untitled document"
+
+
+def _merge(items: list[dict], existing: list[dict], key, prefix: str, ids: dict) -> None:
+    known = {key(f): f for f in existing}
+    n = max((int(f["id"].split("-")[-1]) for f in existing if f["id"].split("-")[-1].isdigit()), default=0)
+    for item in items:
+        k = key(item)
+        if k in known:
+            ids[item["id"]] = known[k]["id"]
+            continue
+        n += 1
+        new = dict(item, id=f"{prefix}-{n:03d}")
+        new.setdefault("status", "open")
+        new.setdefault("history", [{"when": _now(), "event": "flagged" if prefix == "P" else "uncertain", "probability": item.get("probability")}])
+        existing.append(new)
+        known[k] = new
+        ids[item["id"]] = new["id"]
+
+
+def open_ledger(doc_path: str, report, flags: list[dict], uncertain: list[dict], sensitivity: str, home: Path = ADDIN_HOME) -> tuple[dict, dict]:
+    """Load (or start) this document's ledger, add this scan's passages, save it; return it and scan id -> ledger id."""
+    path = ledger_path(doc_path, home)
+    if path.exists():
+        led = load_ledger(path)
+    else:
+        led = new_ledger(report, [], sensitivity, uncertain=[])
+    led["manuscript"] = _display_name(doc_path)
+    led["scan_meta"] = {**report.meta, "file": led["manuscript"]}
+    led["sensitivity"] = sensitivity
+    led.setdefault("uncertain", [])
+    ids: dict[str, str] = {}
+    _merge(flags, led["flags"], lambda f: f["hash"], "P", ids)
+    _merge(uncertain, led["uncertain"], lambda u: tuple(u.get("anchors") or [u["window"]]), "U", ids)
+    save_ledger(led, path)
+    return led, ids
+
+
+def find(led: dict, ledger_id: str) -> Optional[dict]:
+    return next((f for f in led["flags"] + led.get("uncertain", []) if f["id"] == ledger_id), None)
+
+
+def record_replace(led: dict, ledger_id: str, before_hash: str, after_hash: str, rewriter: str, score_before: float, score_after: float) -> None:
+    """Mark a passage as containing a suggested rewrite the author swapped in."""
+    item = find(led, ledger_id)
+    if item is None:
+        raise KeyError(ledger_id)
+    item["status"] = "replaced"
+    item.setdefault("history", []).append(
+        {
+            "when": _now(),
+            "event": "replaced",
+            "rewriter": rewriter,
+            "before_hash": before_hash,
+            "after_hash": after_hash,
+            "score_before": score_before,
+            "score_after": score_after,
+        }
+    )
