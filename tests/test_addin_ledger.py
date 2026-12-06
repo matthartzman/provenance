@@ -1,5 +1,7 @@
 """Each Replace from the add-in is recorded in the ledger and named in the disclosure."""
 
+import copy
+
 import pytest
 
 from provenance.addin.ledger import ledger_path, open_ledger, record_replace
@@ -48,7 +50,7 @@ def test_disclosure_counts_replaced_paragraphs_and_does_not_claim_the_text_is_un
     record_replace(led, ids["P-001"], "a1", "b2", "gemma4:latest", 0.91, 0.80)
     record_replace(led, ids["P-001"], "c3", "d4", "gemma4:latest", 0.80, 0.55)
     md = disclosure_markdown(led, "draft.docx", "0" * 64)
-    assert "2 paragraph(s) in all" in md.split("## Draft disclosure statement")[1].split("##")[0]
+    assert "2 paragraph(s) contain text swapped in" in md.split("## Draft disclosure statement")[1].split("##")[0]
     assert "changes no text of the manuscript" not in md
 
 
@@ -112,3 +114,35 @@ def test_replacing_a_weak_passage_is_recorded_too(scanned, tmp_path):
     record_replace(led, ids[unsure[0]["id"]], "a", "b", "gemma4:latest", 0.4, 0.2)
     md = disclosure_markdown(led, "draft.docx", "0" * 64)
     assert "suggested rewrite" in md
+
+
+def test_a_rescan_retires_flags_it_no_longer_finds_and_keeps_replacements(scanned, tmp_path):
+    report, flags, unsure = scanned
+    base = flags[0]
+    first = [dict(copy.deepcopy(base), id="P-001"), dict(copy.deepcopy(base), id="P-002", hash="elsewhere", block_indexes=[999]),
+             dict(copy.deepcopy(base), id="P-003", hash="third", block_indexes=[998])]
+    led, ids = open_ledger("C:/books/draft.docx", report, first, unsure, "balanced", home=tmp_path)
+    record_replace(led, ids["P-003"], "a1", "b2", "gemma4:latest", 1.0, 0.95, words=40)
+    save_ledger(led, ledger_path("C:/books/draft.docx", tmp_path))
+    # the author replaced a paragraph in P-001 and scanned again: the same paragraphs, new text, a new passage
+    led, ids = open_ledger("C:/books/draft.docx", report, [dict(base, id="P-001", hash="changed")], unsure, "balanced", home=tmp_path)
+    status = {f["id"]: f["status"] for f in led["flags"]}
+    assert status == {"P-001": "superseded", "P-002": "resolved", "P-003": "replaced", "P-004": "open"}
+    assert [f["id"] for f in unresolved(led)] == ["P-004"]
+
+
+def test_disclosure_counts_each_swapped_paragraph_once_with_its_words_and_new_score(scanned, tmp_path):
+    report, flags, unsure = scanned
+    base = flags[0]
+    first = [dict(copy.deepcopy(base), id="P-001"), dict(copy.deepcopy(base), id="P-002", hash="again", block_indexes=list(base["block_indexes"]))]
+    led, ids = open_ledger("C:/books/draft.docx", report, first, unsure, "balanced", home=tmp_path)
+    record_replace(led, ids["P-001"], "a1", "b2", "gemma4:latest", 1.0, 1.0, words=40)
+    record_replace(led, ids["P-002"], "b2", "c3", "gemma4:latest", 1.0, 0.95, words=35)  # the same paragraph, replaced again
+    record_replace(led, ids["P-002"], "d4", "e5", "gemma4:latest", 0.95, 0.9, words=50)
+    led["flags"].append(dict(base, id="P-009", status="superseded"))
+    md = disclosure_markdown(led, "draft.docx", "0" * 64)
+    statement = md.split("## Draft disclosure statement")[1].split("##")[0]
+    assert "2 paragraph(s), about 85 words, contain text swapped in" in statement
+    assert "P-009" not in md and "superseded" not in md
+    assert "Passages flagged: 2 " in md
+    assert f"{ids['P-002']} - " in md and "score 0.99, 0.90 after the replacements" in md

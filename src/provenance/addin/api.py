@@ -189,7 +189,7 @@ class Api:
 
             led = load_ledger(path)
             ledger_id = stored.get("ledger_ids", {}).get(p["id"], p["id"])
-            record_replace(led, ledger_id, before, para_hash(text), self.queue.rewriter, p["score"], score)
+            record_replace(led, ledger_id, before, para_hash(text), self.queue.rewriter, p["score"], score, words=len(text.split()))
             save_ledger(led, path)
             p["texts"], p["score"], p["group"], p["progress"] = texts, score, group or "cleared", progress
             para["text"], para["hash"], para["replaced"] = text, para_hash(text), True

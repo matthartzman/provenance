@@ -33,6 +33,7 @@ STATE_TEXT = {
     "disclosed": "disclosed as AI-assisted",
     "removed": "comment or paragraph removed",
     "replaced": "replaced with a suggested rewrite",
+    "superseded": "found again as part of a later passage",
 }
 _KEEP = re.compile(r"\bkeep\b", re.I)
 _DISCLOSE = re.compile(r"\bai[- ]assisted\b", re.I)
@@ -639,12 +640,20 @@ def file_sha256(path: str | Path) -> str:
     return h.hexdigest()
 
 
+def _after(f: dict) -> str:
+    """A replaced passage's score after its last Replace, beside the score it was flagged with."""
+    swaps = [h for h in f.get("history", []) if h.get("event") == "replaced" and h.get("score_after") is not None]
+    if f.get("status") != "replaced" or not swaps:
+        return ""
+    return f", {swaps[-1]['score_after']:.2f} after the replacement{'s' if len(swaps) > 1 else ''}"
+
+
 def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, edited_unscored: int = 0) -> str:
     """The disclosure statement and integrity report. It states what the author declared and what the tool did,
     and claims nothing about authorship that the author did not attest."""
     meta = ledger.get("scan_meta") or {}
     cal = meta.get("calibration", {})
-    flags = ledger["flags"]
+    flags = [f for f in ledger["flags"] if f["status"] != "superseded"]  # a later scan's passage carries these on
     table_flags = ledger.get("table_flags", [])
     by_status: dict[str, list[dict]] = {}
     for f in flags:
@@ -657,6 +666,10 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
             by_status.setdefault("replaced", []).append(f)
     replaced = by_status.get("replaced", [])
     rewriters = sorted({h["rewriter"] for f in replaced for h in f.get("history", []) if h.get("event") == "replaced" and h.get("rewriter")})
+    swaps = [h for f in replaced for h in f.get("history", []) if h.get("event") == "replaced"]
+    redone = {h.get("before_hash") for h in swaps}
+    swaps = [h for h in swaps if h.get("after_hash") not in redone]  # a paragraph replaced again counts once, as it is now
+    swapped_words = sum(h["words"] for h in swaps) if swaps and all("words" in h for h in swaps) else None
     total_words = meta.get("words_total") or 0
     ai_words = sum(f["words"] for f in by_status.get("disclosed", []))
     pending = unresolved(ledger)
@@ -677,9 +690,8 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
         )
     if replaced:
         lines.append(
-            f"{len(replaced)} passage(s), about {sum(f.get('words') or 0 for f in replaced):,} words, contain text swapped in from a "
-            f"suggested rewrite produced by an AI tool ({', '.join(rewriters) or 'rewriter not recorded'}), "
-            f"{sum(1 for f in replaced for h in f.get('history', []) if h.get('event') == 'replaced')} paragraph(s) in all; the author chose each one."
+            f"{len(swaps)} paragraph(s){'' if swapped_words is None else f', about {swapped_words:,} words,'} contain text swapped in from a "
+            f"suggested rewrite produced by an AI tool ({', '.join(rewriters) or 'rewriter not recorded'}); the author chose each one."
         )
     if not by_status.get("disclosed") and not replaced:
         lines.append("The author states that this manuscript is their own work and that no passages were written with the assistance of an AI tool.")
@@ -699,14 +711,17 @@ def disclosure_markdown(ledger: dict, reviewed_name: str, reviewed_sha256: str, 
     for key in ("disclosed", "replaced", "kept", "resolved", "removed", "still_flagged", "open"):
         items = by_status.get(key, [])
         if items:
-            lines.append(f"| {STATE_TEXT[key]} | {len(items)} | {sum(f['words'] for f in items):,} |")
+            words = sum(f['words'] for f in items)
+            if key == "replaced":  # passages found again after a Replace overlap: count the text swapped in instead
+                words = "not recorded" if swapped_words is None else f"{swapped_words:,} swapped in"
+            lines.append(f"| {STATE_TEXT[key]} | {len(items)} | {words if isinstance(words, str) else f'{words:,}'} |")
     if not any(by_status.values()):
         lines.append("| (nothing was flagged) | 0 | 0 |")
     for key, title in (("disclosed", "Declared AI-assisted by the author"), ("replaced", "Replaced with a suggested rewrite (AI tool)"), ("kept", "Kept: the author states it is their own writing"), ("resolved", "Resolved by the author's edit"), ("still_flagged", "Unresolved: still flagged after an edit"), ("open", "Unresolved: not yet reviewed")):
         items = by_status.get(key, [])
         if items:
             lines += ["", f"### {title}", ""]
-            lines += [f"- {f['id']} - {f['section'] or '(no heading)'}, {f['words']} words, score {f['probability']:.2f}" for f in items]
+            lines += [f"- {f['id']} - {f['section'] or '(no heading)'}, {f['words']} words, score {f['probability']:.2f}{_after(f)}" for f in items]
     lines += [
         "", "## How to read this", "",
         "- Scores compare each passage with calibration text. They are statistical evidence, not proof of who wrote anything.",

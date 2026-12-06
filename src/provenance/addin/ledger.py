@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote
 
-from ..remediate import _now, load_ledger, new_ledger, save_ledger
+from ..remediate import OPEN_STATES, _now, load_ledger, new_ledger, save_ledger
 from .install import ADDIN_HOME
 
 
@@ -57,9 +57,22 @@ def open_ledger(doc_path: str, report, flags: list[dict], uncertain: list[dict],
     led.setdefault("uncertain", [])
     ids: dict[str, str] = {}
     _merge(flags, led["flags"], lambda f: f["hash"], "P", ids)
+    _retire(led["flags"], {ids[f["id"]] for f in flags})
     _merge(uncertain, led["uncertain"], lambda u: tuple(u.get("anchors") or [u["window"]]), "U", ids)
     save_ledger(led, path)
     return led, ids
+
+
+def _retire(entries: list[dict], current: set) -> None:
+    """Open flags this scan did not find again. Where this scan flags the same paragraphs under a new passage (their
+    text changed, so the passage did too), the new one carries them on; otherwise they are no longer flagged.
+    Replaced, kept and declared ones keep their status: what the author did stays on the record."""
+    blocks = {b for f in entries if f["id"] in current for b in f.get("block_indexes") or []}
+    for f in entries:
+        if f["id"] in current or f["status"] not in OPEN_STATES:
+            continue
+        f["status"] = "superseded" if blocks & set(f.get("block_indexes") or []) else "resolved"
+        f.setdefault("history", []).append({"when": _now(), "event": "rescanned", "outcome": f["status"]})
 
 
 def ledgers_for(doc: Path, home: Path = ADDIN_HOME) -> list[Path]:
@@ -83,7 +96,8 @@ def find(led: dict, ledger_id: str) -> Optional[dict]:
     return next((f for f in led["flags"] + led.get("uncertain", []) if f["id"] == ledger_id), None)
 
 
-def record_replace(led: dict, ledger_id: str, before_hash: str, after_hash: str, rewriter: str, score_before: float, score_after: float) -> None:
+def record_replace(led: dict, ledger_id: str, before_hash: str, after_hash: str, rewriter: str, score_before: float, score_after: float,
+                   words: Optional[int] = None) -> None:
     """Mark a passage as containing a suggested rewrite the author swapped in."""
     item = find(led, ledger_id)
     if item is None:
@@ -98,5 +112,6 @@ def record_replace(led: dict, ledger_id: str, before_hash: str, after_hash: str,
             "after_hash": after_hash,
             "score_before": score_before,
             "score_after": score_after,
+            **({} if words is None else {"words": words}),  # the length of the text swapped in, for the disclosure
         }
     )
