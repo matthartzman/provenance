@@ -168,3 +168,11 @@ export function noRewriteText(passage) {
   const base = `The drafts written for this paragraph did not lower the passage's score (${Number(passage.score).toFixed(2)}), so none is shown.`;
   return n > 1 ? `${base} This paragraph is one of ${n} in the passage, so changing it alone moves the score little.` : base;
 }
+
+// ------------------------------------------------------------------ phrase hints
+
+export function phraseLine(hit) {
+  const name = hit.phrase === hit.label ? `"${hit.label}"` : hit.label;
+  if (!hit.own_hits) return `${name}: ${hit.ai_hits} times in the AI samples; never in your writing`;
+  return `${name}: ${times(hit.ratio)}× more common in the AI samples than in your writing`;
+}

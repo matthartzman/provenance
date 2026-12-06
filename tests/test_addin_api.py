@@ -208,3 +208,15 @@ def test_progress_routes_carry_the_timer_figures(service, book_docx):
     queue.run_pending()
     status, p = call(base + "/progress")
     assert status == 200 and {"ready", "total", "elapsed", "seconds_per_paragraph", "running_for"} <= set(p)
+
+
+def test_scan_returns_phrase_marks_with_offsets_in_word_paragraphs(service, book_docx):
+    base, api, eng, queue, _ = service
+    api.phrases = {"delve": {"label": "delve", "ratio": 16.7, "own_hits": 0, "ai_hits": 11}}
+    word = [b.text for b in load(book_docx).blocks if b.part == "body"] + ["Here we delve into it."]
+    body = {"docx_b64": base64.b64encode(book_docx.read_bytes()).decode(), "paragraphs": word, "sensitivity": "balanced", "doc_path": "C:/b/d.docx"}
+    status, out = call(base + "/scan", body)
+    assert status == 200 and out["phrases_ready"] is True
+    hit = [h for h in out["phrases"] if h["phrase"] == "delve"]
+    assert hit and hit[-1]["word_index"] == len(word) - 1 and (hit[-1]["start"], hit[-1]["length"]) == (8, 5)
+    assert hit[-1]["ratio"] == 16.7 and hit[-1]["hash"]

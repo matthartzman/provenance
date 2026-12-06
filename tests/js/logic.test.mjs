@@ -135,3 +135,14 @@ test("when no draft lowered the score, say why instead of pointing at the tip ag
   assert.equal(noRewriteText({ score: 0.95, paragraphs: [{}] }),
     "The drafts written for this paragraph did not lower the passage's score (0.95), so none is shown.");
 });
+
+import { phraseLine } from "../../src/provenance/addin/static/logic.mjs";
+
+test("a phrase mark says how much more common it is in AI text than in your writing", () => {
+  assert.equal(phraseLine({ phrase: "furthermore", label: "furthermore", ratio: 21.9, own_hits: 3, ai_hits: 105 }),
+    '"furthermore": 22× more common in the AI samples than in your writing');
+  assert.equal(phraseLine({ phrase: "delve", label: "delve", ratio: 16.7, own_hits: 0, ai_hits: 11 }),
+    '"delve": 11 times in the AI samples; never in your writing');
+  assert.equal(phraseLine({ phrase: "contrast_frame", label: '"not just X, but Y" framing', ratio: 14.1, own_hits: 11, ai_hits: 223 }),
+    '"not just X, but Y" framing: 14× more common in the AI samples than in your writing');
+});

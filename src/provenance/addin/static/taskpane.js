@@ -1,6 +1,6 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, noRewriteText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  CARD_TITLE, GROUP_TITLE, noRewriteText, phraseLine, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
   replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
@@ -22,6 +22,9 @@ const S = {
   polling: null,
   ticker: null,          // redraws the suggestions timer every second
   rw: null,              // last /progress answer and when it came
+  phrases: [],           // phrase hints from the last scan
+  paragraphs: [],        // the paragraph texts sent with the last scan
+  phraseAnn: new Map(),  // annotation id -> index into S.phrases
   busy: false,
 };
 
@@ -229,11 +232,15 @@ async function scan() {
       stopWatching();
     }
     await removeMarks([...S.annIds.keys()]);
+    await removePhraseMarks();
     S.scan = out;
+    S.phrases = out.phrases || [];
+    S.paragraphs = paragraphs;
     S.byHash.clear(); S.sugg.clear(); S.fetched.clear(); S.dismissed.clear(); S.current = null;
     for (const passage of out.passages) for (const para of passage.paragraphs) S.byHash.set(para.hash, { passage, para });
     renderAll();
     await mark([...S.byHash.keys()]);
+    await markPhrases();
     const when = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     setStatus(`Scanned at ${when}: ${out.passages.length} passage(s) to review.` + (S.annotations ? "" : " (Underlines need a newer Word; use the list below.)"));
     startPolling();
@@ -259,6 +266,7 @@ function renderAll() {
     $(`count-${g}`).textContent = c[g];
     $(`range-${g}`).textContent = out.ranges[g] ? `${out.ranges[g]} more common in AI text` : "";
   }
+  $("count-phrases").textContent = S.phrases.length;
   $("tables").textContent = c.tables ? `Tables (untested): ${c.tables} passage(s) listed in the service only; not marked.` : "";
   for (const b of document.querySelectorAll(".group")) b.classList.toggle("active", b.dataset.group === S.filter);
   renderList();
@@ -268,7 +276,19 @@ function renderAll() {
   if (S.current) renderDetail(S.current);
 }
 
+function phraseContext(hit) {
+  const text = S.paragraphs[hit.word_index] || "";
+  const a = Math.max(0, hit.start - 60), b = Math.min(text.length, hit.start + hit.length + 60);
+  return `${a > 0 ? "..." : ""}${esc(text.slice(a, hit.start))}<span class="phrase-hit">${esc(text.slice(hit.start, hit.start + hit.length))}</span>${esc(text.slice(hit.start + hit.length, b))}${b < text.length ? "..." : ""}`;
+}
+
 function renderList() {
+  if (S.filter === "phrases") {
+    $("list").innerHTML = S.phrases.map((hit, i) => `<div class="item phrases" data-phrase="${i}">
+      <span class="meta">${esc(phraseLine(hit))}</span><span class="excerpt">${phraseContext(hit)}</span></div>`).join("")
+      || `<p class="muted">${S.scan.phrases_ready === false ? "Phrase hints need your own writing samples (calibration/sources.yaml) and the AI samples; they load when the service starts." : "No stock AI phrasing found."}</p>`;
+    return;
+  }
   const items = S.scan.passages.filter((p) => S.filter === "all" || p.group === S.filter);
   $("list").innerHTML = items.map((p) => {
     const first = p.paragraphs.find((x) => x.key !== false) || p.paragraphs[0];
@@ -326,6 +346,7 @@ function renderDetail(hash) {
     ${paragraphNav(passage, hash)}
     ${body}
     ${passage.tip ? `<div class="tip"><b>Edit it yourself:</b> ${esc(passage.tip)}</div>` : ""}
+    ${phrasesIn(entry.para) ? `<div class="reason">Phrasing common in AI text here: ${phrasesIn(entry.para)}</div>` : ""}
     <div id="detail-msg"></div>
     <div class="detail-actions"><button id="dismiss">Dismiss</button></div>`;
   if (s && (s.state === "pending" || s.state === "running")) setTimeout(() => S.current === hash && refreshSuggestion(hash, true), 5000);
@@ -419,6 +440,93 @@ async function replace(hash, index) {
   }
 }
 
+// ------------------------------------------------------------------ phrase hints
+
+function phrasesIn(para) {
+  return S.phrases.filter((h) => h.word_index === para.word_index && h.hash === para.hash)
+    .map((h) => esc(phraseLine(h))).join("; ");
+}
+
+async function removePhraseMarks() {
+  if (!S.annotations || !S.phraseAnn.size) return;
+  const ids = [...S.phraseAnn.keys()];
+  await Word.run(async (ctx) => {
+    for (const id of ids) ctx.document.getAnnotationById(id).delete();
+    await ctx.sync().catch(() => {});
+  });
+  S.phraseAnn.clear();
+}
+
+async function phraseRange(ctx, hit) {
+  // The paragraph nearest where the scan found it, then the same occurrence of the phrase inside it.
+  const ps = ctx.document.body.paragraphs;
+  ps.load("items/text");
+  await ctx.sync();
+  const hashes = await Promise.all(ps.items.map((p) => paraHash(p.text)));
+  const i = nearestIndex(hashes, hit.hash, hit.word_index);
+  if (i < 0) return null;
+  return { p: ps.items[i], text: ps.items[i].text };
+}
+
+async function markPhrases() {
+  if (!S.annotations || !S.phrases.length) return;
+  await Word.run(async (ctx) => {
+    const ps = ctx.document.body.paragraphs;
+    ps.load("items/text");
+    await ctx.sync();
+    const hashes = await Promise.all(ps.items.map((p) => paraHash(p.text)));
+    const byPara = new Map();
+    S.phrases.forEach((hit, k) => {
+      const i = nearestIndex(hashes, hit.hash, hit.word_index);
+      if (i < 0) return;  // edited since the scan: no mark rather than a wrong one
+      if (!byPara.has(i)) byPara.set(i, []);
+      byPara.get(i).push(k);
+    });
+    const pending = [];
+    for (const [i, ks] of byPara) {
+      const critiques = ks.map((k) => ({
+        colorScheme: "Blue", start: S.phrases[k].start, length: S.phrases[k].length,
+        popupOptions: { brandingTextResourceId: "Card.Brand", subtitleResourceId: "Card.PhraseSubtitle", titleResourceId: "Card.Phrase", suggestions: [] },
+      }));
+      pending.push([ks, ps.items[i].insertAnnotations({ critiques })]);
+    }
+    await ctx.sync();
+    for (const [ks, result] of pending) (result.value || []).forEach((id, j) => S.phraseAnn.set(id, ks[j]));
+  }).catch((e) => setStatus(`Phrase hints could not be underlined: ${e.message}`, "warning"));
+}
+
+async function showPhrase(k, select) {
+  const hit = S.phrases[k];
+  if (!hit) return;
+  S.current = null;
+  const el = $("detail");
+  el.hidden = false;
+  el.innerHTML = `
+    <h2>Phrasing common in AI text</h2>
+    <div class="number">${esc(phraseLine(hit))}</div>
+    <p>${phraseContext(hit)}</p>
+    <div class="tip">A hint, not a finding: people use these too. Keep it if it is how you write; otherwise say it your own way.</div>
+    <div class="detail-actions"><button id="phrase-dismiss">Remove this mark</button></div>`;
+  $("phrase-dismiss").onclick = async () => {
+    const ids = [...S.phraseAnn].filter(([, v]) => v === k).map(([id]) => id);
+    await Word.run(async (ctx) => { for (const id of ids) ctx.document.getAnnotationById(id).delete(); await ctx.sync(); }).catch(() => {});
+    for (const id of ids) S.phraseAnn.delete(id);
+    el.hidden = true;
+  };
+  if (select) {
+    await Word.run(async (ctx) => {
+      const found = await phraseRange(ctx, hit);
+      if (!found) return;
+      const needle = found.text.slice(hit.start, hit.start + hit.length);
+      const before = found.text.slice(0, hit.start).toLowerCase().split(needle.toLowerCase()).length - 1;  // same occurrence
+      const ranges = found.p.search(needle.slice(0, 255), { matchCase: false });
+      ranges.load("items");
+      await ctx.sync();
+      if (ranges.items[before]) { ranges.items[before].select(); await ctx.sync(); }
+    }).catch(() => {});
+  }
+}
+
 // ------------------------------------------------------------------ background refresh
 
 function startPolling() {
@@ -475,7 +583,7 @@ async function saveSettings(extra = {}) {
 
 function wire() {
   $("scan").onclick = scan;
-  $("clear").onclick = async () => { await removeMarks([...S.annIds.keys()]); setStatus("Marks cleared. Rescan to bring them back."); };
+  $("clear").onclick = async () => { await removeMarks([...S.annIds.keys()]); await removePhraseMarks(); setStatus("Marks cleared. Rescan to bring them back."); };
   $("settings-toggle").onclick = openSettings;
   $("settings-save").onclick = () => saveSettings();
   $("claude").onchange = () => {
@@ -492,6 +600,7 @@ function wire() {
   };
   $("list").onclick = (ev) => {
     const item = ev.target.closest(".item");
+    if (item?.dataset.phrase !== undefined) return showPhrase(Number(item.dataset.phrase), true);
     if (item?.dataset.hash) show(item.dataset.hash, true);
   };
   $("detail").onclick = async (ev) => {
@@ -530,6 +639,7 @@ async function onSelectionChanged() {
 async function listenForAnnotations() {
   await Word.run(async (ctx) => {
     ctx.document.onAnnotationClicked.add(async (args) => {
+      if (S.phraseAnn.has(args.id)) return showPhrase(S.phraseAnn.get(args.id), false);
       const h = S.hashByAnn.get(args.id);
       if (h) await show(h, false);
     });
