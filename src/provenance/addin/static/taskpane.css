@@ -45,3 +45,4 @@ footer { display: flex; gap: 8px; margin-top: 14px; }
 #settings label { display: block; margin: 8px 0; }
 #settings label.check { display: flex; gap: 6px; align-items: center; }
 #settings input[type=text] { width: 100%; box-sizing: border-box; margin-top: 4px; }
+.waiting { background: #eef4fb; border-left: 3px solid #2b6cb0; padding: 6px 8px; border-radius: 4px; margin: 8px 0; }
