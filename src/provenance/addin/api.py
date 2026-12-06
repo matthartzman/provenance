@@ -21,6 +21,7 @@ from ..aigen import ollama_model_details
 from ..remediate import save_ledger
 from .core import Engine, para_hash
 from .install import ADDIN_HOME
+from .keystore import can_store, load_key, save_key
 from .alternatives import grade_alternatives, load_alternatives, options_for
 from .ledger import DECISIONS, ledger_path, open_ledger, record_decision, record_edit, record_replace
 from .phrases import find_phrases, phrase_patterns, phrase_table, sentence_span
@@ -28,7 +29,14 @@ from .rewrite import RewriteQueue, _plain_reason, own_samples, parse_versions, p
 
 DEFAULT_REWRITER = "gemma4:latest"
 DEFAULT_CLAUDE = "claude-sonnet-5-5"
-CLAUDE_NOTICE = "The flagged paragraphs (and, if ticked, your style excerpts) will be sent to Anthropic."
+CLAUDE_NOTICE = ("The paragraphs and sentences you ask to rewrite (and, if ticked, your style excerpts) will be sent to "
+                 "Anthropic, and leave this PC. Anthropic charges your API account for each request. Text Claude writes is "
+                 "AI-written: what you use is recorded in the review log and belongs in your disclosure.")
+CLAUDE_MODELS = [  # name, descriptors
+    ("claude-haiku-5-5", ["fastest", "lighter", "cheapest"]),
+    ("claude-sonnet-5-5", ["fast", "strong"]),
+    ("claude-opus-5-5", ["slower", "strongest", "costliest"]),
+]
 EXPIRED = (410, {"error": "Scan expired; Rescan."})
 STALE = "This paragraph changed since the scan; Rescan."
 
@@ -54,10 +62,21 @@ def model_descriptors(name: str, size: float, parameter_size: str) -> list[str]:
     return out
 
 
-def claude_factory(model: str):
-    from ..aigen import anthropic_completer
+def claude_factory(model: str, key: str, on_refused=None):
+    from ..aigen import ClaudeKeyError, claude_http_completer
 
-    return lambda t: anthropic_completer(model)
+    def make(t):
+        complete = claude_http_completer(model, key)
+
+        def run(prompt):
+            try:
+                return complete(prompt)
+            except ClaudeKeyError as exc:
+                if on_refused:
+                    on_refused(exc)
+                raise
+        return run
+    return make
 
 
 class Api:
@@ -72,6 +91,8 @@ class Api:
         self.alts = load_alternatives()
         self.jobs: dict = {}  # in-context suggestion jobs, by id
         self.model_lister = ollama_model_details  # replaced in tests
+        self._api_key: Optional[str] = load_key(self.home)
+        self.key_rejected = False
         self.alt_grades: dict = {}  # alternative -> grade from the same samples; ungraded until they load
         self.settings = {
             "rewriter": queue.rewriter,
@@ -378,33 +399,66 @@ class Api:
 
     def models(self, q: dict):
         """The local models installed in Ollama, for the rewriter list, each with plain descriptors."""
-        current = self.settings["local_rewriter"]
+        current = self.settings["claude_model"] if self.settings["claude_opt_in"] else self.settings["local_rewriter"]
         try:
             found = self.model_lister()
         except Exception as exc:  # Ollama not running: the panel keeps the current name and says why
-            return 200, {"models": [], "current": current, "error": f"Ollama is not reachable, so the list is empty: {exc}"}
+            return 200, {"models": self._claude_models(), "current": current,
+                         "error": f"Ollama is not reachable, so no local models are listed: {exc}"}
         models = []
         for m in found:
             words = model_descriptors(m["name"], m.get("size") or 0, m.get("parameter_size") or "")
             size = f"{m['size'] / 1e9:.1f} GB" if m.get("size") else ""
-            models.append({"name": m["name"], "descriptors": words, "label": " · ".join([m["name"], *([size] if size else []), *words])})
-        return 200, {"models": models, "current": current, "error": ""}
+            models.append({"name": m["name"], "kind": "local", "descriptors": words,
+                           "label": " · ".join([m["name"], *([size] if size else []), *words])})
+        return 200, {"models": models + self._claude_models(), "current": current, "error": ""}
+
+    @staticmethod
+    def _claude_models() -> list[dict]:
+        return [{"name": n, "kind": "claude", "descriptors": d, "label": " · ".join([n, *d, "sends text to Anthropic"])}
+                for n, d in CLAUDE_MODELS]
+
+    @property
+    def api_key(self) -> Optional[str]:
+        """The key entered in the panel (kept encrypted), else ANTHROPIC_API_KEY."""
+        return self._api_key or os.environ.get("ANTHROPIC_API_KEY")
+
+    @api_key.setter
+    def api_key(self, key: Optional[str]) -> None:
+        self._api_key = key
+
+    def _key_rejected(self, exc) -> None:
+        self.key_rejected = True  # the panel asks for the key again
 
     def get_settings(self, q: dict):
         return 200, {**self.settings, "rewriter": self.queue.rewriter, "claude_notice": CLAUDE_NOTICE,
-                     "has_api_key": bool(os.environ.get("ANTHROPIC_API_KEY")), "excerpts_ready": self.samples is not None}
+                     "has_api_key": bool(self.api_key), "key_hint": (self.api_key or "")[-4:], "key_rejected": self.key_rejected,
+                     "key_kept": can_store(), "excerpts_ready": self.samples is not None}
 
     def set_settings(self, body: dict):
         with self.lock:
+            key = str(body.get("api_key") or "").strip()
+            if key:
+                if any(c.isspace() for c in key) or len(key) < 20:
+                    raise ValueError("That does not look like an Anthropic API key.")
+                self.api_key, self.key_rejected = key, False
+                save_key(self.home, key)
+                if self.settings["claude_opt_in"]:  # the rewriter in use takes the new key at once
+                    self.queue.set_rewriter(claude_factory(self.settings["claude_model"], key, self._key_rejected), self.settings["claude_model"])
+            choice = str(body.get("rewriter") or "")
+            if choice in dict(CLAUDE_MODELS):
+                body = {**body, "claude_opt_in": True, "claude_model": choice}
+            elif choice:
+                body = {**body, "claude_opt_in": False, "local_rewriter": choice}
             if "claude_opt_in" in body:
                 if body["claude_opt_in"]:
                     if not body.get("acknowledged_notice"):
                         raise ValueError("Please confirm the notice first: " + CLAUDE_NOTICE)
-                    if not os.environ.get("ANTHROPIC_API_KEY"):
-                        raise ValueError("Set ANTHROPIC_API_KEY first (and run `uv sync --extra api`), then restart the service.")
+                    if not self.api_key or self.key_rejected:
+                        raise ValueError("Enter your Anthropic API key first.")
                     model = str(body.get("claude_model") or self.settings["claude_model"])
                     self.settings.update(claude_opt_in=True, claude_model=model, send_excerpts_to_claude=bool(body.get("send_excerpts_to_claude")))
-                    self.queue.set_rewriter(claude_factory(model), model)
+                    self.queue.set_rewriter(claude_factory(model, self.api_key, self._key_rejected), model)
                     if not self.settings["send_excerpts_to_claude"]:
                         self.queue.excerpts = []
                 else:

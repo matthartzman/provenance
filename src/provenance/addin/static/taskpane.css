@@ -44,7 +44,7 @@ footer { display: flex; gap: 8px; margin-top: 14px; }
 #settings { border-top: 1px solid #e6e6e6; margin-top: 10px; padding-top: 10px; }
 #settings label { display: block; margin: 8px 0; }
 #settings label.check { display: flex; gap: 6px; align-items: center; }
-#settings input[type=text], #settings select { width: 100%; box-sizing: border-box; margin-top: 4px; }
+#settings input[type=text], #settings input[type=password], #settings select { width: 100%; box-sizing: border-box; margin-top: 4px; }
 .waiting { background: #eef4fb; border-left: 3px solid #2b6cb0; padding: 6px 8px; border-radius: 4px; margin: 8px 0; }
 .bar { height: 6px; background: #e6e6e6; border-radius: 3px; margin: 4px 0 8px; overflow: hidden; }
 .bar > div { height: 100%; width: 0; background: #2b6cb0; transition: width 0.8s; }
@@ -54,3 +54,4 @@ footer { display: flex; gap: 8px; margin-top: 14px; }
 #list .item .change { font-size: 11px; padding: 0 4px; margin: 0 0 0 4px; }
 .goto { cursor: pointer; }
 .goto:hover { background: #f5f9fc; }
+.confirm { border: 1px solid #f0d58c; border-radius: 6px; padding: 8px; margin: 8px 0; }

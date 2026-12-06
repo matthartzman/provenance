@@ -132,6 +132,29 @@ def anthropic_completer(model: str, api_key: Optional[str] = None) -> Callable[[
     return complete
 
 
+class ClaudeKeyError(RuntimeError):
+    """Anthropic refused the API key."""
+
+
+def claude_http_completer(model: str, api_key: str, timeout: float = 300) -> Callable[[str], str]:
+    """A ``complete`` function that calls the Anthropic Messages API directly (no extra package to install).
+    SENDS the prompt to Anthropic."""
+    def complete(prompt: str) -> str:
+        body = json.dumps({"model": model, "max_tokens": 900, "messages": [{"role": "user", "content": prompt}]}).encode()
+        req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body, method="POST", headers={
+            "x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                out = json.load(r)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise ClaudeKeyError(f"Anthropic refused the API key ({exc.code})") from exc
+            raise RuntimeError(f"Anthropic answered {exc.code}: {exc.read()[:200].decode('utf-8', 'replace')}") from exc
+        return "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")
+
+    return complete
+
+
 _PREAMBLE = re.compile(r"^(?:sure|certainly|of course|okay|ok|here(?:'s| is| are))\b[^\n]{0,120}:\s*$", re.I)
 
 

@@ -139,6 +139,8 @@ def qualify(engine, passage_texts: list[str], index: int, candidate: str, origin
 
 def _plain_reason(exc: Exception, rewriter: str) -> str:
     msg = str(exc)
+    if "refused the API key" in msg:
+        return "Anthropic refused the API key: enter it again in Settings."
     if "cannot reach Ollama" in msg:
         return "Ollama is not running (start it, then Rescan)."
     if "(404)" in msg or "not found" in msg:

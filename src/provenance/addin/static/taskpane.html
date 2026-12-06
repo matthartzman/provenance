@@ -46,21 +46,21 @@
 </footer>
 
 <section id="settings" hidden>
-  <label>Local rewriter (installed Ollama models; speed and strength are for this PC)
-    <select id="local-rewriter"><option value="gemma4:latest">gemma4:latest</option></select>
+  <label>Rewriter
+    <select id="rewriter"></select>
   </label>
   <div id="models-msg" class="muted"></div>
-  <label class="check"><input id="include-undated" type="checkbox"> Also use my undated long documents as style examples</label>
-  <div class="claude">
-    <label class="check"><input id="claude" type="checkbox"> Use Claude to write rewrites</label>
-    <div id="claude-confirm" hidden>
-      <p class="warning" id="claude-notice"></p>
-      <label class="check"><input id="claude-excerpts" type="checkbox"> Also send my style excerpts</label>
-      <button id="claude-yes">I understand, switch on</button>
-      <button id="claude-no">Cancel</button>
+  <div id="claude-confirm" class="confirm" hidden>
+    <p class="warning" id="claude-notice"></p>
+    <label class="check"><input id="claude-excerpts" type="checkbox"> Also send my style excerpts (closer to my voice)</label>
+    <div id="key-entry">
+      <label>Anthropic API key <input id="api-key" type="password" autocomplete="off" spellcheck="false"></label>
+      <div class="muted" id="key-note"></div>
     </div>
+    <div id="key-saved" class="muted" hidden>Using your saved key ending <b id="key-hint"></b>. <button id="key-change">Change key</button></div>
+    <div class="row"><button id="claude-yes" class="primary">I understand, use Claude</button><button id="claude-no">Cancel</button></div>
   </div>
-  <button id="settings-save">Save settings</button>
+  <label class="check"><input id="include-undated" type="checkbox"> Also use my undated long documents as style examples</label>
   <div id="settings-msg" class="muted"></div>
 </section>
 
