@@ -197,3 +197,14 @@ def test_the_ledger_remembers_the_document_path(service, book_docx):
     base, api, eng, queue, home = service
     _scan(base, book_docx, doc_path="C:/books/draft.docx")
     assert load_ledger(ledger_path("C:/books/draft.docx", home))["doc_path"] == "C:/books/draft.docx"
+
+
+def test_progress_routes_carry_the_timer_figures(service, book_docx):
+    base, api, eng, queue, _ = service
+    assert call(base + "/scan-progress")[1]["phase"] == "idle"
+    _scan(base, book_docx)
+    status, sp = call(base + "/scan-progress")
+    assert status == 200 and sp["phase"] == "done" and sp["total"] >= 1 and "elapsed" in sp
+    queue.run_pending()
+    status, p = call(base + "/progress")
+    assert status == 200 and {"ready", "total", "elapsed", "seconds_per_paragraph", "running_for"} <= set(p)

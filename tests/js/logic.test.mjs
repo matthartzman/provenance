@@ -68,3 +68,30 @@ test("documents too large to send are caught before uploading", () => {
   assert.equal(uploadTooLarge(70 * 1024 * 1024), false);
   assert.equal(uploadTooLarge(80 * 1024 * 1024), true);
 });
+
+import { clockText, leftText, rewriteEstimate, scanEstimate, timerText } from "../../src/provenance/addin/static/logic.mjs";
+
+test("the scan estimate comes from the stretches scored so far", () => {
+  assert.deepEqual(scanEstimate({ phase: "reading", done: 0, total: 0, elapsed: 2 }), { percent: 0, remaining: null });
+  assert.deepEqual(scanEstimate({ phase: "scoring", done: 2, total: 8, elapsed: 30 }), { percent: 25, remaining: 90 });
+  assert.deepEqual(scanEstimate({ phase: "finishing", done: 8, total: 8, elapsed: 120 }), { percent: 100, remaining: null });
+});
+
+test("the rewrite estimate counts the paragraph in hand and never runs backwards past zero", () => {
+  const base = { ready: 3, total: 9, seconds_per_paragraph: 240 };
+  assert.deepEqual(rewriteEstimate({ ...base, running_for: 60 }), { percent: 36, remaining: 1380 });
+  assert.deepEqual(rewriteEstimate({ ...base, running_for: 300 }), { percent: 44, remaining: 1212 }); // slower than usual: held at 95% of one
+  assert.deepEqual(rewriteEstimate({ ...base, seconds_per_paragraph: null, running_for: 10 }), { percent: 33, remaining: null });
+  assert.deepEqual(rewriteEstimate({ ready: 9, total: 9, seconds_per_paragraph: 240, running_for: null }), { percent: 100, remaining: 0 });
+  assert.equal(rewriteEstimate({ ready: 0, total: 0 }), null);
+});
+
+test("times read plainly", () => {
+  assert.equal(clockText(65), "1:05");
+  assert.equal(clockText(3725), "1:02:05");
+  assert.equal(leftText(null), "estimating time left…");
+  assert.equal(leftText(40), "under a minute left");
+  assert.equal(leftText(1380), "about 23 min left");
+  assert.equal(leftText(4500), "about 1 h 15 min left");
+  assert.equal(timerText("Scanning", { percent: 25, remaining: 90 }, 30), "Scanning: 25% · 0:30 elapsed · about 2 min left");
+});

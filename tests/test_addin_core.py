@@ -132,3 +132,24 @@ def test_scoring_is_one_at_a_time_across_threads(tmp_path):
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert inside["max"] == 1
+
+
+def test_scan_reports_progress_as_it_scores(book_docx, tmp_path, monkeypatch):
+    import provenance.addin.core as core
+
+    eng = _engine(Cal(TABLE), tmp_path)
+    seen, real = [], core.run_scan
+
+    def spy(*a, progress=None, **k):
+        def report(done, total):
+            progress(done, total)
+            seen.append(dict(eng.scan_progress()))
+        return real(*a, progress=report, **k)
+
+    monkeypatch.setattr(core, "run_scan", spy)
+    assert eng.scan_progress()["phase"] == "idle"
+    eng.scan(book_docx.read_bytes(), [b.text for b in load(book_docx).blocks if b.part == "body"], "balanced")
+    assert seen and all(s["phase"] == "scoring" for s in seen)
+    assert [s["done"] for s in seen] == list(range(1, len(seen) + 1)) and seen[-1]["total"] == len(seen)
+    done = eng.scan_progress()
+    assert done["phase"] == "done" and done["done"] == done["total"] and done["elapsed"] >= 0

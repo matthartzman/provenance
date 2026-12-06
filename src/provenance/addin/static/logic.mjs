@@ -97,3 +97,38 @@ export const MAX_UPLOAD_BYTES = 75 * 1024 * 1024;  // the service takes 100 MB o
 export function uploadTooLarge(bytes) {
   return bytes > MAX_UPLOAD_BYTES;
 }
+
+// ------------------------------------------------------------------ timers
+
+export function scanEstimate(p) {
+  // From the 300-word stretches scored so far; the rest of a scan (reading, matching) is quick.
+  if (p.phase === "finishing" || p.phase === "done") return { percent: 100, remaining: null };
+  if (!p.total || !p.done) return { percent: 0, remaining: null };
+  return { percent: Math.round((100 * p.done) / p.total), remaining: Math.round((p.elapsed / p.done) * (p.total - p.done)) };
+}
+
+export function rewriteEstimate(p) {
+  if (!p.total) return null;
+  const per = p.seconds_per_paragraph;
+  if (p.ready >= p.total) return { percent: 100, remaining: 0 };
+  if (!per) return { percent: Math.round((100 * p.ready) / p.total), remaining: null };
+  const inHand = p.running_for == null ? 0 : Math.min(p.running_for, 0.95 * per);  // a slow paragraph is never "done" early
+  return { percent: Math.round((100 * (p.ready + inHand / per)) / p.total), remaining: Math.round((p.total - p.ready) * per - inHand) };
+}
+
+export function clockText(seconds) {
+  const s = Math.max(0, Math.round(seconds || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${r}` : `${m}:${r}`;
+}
+
+export function leftText(seconds) {
+  if (seconds == null) return "estimating time left…";
+  if (seconds < 60) return "under a minute left";
+  const mins = Math.round(seconds / 60);
+  return mins < 60 ? `about ${mins} min left` : `about ${Math.floor(mins / 60)} h ${mins % 60} min left`;
+}
+
+export function timerText(label, est, elapsed) {
+  return `${label}: ${est.percent}% · ${clockText(elapsed)} elapsed · ${leftText(est.remaining)}`;
+}

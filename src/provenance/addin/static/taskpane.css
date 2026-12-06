@@ -46,3 +46,5 @@ footer { display: flex; gap: 8px; margin-top: 14px; }
 #settings label.check { display: flex; gap: 6px; align-items: center; }
 #settings input[type=text] { width: 100%; box-sizing: border-box; margin-top: 4px; }
 .waiting { background: #eef4fb; border-left: 3px solid #2b6cb0; padding: 6px 8px; border-radius: 4px; margin: 8px 0; }
+.bar { height: 6px; background: #e6e6e6; border-radius: 3px; margin: 4px 0 8px; overflow: hidden; }
+.bar > div { height: 100%; width: 0; background: #2b6cb0; transition: width 0.8s; }

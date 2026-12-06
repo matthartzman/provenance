@@ -11,6 +11,7 @@ import hashlib
 import json
 import random
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -115,6 +116,11 @@ class RewriteQueue:
         self.lock = threading.Condition()
         self._thread: Optional[threading.Thread] = None
         self._busy = False
+        self.clock = time.monotonic
+        self._batch_start: Optional[float] = None  # when the queue last went from idle to busy
+        self._last_elapsed: Optional[float] = None
+        self._running_start: Optional[float] = None
+        self._per = self._load_timing()  # average seconds per paragraph for this rewriter, kept across sessions
 
     # ------------------------------------------------------------ public
 
@@ -159,10 +165,22 @@ class RewriteQueue:
             active = [j for j in self.jobs.values() if j["group"] != "weak" or j["priority"]]
             return {"ready": sum(j["state"] in ("ready", "unavailable") for j in active), "total": len(active)}
 
+    def timing(self) -> dict:
+        """Seconds since this round of rewriting began, the average seconds per paragraph, and how long the
+        paragraph in hand has been running; None where not known."""
+        with self.lock:
+            now = self.clock()
+            busy = any(j["state"] in ("pending", "running") for j in self.jobs.values())
+            elapsed = now - self._batch_start if busy and self._batch_start is not None else self._last_elapsed
+            running = None if self._running_start is None else now - self._running_start
+            r = lambda x: None if x is None else round(x, 1)
+            return {"elapsed": r(elapsed), "seconds_per_paragraph": r(self._per), "running_for": r(running)}
+
     def set_rewriter(self, factory, rewriter: str) -> None:
         """Switch rewriters: paragraphs not yet done will use the new one."""
         with self.lock:
             self.factory, self.rewriter = factory, rewriter
+            self._per = self._load_timing()
             for j in self.jobs.values():
                 if j["state"] == "unavailable":
                     j["state"] = "pending" if (j["group"] != "weak" or j["priority"]) else "on_request"
@@ -193,6 +211,10 @@ class RewriteQueue:
                 return None
             job = min(pending, key=self._rank)
             job["state"] = "running"
+            now = self.clock()
+            if self._batch_start is None:
+                self._batch_start = now
+            self._running_start = now
             return job
 
     def _loop(self) -> None:
@@ -222,7 +244,27 @@ class RewriteQueue:
         cache.write_text(json.dumps(out), encoding="utf-8")
         return out
 
+    def _timing_file(self) -> Path:
+        return self.cache_dir / "timing.json"
+
+    def _load_timing(self) -> Optional[float]:
+        try:
+            return json.loads(self._timing_file().read_text(encoding="utf-8")).get(self.rewriter)
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def _record_time(self, seconds: float) -> None:
+        self._per = seconds if self._per is None else 0.7 * self._per + 0.3 * seconds
+        try:
+            saved = json.loads(self._timing_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        saved[self.rewriter] = round(self._per, 1)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._timing_file().write_text(json.dumps(saved), encoding="utf-8")
+
     def _do(self, job: dict) -> None:
+        cached = self._cache_file(job["hash"]).exists()
         try:
             cands = self._candidates(job)
             found = [qualify(self.engine, job["texts"], job["pos"], c, job["original"], job["cutoff"]) for c in cands]
@@ -234,3 +276,9 @@ class RewriteQueue:
             update = {"state": "unavailable", "rewrites": [], "reason": f"The rewriter failed: {str(exc)[:160]}"}
         with self.lock:
             job.update(update)
+            now = self.clock()
+            if update["state"] == "ready" and not cached and self._running_start is not None:
+                self._record_time(now - self._running_start)  # only real writing counts toward the average
+            self._running_start = None
+            if not any(j["state"] in ("pending", "running") for j in self.jobs.values()) and self._batch_start is not None:
+                self._last_elapsed, self._batch_start = now - self._batch_start, None
