@@ -1,0 +1,105 @@
+"""Add-in scan core: groups, AI-frequency figures, paragraph mapping and passage rescoring."""
+
+import pytest
+
+from provenance.addin.core import Engine, group_for, map_paragraphs, ranges
+from provenance.docx_io import load
+from provenance.signals.lexicon import load_lexicon
+from test_remediate import FakeScorer, StubModel
+
+
+class Cal(StubModel):
+    """Stub calibration with real cut-offs and an optional AI-frequency table."""
+
+    def __init__(self, ratio=None, p=0.99):
+        super().__init__(load_lexicon().version)
+        self.ai_ratio = ratio or {}
+        self.p = p
+
+    def probability(self, feats):
+        return self.p
+
+    def ratio_for(self, p):
+        if not self.ai_ratio:
+            return None
+        i = max(k for k, s in enumerate(self.ai_ratio["score"]) if s <= p)
+        return self.ai_ratio["ratio"][i], self.ai_ratio["floored"][i]
+
+
+TABLE = {"score": [0.0, 0.4, 0.8, 0.9, 0.95], "ratio": [1.0, 3.0, 8.0, 20.0, 60.0], "floored": [False, False, False, False, True]}
+S = lambda p, flagged, label: {"probability": p, "flagged": flagged, "label": label}
+
+
+def test_groups_follow_the_calibration_cutoffs():
+    cal = Cal()  # strict 0.95, balanced 0.9
+    assert group_for(S(0.97, True, "resembles AI text"), cal, "balanced") == "strong"
+    assert group_for(S(0.92, True, "resembles AI text"), cal, "balanced") == "mild"
+    assert group_for(S(0.50, False, "uncertain"), cal, "balanced") == "weak"
+    assert group_for(S(0.05, False, "likely human"), cal, "balanced") is None
+
+
+def test_group_ranges_come_from_the_table_and_are_empty_without_one():
+    r = ranges(Cal(TABLE), "sensitive")  # strict 0.95 -> 60 (floored), sensitive 0.8 -> 8
+    assert r == {"strong": "over 60×", "mild": "8–60×", "weak": "under 8×"}
+    assert ranges(Cal(), "balanced") == {}
+
+
+def test_mapping_keeps_document_order_for_duplicates():
+    blocks = ["Intro text.", "Key questions", "Body two.", "Key questions"]
+    word = ["Title", "Intro text.", "Key questions", "x", "Body two.", "Key  questions\u00a0"]
+    assert map_paragraphs(blocks, word) == [1, 2, 4, 5]
+
+
+def test_unmatched_paragraphs_are_reported_not_guessed():
+    assert map_paragraphs(["Gone.", "Body two."], ["Other.", "Body two."]) == [None, 1]
+
+
+def _engine(cal, tmp_path):
+    return Engine(cal, FakeScorer(), load_lexicon(), home=tmp_path)
+
+
+def test_scan_returns_strong_passages_with_word_indexes(book_docx, tmp_path):
+    eng = _engine(Cal(TABLE), tmp_path)
+    word = [b.text for b in load(book_docx).blocks if b.part == "body"]
+    out = eng.scan(book_docx.read_bytes(), word, "balanced")
+    assert out["scan_id"] and out["passages"] and not out["unmatched"]
+    p = out["passages"][0]
+    assert p["group"] == "strong" and p["ratio"] == 60.0 and p["ratio_floored"] is True
+    assert p["id"].startswith("P-") and p["tip"] and all(isinstance(x["word_index"], int) for x in p["paragraphs"])
+    assert out["ranges"]["strong"] == "over 60×"
+    assert not list(tmp_path.joinpath("tmp").glob("*.docx"))  # the uploaded copy is deleted
+
+
+def test_old_calibration_shows_no_ratio(book_docx, tmp_path):
+    eng = _engine(Cal(), tmp_path)
+    word = [b.text for b in load(book_docx).blocks if b.part == "body"]
+    out = eng.scan(book_docx.read_bytes(), word, "balanced")
+    assert all(p["ratio"] is None for p in out["passages"]) and out["ranges"] == {}
+
+
+def test_passages_that_cannot_be_found_in_word_are_listed(book_docx, tmp_path):
+    eng = _engine(Cal(), tmp_path)
+    out = eng.scan(book_docx.read_bytes(), ["Nothing here matches."], "balanced")
+    assert out["unmatched"] and all(u["excerpt"] for u in out["unmatched"])
+
+
+def test_passage_score_matches_the_scan_for_unchanged_text(book_docx, tmp_path):
+    import provenance.calibrate as c
+
+    class Real(Cal):  # probability depends on the features, so rescoring is a real check
+        def probability(self, feats):
+            return round(min(0.99, max(0.0, (feats.get("sty:sent_len_mean") or 0) / 40)), 6)
+
+    eng = _engine(Real(), tmp_path)
+    word = [b.text for b in load(book_docx).blocks if b.part == "body"]
+    out = eng.scan(book_docx.read_bytes(), word, "sensitive")
+    stored = eng.scans[out["scan_id"]]
+    row = next(r for r in stored["report"].windows if r.get("score"))
+    texts = [stored["blocks"][i] for i in row["blocks"]]
+    assert eng.passage_score(texts) == pytest.approx(row["score"]["probability"], abs=0.001)
+
+
+def test_only_the_latest_five_scans_are_kept(book_docx, tmp_path):
+    eng = _engine(Cal(), tmp_path)
+    ids = [eng.scan(book_docx.read_bytes(), [], "balanced")["scan_id"] for _ in range(6)]
+    assert ids[0] not in eng.scans and ids[-1] in eng.scans

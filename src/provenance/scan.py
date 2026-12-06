@@ -44,6 +44,19 @@ class ScanReport:
         return path
 
 
+def segment_config_for(model=None, grid_min_words: int = 20, tables: bool = True, include=(), exclude=()) -> SegmentConfig:
+    """The segmentation a scan uses: the window size the calibration was made with, so scores mean what it measured."""
+    ww = model.window_words if model else 150
+    return SegmentConfig(
+        window_words=ww,
+        min_window_words=ww // 2 if model and ww > 150 else 0,  # shorter sections still get scored
+        grid_cell_min_words=grid_min_words,
+        table_passages=tables,
+        include_titles=tuple(include or ()),
+        exclude_titles=tuple(exclude or ()),
+    )
+
+
 def run_scan(
     path: str | Path,
     *,
