@@ -106,6 +106,26 @@ def test_replace_records_ledger_and_returns_new_group(service, book_docx):
     assert replaced[0]["history"][-1]["score_after"] == 0.1
 
 
+def test_replace_reports_progress_on_the_raw_score_when_the_shown_score_cannot_move(service, book_docx):
+    # Near the top the calibration is flat: one paragraph rewritten leaves the passage at 0.99, so say how far it moved
+    base, api, eng, queue, home = service
+    eng.passage_both = lambda texts: (0.99, 5.0 - sum(t == "Short rewrite." for t in texts))
+    eng.logit_at = lambda p: 1.0
+    status, out = _scan(base, book_docx)
+    p = next(x for x in out["passages"] if len(x["paragraphs"]) >= 2)
+    queue.run_pending()
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    status, res = call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": first["hash"],
+                                           "current_text": first["text"], "rewrite_index": 0})
+    assert status == 200 and res["score"] == 0.99 and res["group"] == "strong"
+    assert res["progress"] == 0.25  # raw 5 -> 4, with the cut-off at 1
+    status, res = call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": second["hash"],
+                                           "current_text": second["text"], "rewrite_index": 0})
+    assert res["progress"] == 0.5  # measured from where the passage started, not from the last replace
+    stored = api.engine.scans[out["scan_id"]]["passages"][p["id"]]
+    assert [x.get("replaced", False) for x in stored["paragraphs"][:2]] == [True, True]
+
+
 def test_prioritise_moves_a_weak_paragraph_into_the_queue(service, book_docx):
     base, api, eng, queue, _ = service
     status, out = _scan(base, book_docx)

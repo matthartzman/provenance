@@ -161,3 +161,16 @@ test("only the selected group is underlined; All findings underlines everything"
   assert.equal(underlined("phrases", "phrases"), true);
   assert.equal(underlined("phrases", "weak"), false);
 });
+
+test("after a Replace, say how far the passage moved when the shown score cannot", async () => {
+  const { replacedText, progressLine } = await import("../../src/provenance/addin/static/logic.mjs");
+  assert.equal(replacedText({ score: 0.1, clears: true, progress: 1 }),
+    "Replaced. The passage now scores 0.10, below the cut-off. Recorded in the review log.");
+  assert.equal(replacedText({ score: 0.99, clears: false, progress: 0.25 }, 0.99),
+    "Replaced. The passage has now moved 25% of the way to the cut-off. Its score still shows 0.99: the scale is flat this high, so rewrite another marked paragraph to go further. Recorded in the review log.");
+  assert.equal(replacedText({ score: 0.9, clears: false, progress: 0.4 }, 0.99),
+    "Replaced. The passage has now moved 40% of the way to the cut-off (0.99 to 0.90). Recorded in the review log.");
+  assert.equal(replacedText({ score: 0.7, clears: false, progress: null }), "Replaced. The passage now scores 0.70. Recorded in the review log.");
+  assert.equal(progressLine({ progress: 0.5 }), "Your replacements so far have moved this passage 50% of the way to the cut-off.");
+  assert.equal(progressLine({}), "");
+});

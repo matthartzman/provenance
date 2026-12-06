@@ -1,6 +1,6 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, noRewriteText, phraseLine, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  CARD_TITLE, GROUP_TITLE, noRewriteText, phraseLine, progressLine, replacedText, pinpointSummary, pinpointText, rewriteTimerText, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
   replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, timerText, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
@@ -181,6 +181,7 @@ async function mark(hashes) {
       const { passage } = entry;
       if (!(passage.group in GROUP_TITLE)) continue;
       if (entry.para.key === false) continue;  // part of the passage, but not what drives its score
+      if (entry.para.replaced) continue;  // already swapped for a suggestion: the other marked paragraphs are what is left
       if (!underlined(S.filter, passage.group)) continue;  // only the group button selected is underlined
       const p = await locate(ps.items, entry);
       if (!p) continue;  // its text changed in Word since the scan: no mark rather than a wrong one
@@ -320,7 +321,7 @@ function paragraphNav(passage, hash) {
   const prev = passage.paragraphs[i - 1], next = passage.paragraphs[i + 1];
   return `<div class="detail-actions">
     ${prev ? `<button data-go="${esc(prev.hash)}">Previous paragraph</button>` : ""}
-    <span class="muted">Paragraph ${i + 1} of ${passage.paragraphs.length} in this passage${passage.paragraphs[i]?.key === false ? "" : " (marked)"}</span>
+    <span class="muted">Paragraph ${i + 1} of ${passage.paragraphs.length} in this passage${passage.paragraphs[i]?.replaced ? " (replaced)" : passage.paragraphs[i]?.key === false ? "" : " (marked)"}</span>
     ${next ? `<button data-go="${esc(next.hash)}">Next paragraph</button>` : ""}</div>`;
 }
 
@@ -335,6 +336,8 @@ function renderDetail(hash) {
   let body = "";
   if (passage.group === "cleared") {
     body = `<p>This passage now scores below the cut-off. Lower on this detector only.</p>`;
+  } else if (entry.para.replaced) {
+    body = `<p class="muted">You replaced this paragraph with a suggested rewrite. To lower the passage further, rewrite another marked paragraph.</p>`;
   } else if (!s || s.state === "unknown") {
     body = `<p class="muted">Loading suggestions...</p>`;
   } else if (s.state === "on_request") {
@@ -356,7 +359,8 @@ function renderDetail(hash) {
     <h2>${esc(passage.group === "cleared" ? "Cleared" : GROUP_TITLE[passage.group] + " resemblance to AI text")}</h2>
     <div class="number">${esc(numberLine(passage))}</div>
     ${reason ? `<div class="reason">Why: ${esc(reason)}</div>` : ""}
-    ${passage.group !== "cleared" && pinpointText(entry.para, passage) ? `<div class="reason">${esc(pinpointText(entry.para, passage))}</div>` : ""}
+    ${progressLine(passage) ? `<div class="reason">${esc(progressLine(passage))}</div>` : ""}
+    ${passage.group !== "cleared" && !entry.para.replaced && pinpointText(entry.para, passage) ? `<div class="reason">${esc(pinpointText(entry.para, passage))}</div>` : ""}
     ${paragraphNav(passage, hash)}
     ${body}
     ${passage.tip ? `<div class="tip"><b>Edit it yourself:</b> ${esc(passage.tip)}</div>` : ""}
@@ -416,7 +420,10 @@ async function countBlockers(ctx, p) {
 }
 
 async function afterReplace(hash, entry, res) {
+  const before = entry.passage.score;
   await removeMarks(entry.passage.paragraphs.map((x) => x.hash));
+  entry.para.replaced = true;
+  entry.passage.progress = res.progress;
   S.byHash.delete(hash);
   entry.para.hash = res.new_hash;
   entry.para.text = res.text;
@@ -427,8 +434,7 @@ async function afterReplace(hash, entry, res) {
   if (res.group) await mark(entry.passage.paragraphs.map((x) => x.hash));
   renderAll();
   renderDetail(res.new_hash);
-  detailMessage(res.clears ? `Replaced. The passage now scores ${res.score.toFixed(2)}, below the cut-off. Recorded in the review log.`
-    : `Replaced. The passage now scores ${res.score.toFixed(2)}. Recorded in the review log.`, "muted");
+  detailMessage(replacedText(res, before), "muted");
 }
 
 async function replace(hash, index) {
@@ -555,7 +561,7 @@ function startPolling() {
       S.rw = { p, at: Date.now() };
       renderRewriteTimer();
       // fetch rewrites as they become ready, a few at a time, so the panel has them when a passage is opened
-      const waiting = [...S.byHash.keys()].filter((h) => !S.fetched.has(h) && !S.dismissed.has(h) && S.byHash.get(h).passage.group !== "weak" && S.byHash.get(h).para.key !== false
+      const waiting = [...S.byHash.keys()].filter((h) => !S.fetched.has(h) && !S.dismissed.has(h) && S.byHash.get(h).passage.group !== "weak" && S.byHash.get(h).para.key !== false && !S.byHash.get(h).para.replaced
         && !["unavailable"].includes(S.sugg.get(h)?.state) && !(S.sugg.get(h)?.state === "ready" && !S.sugg.get(h).rewrites.length));
       for (const h of waiting.slice(0, 4)) await refreshSuggestion(h, S.current === h);
       if (p.total && p.ready >= p.total && !waiting.length) { clearInterval(S.polling); clearInterval(S.ticker); }

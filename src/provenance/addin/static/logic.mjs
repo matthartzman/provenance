@@ -187,3 +187,19 @@ export function phraseLine(hit) {
 export function underlined(filter, kind) {
   return filter === "all" || filter === kind;
 }
+
+// What the panel says after a Replace. Near the top the shown score is flat, so say how far the passage moved instead.
+export function replacedText(res, before) {
+  const score = Number(res.score).toFixed(2), was = Number(before).toFixed(2);
+  if (res.clears) return `Replaced. The passage now scores ${score}, below the cut-off. Recorded in the review log.`;
+  if (res.progress != null) {
+    const moved = `Replaced. The passage has now moved ${pct(res.progress)} of the way to the cut-off`;
+    if (was !== score) return `${moved} (${was} to ${score}). Recorded in the review log.`;
+    return `${moved}. Its score still shows ${score}: the scale is flat this high, so rewrite another marked paragraph to go further. Recorded in the review log.`;
+  }
+  return `Replaced. The passage now scores ${score}. Recorded in the review log.`;
+}
+
+export function progressLine(passage) {
+  return passage.progress == null ? "" : `Your replacements so far have moved this passage ${pct(passage.progress)} of the way to the cut-off.`;
+}
