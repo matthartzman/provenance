@@ -468,3 +468,62 @@ test("the pinned status is one short line", () => {
   assert.equal(statusLine(1, 0, "9:00 AM"), "1 passage · scanned 9:00 AM");
   assert.equal(statusLine(0, 0, "9:00 AM"), "Nothing flagged · scanned 9:00 AM");
 });
+
+// ------------------------------------------------------------------ fixes from the whole-branch review
+
+import { navList, canStep, cursorAction, patchState, listFilter } from "../../src/provenance/addin/static/logic.mjs";
+
+test("the passage shown stays in the Next / n-of-N order even when the filter no longer lists it", () => {
+  const ps = [P("a", "strong", [1]), P("b", "mild", [2]), P("c", "weak", [3])];
+  const states = { "a-0": { state: "ready", count: 1 }, "c-0": { state: "ready", count: 2 } };
+  // b was the one shown; its last ready rewrite went in, so Ready to replace drops it
+  const list = navList(ps, { filter: "all", readyOnly: true }, states, new Set(), "b");
+  assert.deepEqual(list.map((p) => p.id), ["a", "b", "c"]);
+  assert.equal(stepIn(list, "b", 1).id, "c");
+  assert.equal(positionText(list, "b"), "2 of 3");
+  // opened from Word while another tab is chosen
+  assert.deepEqual(navList(ps, { filter: "strong" }, {}, new Set(), "c").map((p) => p.id), ["a", "c"]);
+  assert.deepEqual(navList(ps, { filter: "strong" }, {}, new Set(), null).map((p) => p.id), ["a"]);
+});
+
+test("Next is off while a change is being written", () => {
+  const list = [{ id: "a" }, { id: "b" }];
+  assert.equal(canStep(list, "a", 1, false), true);
+  assert.equal(canStep(list, "a", 1, true), false);
+  assert.equal(canStep(list, "b", 1, false), false);
+});
+
+test("a cursor move in the hint's own paragraph keeps the phrase view; another flagged paragraph opens it", () => {
+  const base = { current: "p1", hintHash: "p2" };
+  assert.equal(cursorAction({ ...base, view: "phrase", h: "p2", flagged: true }), "same");
+  assert.equal(cursorAction({ ...base, view: "phrase", h: "p3", flagged: true }), "open");
+  assert.equal(cursorAction({ ...base, view: "phrase", h: "p4", flagged: false }), "away");
+  assert.equal(cursorAction({ ...base, view: "passage", h: "p1", flagged: true }), "same");
+  assert.equal(cursorAction({ ...base, view: "passage", h: "p2", flagged: true }), "open");
+  assert.equal(cursorAction({ ...base, view: "passage", h: "p9", flagged: false }), "away");
+  assert.equal(cursorAction({ ...base, view: "list", h: "p1", flagged: true }), "open");
+});
+
+test("a fresh answer for one paragraph updates its list status", () => {
+  const states = { x: { state: "ready", count: 2, ahead: 0, refused: false }, y: { state: "pending", count: 0 } };
+  const out = patchState(states, "x", { state: "ready", rewrites: [] });
+  assert.deepEqual(out.x, { state: "ready", count: 0, ahead: 0, refused: false });
+  assert.equal(out.y, states.y);
+  assert.deepEqual(patchState({}, "z", { state: "pending", ahead: 3, rewrites: [] }).z, { state: "pending", count: 0, ahead: 3 });
+});
+
+test("moveHash carries the list status too", async () => {
+  const { moveHash } = await import("../../src/provenance/addin/static/logic.mjs");
+  const entry = { para: { hash: "old", text: "a" }, passage: {} };
+  const S = { byHash: new Map([["old", entry]]), annIds: new Map(), hashByAnn: new Map(), sugg: new Map(), fetched: new Set(),
+    dismissed: new Set(), states: { old: { state: "ready", count: 1 } }, current: null };
+  moveHash(S, "old", "new", "b");
+  assert.deepEqual(S.states, { new: { state: "ready", count: 1 } });
+});
+
+test("with nothing to filter, the list goes back to All so it can say Nothing flagged", () => {
+  assert.equal(listFilter("phrases", 0, 0), "all");
+  assert.equal(listFilter("strong", 0, 0), "all");
+  assert.equal(listFilter("phrases", 0, 2), "phrases");
+  assert.equal(listFilter("mild", 3, 0), "mild");
+});

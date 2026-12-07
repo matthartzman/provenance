@@ -18,9 +18,10 @@
 
   <div id="list-head">
     <div class="row"><button id="scan" class="primary">Scan</button><button id="try-again" hidden>Try again</button></div>
-    <div id="summary" class="muted" role="status" aria-live="polite">Not scanned yet.</div>
+    <div id="summary" class="muted">Not scanned yet.</div>
     <div id="scan-bar" class="bar" hidden><div></div></div>
-    <div id="rw-line" aria-live="polite" hidden></div>
+    <div id="rw-line" hidden></div>
+    <div id="announce" class="sr-only" aria-live="polite"></div>
     <div id="rewrite-bar" class="bar" hidden><div></div></div>
     <div id="save-banner" class="warning" role="note" hidden></div>
   </div>
@@ -36,7 +37,7 @@
   <section class="view" id="view-list" aria-labelledby="h-list">
     <h2 id="h-list" tabindex="-1" class="sr-only">Findings</h2>
     <p id="scan-note" class="muted"></p>
-    <p id="welcome" class="muted">Scan this document to find passages that read like AI text. Nothing leaves this PC.</p>
+    <p id="welcome" class="muted">Scan this document to find passages that read like AI text. The scan runs on this PC.</p>
     <div id="filters" hidden>
       <div id="tabs" role="group" aria-label="Show">
         <button class="tab" data-group="all" aria-pressed="true">All <span class="count" id="count-all"></span></button>

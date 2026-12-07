@@ -12,3 +12,15 @@ for (const name of ["taskpane.html", "taskpane.js", "logic.mjs"]) {
     for (const b of BANNED) assert.ok(!text.includes(b), `${name} contains "${b}"`);
   });
 }
+
+test("the welcome line doesn't promise that nothing leaves this PC (rewrites may go to Claude)", () => {
+  const html = readFileSync(new URL("taskpane.html", dir), "utf8");
+  assert.ok(!html.includes("Nothing leaves this PC"));
+});
+
+test("clocks that tick every second are not live regions; one quiet region announces real changes", () => {
+  const html = readFileSync(new URL("taskpane.html", dir), "utf8");
+  const tag = (id) => html.match(new RegExp(`<[^>]*id="${id}"[^>]*>`))?.[0] || "";
+  for (const id of ["rw-line", "summary"]) assert.ok(!/aria-live|role="status"/.test(tag(id)), `#${id} is a live region`);
+  assert.match(tag("announce"), /aria-live="polite"/);
+});

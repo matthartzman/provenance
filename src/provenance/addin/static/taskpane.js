@@ -3,7 +3,7 @@
 import {
   CARD_TITLE, COPY, GROUP_TITLE, MAX_UPLOAD_BYTES, REWRITER_CARDS, alternativeLine, badgeFor, cardKey, colourFor, contextLabel,
   contextWaitText, decisionText, detailsRows, editedVersionOf, groupCounts, isDarkColour, joinSlices, meterModel, moveHash, nearestIndex,
-  nextMarkedParagraph, noRewriteText, opening, paraHash, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
+  navList, canStep, cursorAction, patchState, listFilter, nextMarkedParagraph, noRewriteText, opening, paraHash, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
   replacedText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
   shouldFollow, showingWhere, statusLine, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
   waitingText, wordDiff, wordText,
@@ -100,6 +100,11 @@ function viewMessage(view, text, kind = "muted", extra = "") {
 }
 const clearMessage = (view) => viewMessage(view, "");
 
+/** After an action re-drew the card that held the focused button: focus its one next step, else the view's heading. */
+function settleFocus(view) {
+  ($(`msg-${view}`)?.querySelector(".next-step button") || $(`h-${view}`))?.focus();
+}
+
 function backToList() {
   showView("list", { focus: false });
   renderList();
@@ -110,10 +115,15 @@ function backToList() {
 
 // ------------------------------------------------------------------ the bar on top
 
+/** Screen readers hear real changes only (a step of a scan, "3 of 9 ready", an error), never a clock ticking. */
+function announce(text) {
+  if ($("announce").textContent !== text) $("announce").textContent = text;
+}
+
 function setSummary(text, kind = "muted", html = false) {
   const el = $("summary");
   el.className = kind;
-  if (html) el.innerHTML = text; else el.textContent = text;
+  if (html) el.innerHTML = text; else { el.textContent = text; announce(text); }
 }
 
 function setBar(id, percent) {
@@ -143,7 +153,7 @@ function watchScan() {
   // Polls the service once a second while a scan runs; returns a function that stops it.
   const sentAt = Date.now();
   let stopped = false;
-  const show = ({ head, detail }) => setSummary(`<b>${esc(head)}</b> ${esc(detail)}`, "progress-msg", true);
+  const show = ({ head, detail }) => { setSummary(`<b>${esc(head)}</b> ${esc(detail)}`, "progress-msg", true); announce(head); };
   const tick = async () => {
     let sp = null;
     try { sp = await api("/scan-progress"); } catch { /* the next tick tries again */ }
@@ -173,6 +183,7 @@ function renderRewriteTimer() {
   if (!r) return setBar("rewrite-bar", null);
   el.className = r.done ? "muted" : "progress-msg";
   el.innerHTML = r.done ? esc(r.detail) : `<b>${esc(r.head)}</b> <span class="muted">${esc(r.detail)}</span>`;
+  announce(r.done ? r.detail : r.head);
   setBar("rewrite-bar", done ? null : rewriteEstimate(now).percent);
 }
 
@@ -379,6 +390,7 @@ function renderAll() {
   const c = groupCounts(out.passages, out.tables);
   $("welcome").hidden = true;
   $("filters").hidden = !out.passages.length && !S.phrases.length;   // nothing to filter: just "Nothing flagged"
+  S.filter = listFilter(S.filter, out.passages.length, S.phrases.length);
   $("count-all").textContent = out.passages.length;
   for (const g of ["strong", "mild", "weak"]) $(`count-${g}`).textContent = c[g];
   $("count-phrases").textContent = S.phrases.length;
@@ -408,10 +420,10 @@ function phraseContext(hit) {
 const firstMarked = (p) => p.paragraphs.find((x) => x.key !== false && !x.replaced && !S.dismissed.has(x.hash))
   || p.paragraphs.find((x) => x.key !== false) || p.paragraphs[0];
 const groupName = (p) => (badgeFor(p, {}, new Set()).text === "Clear" ? "Clear" : GROUP_TITLE[p.group] || "Clear");
-const navPassages = () => {
-  const filter = S.filter === "phrases" ? "all" : S.filter;
-  return visiblePassages(S.scan?.passages || [], { filter, readyOnly: S.readyOnly }, S.states, S.dismissed);
-};
+const listOpts = () => ({ filter: S.filter === "phrases" ? "all" : S.filter, readyOnly: S.readyOnly });
+const listPassages = () => visiblePassages(S.scan?.passages || [], listOpts(), S.states, S.dismissed);
+// Next and "n of N" keep the passage on screen in the order even when the filter no longer lists it
+const navPassages = () => navList(S.scan?.passages || [], listOpts(), S.states, S.dismissed, S.byHash.get(S.current)?.passage.id);
 const hintGone = () => new Set([...S.phraseDismissed].filter((k) => !S.phraseDone.has(k)));
 
 function renderList() {
@@ -425,7 +437,7 @@ function renderList() {
     $("items").innerHTML = (dashes ? `<button id="fix-dashes">Fix all ${dashes} em dash${dashes === 1 ? "" : "es"}…</button>` : "")
       + (items || `<p class="muted">${S.scan.phrases_ready === false ? esc(COPY.phrasesNotReady) : "No stock AI phrasing found."}</p>`);
   } else {
-    const list = navPassages();
+    const list = listPassages();
     $("items").innerHTML = list.map((p) => {
       const first = firstMarked(p);
       const b = badgeFor(p, S.states, S.dismissed, S.sendsText);
@@ -448,13 +460,13 @@ function renderNav() {
     const list = navPassages();
     $("pos").textContent = positionText(list, id);
     $("next").textContent = "Next >";
-    $("next").disabled = !stepIn(list, id, 1);
+    $("next").disabled = !canStep(list, id, 1, S.busy);
   } else if (S.view === "phrase" && S.hint != null) {
     const gone = hintGone();
     const ks = S.phrases.map((_, k) => k).filter((k) => !gone.has(k)).map((k) => ({ id: k }));
     $("pos").textContent = positionText(ks, S.hint);
     $("next").textContent = "Next hint >";
-    $("next").disabled = stepHint(S.phrases, S.hint, 1, gone) == null;
+    $("next").disabled = S.busy || stepHint(S.phrases, S.hint, 1, gone) == null;
   }
 }
 
@@ -593,9 +605,11 @@ async function refreshSuggestion(hash, rerender = false) {
     const s = await api(`/suggestions?scan_id=${encodeURIComponent(S.scan.scan_id)}&hash=${encodeURIComponent(hash)}`);
     S.sugg.set(hash, s);
     S.sendsText = !!s.sends_text;
+    S.states = patchState(S.states, hash, s);
   } catch (e) {
     if (e.status === 410) viewMessage(S.view === "phrase" ? "phrase" : "passage", COPY.expired, "error");
   }
+  if (rerender && S.current === hash && S.view === "passage" && S.busy) { scheduleDetailPoll(hash); return; }  // not over a write in flight
   if (rerender && S.current === hash && S.view === "passage") {
     if (cardKey(S.sugg.get(hash)) !== S.cardShown) renderPassage();  // unchanged: leave focus and messages alone
     else scheduleDetailPoll(hash);
@@ -678,6 +692,8 @@ async function replace(hash, index, btn) {
   renderNav();
   renderPassage();
   viewMessage("passage", replacedText(res), "muted", nextStepButton(entry.passage, res.new_hash));
+  settleFocus("passage");
+  refreshStates().catch(() => {});  // the other paragraphs' rewrites were graded again against the new text
 }
 
 async function decide(hash, decision, btn) {
@@ -694,6 +710,7 @@ async function decide(hash, decision, btn) {
     renderPassage();
     const next = stepIn(navPassages(), entry.passage.id, 1);
     viewMessage("passage", decisionText(res.status), "muted", next ? `<div class="next-step"><button class="primary" data-next-passage>Next passage &gt;</button></div>` : "");
+    settleFocus("passage");
   } catch (e) {
     done();
     viewMessage("passage", plainError(e), "error");
@@ -707,6 +724,7 @@ async function dismiss(hash) {
   renderAll();
   viewMessage("passage", "Dismissed for now: its underline is hidden. Nothing is recorded.", "muted",
     ` <button class="link" id="undo-dismiss-msg">Undo</button>${nextStepButton(S.byHash.get(hash).passage, hash)}`);
+  settleFocus("passage");
 }
 
 async function undoDismiss(hash) {
@@ -715,6 +733,7 @@ async function undoDismiss(hash) {
   renderPassage();
   renderAll();
   viewMessage("passage", "Underline back.");
+  settleFocus("passage");
 }
 
 async function askForRewrites() {
@@ -923,6 +942,8 @@ async function useAlternative(k, i, btn) {
     renderNav();
     renderList();
     viewMessage("phrase", `✓ Changed to "${alt.text.trim() || alt.text}" (selected in the document).`, "muted", nextHintButton(k));
+    settleFocus("phrase");
+    refreshStates().catch(() => {});  // the paragraph's passage changed: its rewrites are graded again
   } catch (e) {
     done();
     viewMessage("phrase", plainError(e), "error");
@@ -935,6 +956,7 @@ async function removeHint(k) {
   renderNav();
   $("h-card").innerHTML = `<p class="muted">Mark removed.</p>`;
   viewMessage("phrase", "", "muted", nextHintButton(k));
+  settleFocus("phrase");
 }
 
 async function suggestInContext(k) {
@@ -1016,6 +1038,8 @@ async function useInContext(k, job, i, btn) {
     renderNav();
     renderHint();
     viewMessage("phrase", message, "muted", nextHintButton(k));
+    settleFocus("phrase");
+    refreshStates().catch(() => {});
   } catch (e) {
     done();
     viewMessage("phrase", plainError(e), "error");
@@ -1062,6 +1086,23 @@ async function fixAllDashes(btn) {
 
 // ------------------------------------------------------------------ background refresh
 
+/** Every paragraph's rewrite state in one request; redraws the list (and the nav) only when something changed. */
+async function refreshStates() {
+  if (!S.scan) return;
+  const st = await api(`/suggestion-states?scan_id=${encodeURIComponent(S.scan.scan_id)}`);
+  S.sendsText = !!st.sends_text;
+  const key = JSON.stringify(st.states);
+  if (key === S.statesKey || S.busy) return;  // while a write is in flight the next poll applies it
+  const was = JSON.stringify(S.states[S.current]);
+  S.statesKey = key;
+  S.states = st.states;
+  renderAll();
+  if (S.view === "passage") {
+    renderNav();
+    if (S.current && was !== JSON.stringify(S.states[S.current])) refreshSuggestion(S.current, true);
+  }
+}
+
 function startPolling() {
   clearInterval(S.polling);
   clearInterval(S.ticker);
@@ -1071,19 +1112,7 @@ function startPolling() {
       const p = await api("/progress");
       S.rw = { p, at: Date.now() };
       renderRewriteTimer();
-      const st = await api(`/suggestion-states?scan_id=${encodeURIComponent(S.scan.scan_id)}`);
-      S.sendsText = !!st.sends_text;
-      const key = JSON.stringify(st.states);
-      if (key !== S.statesKey) {
-        const was = JSON.stringify(S.states[S.current]);
-        S.statesKey = key;
-        S.states = st.states;
-        renderAll();
-        if (S.view === "passage") {
-          renderNav();
-          if (S.current && was !== JSON.stringify(S.states[S.current])) refreshSuggestion(S.current, true);
-        }
-      }
+      await refreshStates();
       const working = Object.values(S.states).some((s) => s.state === "pending" || s.state === "running");
       if (!working && (!p.total || p.ready >= p.total)) { clearInterval(S.polling); clearInterval(S.ticker); }
     } catch (e) {
@@ -1177,6 +1206,8 @@ async function saveSettings(body) {
     renderChip();
     $("claude-confirm").hidden = true;
     $("api-key").value = "";
+    S.sendsText = !!s.claude_opt_in;  // the phrase view's "leaves this PC" note and the list badges follow at once
+    if (S.scan) startPolling();       // local rewriting may start now; Claude waits to be asked
     viewMessage("settings", `Saved. Rewrites are written ${s.claude_opt_in ? `by Claude (${s.claude_model}); text leaves this PC` : `on this PC (${s.local_rewriter})`}.`);
     settingsNote(s);
     return true;
@@ -1214,7 +1245,11 @@ function leaveSettings() {
   if (to === "list" || (to === "passage" && !S.current) || (to === "phrase" && S.hint == null)) return backToList();
   showView(to);
   if (to === "passage") { renderNav(); renderPassage(); }
-  if (to === "phrase") { renderNav(); renderHint(); }
+  if (to === "phrase") {
+    renderNav();
+    renderHint();
+    if (S.contextJobs.has(S.hint)) pollVersions(S.hint, S.contextJobs.get(S.hint));  // versions being written or ready stay
+  }
 }
 
 function onSettingsChange(ev) {
@@ -1351,20 +1386,23 @@ async function onSelectionChanged() {
     });
   } catch { return; }  // a place Word cannot report
   const h = await paraHash(text);
-  if (S.byHash.has(h) && !S.dismissed.has(h)) {
-    if (S.view === "passage" && h === S.current) {
-      if (S.stale || S.edited) { S.stale = S.edited = false; renderPassage(); }
-      return;
-    }
+  const action = cursorAction({ view: S.view, h, current: S.current, hintHash: S.phrases[S.hint]?.hash,
+    flagged: S.byHash.has(h) && !S.dismissed.has(h) });
+  if (action === "same") {  // still in what the pane shows (a phrase hint's own paragraph counts, even when flagged)
+    if (S.view === "passage" && (S.stale || S.edited)) { S.stale = S.edited = false; renderPassage(); }
+    if (S.view === "phrase" && S.stale) { S.stale = false; renderHintShowing(); }
+    return;
+  }
+  if (action === "open") {
     if (shouldFollow({ view: S.view, busy: S.busy, cause: "cursor" })) await openPassage(h);
     return;
   }
   if (S.view === "passage" && S.current) {
     const edited = editedVersionOf(S.byHash.get(S.current)?.para.text, wordText(text));
     if (edited !== S.edited || S.stale !== !edited) { S.edited = edited; S.stale = !edited; renderPassage(); }
-  } else if (S.view === "phrase" && S.hint != null) {
-    const stale = h !== S.phrases[S.hint]?.hash;
-    if (stale !== S.stale) { S.stale = stale; renderHintShowing(); }
+  } else if (S.view === "phrase" && S.hint != null && !S.stale) {
+    S.stale = true;
+    renderHintShowing();
   }
 }
 

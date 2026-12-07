@@ -304,6 +304,7 @@ export function moveHash(S, old, neu, text) {
   for (const m of [S.annIds, S.sugg]) if (m.has(old)) { m.set(neu, m.get(old)); m.delete(old); }
   for (const [id, h] of S.hashByAnn) if (h === old) S.hashByAnn.set(id, neu);
   for (const s of [S.fetched, S.dismissed]) if (s.delete(old)) s.add(neu);
+  if (S.states && old in S.states) { S.states[neu] = S.states[old]; delete S.states[old]; }
   if (S.current === old) S.current = neu;
   return entry;
 }
@@ -334,6 +335,31 @@ export function visiblePassages(passages, { filter = "all", readyOnly = false } 
     && (!readyOnly || readyToReplace(p, states, dismissed)));
 }
 
+/** The Next / n-of-N order: what the filter shows, plus the passage on screen at its page position even when the
+ * filter no longer lists it (its last ready rewrite went in, or Word opened it from another tab). */
+export function navList(passages, opts, states, dismissed, currentId) {
+  const shown = new Set(visiblePassages(passages, opts, states, dismissed).map((p) => p.id));
+  return pageOrder(passages).filter((p) => shown.has(p.id) || (currentId != null && p.id === currentId));
+}
+
+/** Next and Previous wait while the pane is writing a change into the document. */
+export function canStep(list, id, dir, busy) {
+  return !busy && stepIn(list, id, dir) != null;
+}
+
+/** The list status of one paragraph, from a fresh /suggestions answer for it. */
+export function patchState(states, hash, s) {
+  const was = states[hash] || {};
+  const now = { ...was, state: s.state, count: (s.rewrites || []).length };
+  if (s.ahead != null) now.ahead = s.ahead;
+  return { ...states, [hash]: now };
+}
+
+/** With nothing flagged and no phrase hints the tabs hide, so the list goes back to All. */
+export function listFilter(filter, passages, phrases) {
+  return passages || phrases ? filter : "all";
+}
+
 export function stepIn(list, id, dir) {
   const i = list.findIndex((x) => x.id === id);
   return i < 0 ? null : list[i + dir] ?? null;
@@ -356,6 +382,14 @@ export function stepHint(phrases, k, dir, gone = new Set()) {
 
 /** Whether a Word event moves the pane: never in the middle of a change; an underline click always; a cursor move only
  * while reading (List, Passage, Phrase), so Settings and the em-dash preview keep what the author was doing. */
+/** What a cursor move in Word does to the view: "same" (still in what is shown: the passage's paragraph, or the
+ * paragraph holding the hint), "open" (another flagged paragraph), or "away" (somewhere unflagged). */
+export function cursorAction({ view, h, current, hintHash, flagged }) {
+  if (view === "passage" && h === current) return "same";
+  if (view === "phrase" && h === hintHash) return "same";
+  return flagged ? "open" : "away";
+}
+
 export function shouldFollow({ view, busy, cause }) {
   if (busy) return false;
   if (cause === "click") return true;
