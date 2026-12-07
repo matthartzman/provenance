@@ -289,3 +289,19 @@ export function usageLine(u) {
   const n = (x) => Number(x || 0).toLocaleString("en-US");
   return `Claude so far: ${u.requests} request(s), ${n(u.input_tokens)} tokens sent, ${n(u.output_tokens)} written back (counted on this PC, for estimating the cost).`;
 }
+
+// A listed word swap changed a paragraph's text: its passage entry, underlines, suggestions and place in the panel follow
+// it to the new hash, so Replace still finds it. Returns the entry, or null for a paragraph outside every passage.
+export function moveHash(S, old, neu, text) {
+  const entry = S.byHash.get(old);
+  if (!entry) return null;
+  S.byHash.delete(old);
+  entry.para.hash = neu;
+  entry.para.text = text;
+  S.byHash.set(neu, entry);
+  for (const m of [S.annIds, S.sugg]) if (m.has(old)) { m.set(neu, m.get(old)); m.delete(old); }
+  for (const [id, h] of S.hashByAnn) if (h === old) S.hashByAnn.set(id, neu);
+  for (const s of [S.fetched, S.dismissed]) if (s.delete(old)) s.add(neu);
+  if (S.current === old) S.current = neu;
+  return entry;
+}
