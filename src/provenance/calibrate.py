@@ -228,6 +228,7 @@ class CalibratedModel:
     thresholds: dict = field(default_factory=dict)  # strict / balanced / sensitive
     ai_ratio: dict = field(default_factory=dict)  # score -> how much more common that score is in AI text (ai_ratio_table)
     ai_files: list = field(default_factory=list)  # the AI sample files it was built from (names only), for recalibrate
+    weighting: str = "generator"  # how AI generators were balanced in fitting (generator_weights); older files: generator
 
     def ratio_for(self, p: float) -> Optional[tuple[float, bool]]:
         """How many times more common a score of at least ``p`` is in AI text than in your own writing.
@@ -334,11 +335,22 @@ def _matrix(rows, names, impute=None):
     return np.where(np.isnan(X), impute, X), impute
 
 
-def generator_weights(y, models) -> np.ndarray:
+def family_of(model: str) -> str:
+    """Who made a generator: the hosted assistants by maker, every model run locally as one family."""
+    m = (model or "").lower()
+    for family, marks in (("claude", ("claude",)), ("openai", ("chatgpt", "gpt", "openai")), ("google", ("gemini",)),
+                          ("perplexity", ("perplexity",))):
+        if any(x in m for x in marks):
+            return family
+    return "local"
+
+
+def generator_weights(y, models, by: str = "generator") -> np.ndarray:
     """Weights that let every AI generator count equally, however many windows it has.
 
     Without this, the many windows from small local models drown out the few from ChatGPT, Claude or Gemini.
-    AI windows share the same total weight as before; human windows stay at 1.
+    ``by="family"``: every maker counts equally instead, its models sharing its part equally, so three Claude models do
+    not outweigh ChatGPT three to one. AI windows share the same total weight as before; human windows stay at 1.
     """
     w = np.ones(len(y))
     if models is None:
@@ -348,16 +360,20 @@ def generator_weights(y, models) -> np.ndarray:
     counts = Counter(names)
     if len(counts) < 2:
         return w
-    raw = np.array([1.0 / counts[n] for n in names])
+    if by == "family":
+        per_family = Counter(family_of(n) for n in counts)  # how many models each family has
+        raw = np.array([1.0 / (per_family[family_of(n)] * counts[n]) for n in names])
+    else:
+        raw = np.array([1.0 / counts[n] for n in names])
     w[pos] = raw * (pos.sum() / raw.sum())
     return w
 
 
-def _fit(X, y, models=None):
+def _fit(X, y, models=None, by: str = "generator"):
     mean, scale = X.mean(axis=0), X.std(axis=0)
     scale = np.where(scale < 1e-9, 1.0, scale)
     lr = LogisticRegression(C=0.5, class_weight="balanced", max_iter=2000)
-    lr.fit((X - mean) / scale, y, sample_weight=generator_weights(y, models))
+    lr.fit((X - mean) / scale, y, sample_weight=generator_weights(y, models, by))
     return mean, scale, lr
 
 
@@ -492,11 +508,15 @@ def held_out_summary(oof, fold, k, y, strata, own_mask, models, levels, stay: fl
 
 def fit_and_evaluate(
     rows: list[Row], surprisal_model: Optional[str], lexicon_version: int, folds: int = 5, seed: int = 0, stay: float = 0.8,
-    window_words: int = 150, baseline_files: Optional[set] = None,
+    window_words: int = 150, baseline_files: Optional[set] = None, weighting: str = "generator",
+    baseline_weighting: Optional[str] = None,
 ) -> CalibratedModel:
     """``baseline_files``: the AI files the installed calibration was built from. Then a second model is trained on the
     same folds from only those windows (and the same human ones) and both are scored on the same held-out windows, so
-    ``metrics["paired"]`` compares them on equal terms: the old figures were measured on a different, easier set."""
+    ``metrics["paired"]`` compares them on equal terms: the old figures were measured on a different, easier set.
+    ``weighting``: how AI generators are balanced (see ``generator_weights``); the installed side is fitted with
+    ``baseline_weighting``, the way the installed calibration was (the same as ``weighting`` when not given)."""
+    baseline_weighting = baseline_weighting or weighting
     trained = [r for r in rows if r.label is not None]
     y = np.array([r.label for r in trained])
     if (y == 0).sum() < MIN_HUMAN or (y == 1).sum() < MIN_AI:
@@ -519,12 +539,12 @@ def fit_and_evaluate(
         [r.label == 0 or (bool(r.files) and set(r.files) <= baseline_files) for r in trained])
     oof_base = np.zeros(len(y))
     for fi, (tr, te) in enumerate(StratifiedGroupKFold(n_splits=k, shuffle=True, random_state=seed).split(X, y, groups)):
-        mean, scale, lr = _fit(X[tr], y[tr], models[tr])
+        mean, scale, lr = _fit(X[tr], y[tr], models[tr], weighting)
         oof[te] = lr.decision_function((X[te] - mean) / scale)
         fold[te] = fi
         if base_ok is not None:
             b = tr[base_ok[tr]]
-            mean, scale, lr = _fit(X[b], y[b], models[b])
+            mean, scale, lr = _fit(X[b], y[b], models[b], baseline_weighting)
             oof_base[te] = lr.decision_function((X[te] - mean) / scale)
     iso = _calibration_curve(oof, y)
     p = _calibrate(iso, oof)  # used only to set the deployed threshold
@@ -580,7 +600,7 @@ def fit_and_evaluate(
             fpr[label] = {"windows": int(m.sum()), "flagged": flagged, "rate": float(flagged / m.sum()), "upper95": wilson_upper(flagged, int(m.sum()))}
     metrics["false_flags"] = fpr
     ai_levels = {lv: np.array([r.edit_level == lv for r in trained]) & (y == 1) for lv in ("unedited", "light")}
-    final_mean, final_scale, final_lr = _fit(X, y, models)
+    final_mean, final_scale, final_lr = _fit(X, y, models, weighting)
     metrics["modes"] = {
         name: {
             "threshold": thresholds[name],
@@ -638,7 +658,7 @@ def fit_and_evaluate(
         held = np.array([r.model == gen for r in trained]) & (y == 1)
         if held.sum() < 3 or (held.sum() == (y == 1).sum()):
             continue
-        mean, scale, lr = _fit(X[~held], y[~held], models[~held])
+        mean, scale, lr = _fit(X[~held], y[~held], models[~held], weighting)
         s_gen = lr.decision_function((X[held] - mean) / scale)
         lomo[gen] = float(roc_auc_score(np.r_[np.zeros(int((y == 0).sum())), np.ones(int(held.sum()))], np.r_[oof[y == 0], s_gen]))
     if lomo:
@@ -746,6 +766,7 @@ def fit_and_evaluate(
         counts=dict(counts),
         created=datetime.now().isoformat(timespec="seconds"),
         ai_files=sorted({f for r in trained if r.label == 1 for f in r.files}),
+        weighting=weighting,
     )
     cal.held_out = held_out  # not a dataclass field: it holds text snippets, so it is never saved with the model
     return cal
