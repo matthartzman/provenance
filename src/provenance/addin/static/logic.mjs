@@ -327,3 +327,57 @@ export function moveHash(S, old, neu, text) {
   if (S.current === old) S.current = neu;
   return entry;
 }
+
+// ------------------------------------------------------------------ page order and navigation
+
+const firstIndex = (p) => {
+  const at = p.paragraphs.map((x) => x.word_index).filter((i) => i != null);
+  return at.length ? Math.min(...at) : Infinity;
+};
+
+/** Passages in the order they appear on the page (the author reads in Word); ones not found in Word go last. */
+export function pageOrder(passages) {
+  return [...passages].sort((a, b) => (firstIndex(a) - firstIndex(b)) || ((a.window ?? 0) - (b.window ?? 0)));
+}
+
+/** A marked paragraph still waiting for the author: drives the score, not replaced, not dismissed. */
+const live = (para, dismissed) => para.key !== false && !para.replaced && !dismissed.has(para.hash);
+
+/** Some paragraph of this passage has rewrites ready to put in. */
+export function readyToReplace(passage, states, dismissed) {
+  return passage.paragraphs.some((x) => live(x, dismissed) && states[x.hash]?.state === "ready" && (states[x.hash].count || 0) > 0);
+}
+
+/** What a tab (and the Ready-to-replace tick) shows, in page order. */
+export function visiblePassages(passages, { filter = "all", readyOnly = false } = {}, states = {}, dismissed = new Set()) {
+  return pageOrder(passages).filter((p) => (filter === "all" || p.group === filter || p.first_group === filter)
+    && (!readyOnly || readyToReplace(p, states, dismissed)));
+}
+
+export function stepIn(list, id, dir) {
+  const i = list.findIndex((x) => x.id === id);
+  return i < 0 ? null : list[i + dir] ?? null;
+}
+
+export function positionText(list, id) {
+  const i = list.findIndex((x) => x.id === id);
+  return i < 0 ? "" : `${i + 1} of ${list.length}`;
+}
+
+export function nextMarkedParagraph(passage, hash, dismissed = new Set()) {
+  const i = passage.paragraphs.findIndex((x) => x.hash === hash);
+  return passage.paragraphs.slice(i + 1).find((x) => live(x, dismissed))?.hash ?? null;
+}
+
+export function stepHint(phrases, k, dir, gone = new Set()) {
+  for (let i = k + dir; i >= 0 && i < phrases.length; i += dir) if (!gone.has(i)) return i;
+  return null;
+}
+
+/** Whether a Word event moves the pane: never in the middle of a change; an underline click always; a cursor move only
+ * while reading (List, Passage, Phrase), so Settings and the em-dash preview keep what the author was doing. */
+export function shouldFollow({ view, busy, cause }) {
+  if (busy) return false;
+  if (cause === "click") return true;
+  return ["list", "passage", "phrase"].includes(view);
+}
