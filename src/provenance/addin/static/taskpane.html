@@ -8,64 +8,78 @@
 <link rel="stylesheet" href="taskpane.css">
 </head>
 <body>
-<header>
-  <h1>AI text review</h1>
-  <div class="row">
-    <button id="scan" class="primary">Scan</button>
-    <select id="sensitivity" title="How many of your own passages may be flagged by mistake">
-      <option value="strict">Strict (about 1 in 100 of yours)</option>
-      <option value="balanced" selected>Balanced (about 3 in 100)</option>
-      <option value="sensitive">Sensitive (about 5 in 100)</option>
-    </select>
+<!-- One view fills the pane at a time: the list, a passage, a phrase hint, the em-dash preview, or Settings.
+     The bar on top stays put; it always says where rewrites are written. -->
+<header id="bar">
+  <div class="bar-row">
+    <button id="chip" class="chip" title="Where rewrites are written. Opens Settings.">Rewrites: on this PC</button>
+    <button id="gear" class="icon" aria-label="Settings" title="Settings">&#9881;</button>
   </div>
-  <div id="status" class="muted" role="status" aria-live="polite">Not scanned yet.</div>
-  <div id="scan-bar" class="bar" hidden><div></div></div>
-  <div id="progress" hidden></div>
-  <div id="rewrite-bar" class="bar" hidden><div></div></div>
-  <div id="progress-hint" class="muted" hidden></div>
+
+  <div id="list-head">
+    <div class="row"><button id="scan" class="primary">Scan</button><button id="try-again" hidden>Try again</button></div>
+    <div id="summary" class="muted" role="status" aria-live="polite">Not scanned yet.</div>
+    <div id="scan-bar" class="bar" hidden><div></div></div>
+    <div id="rw-line" aria-live="polite" hidden></div>
+    <div id="rewrite-bar" class="bar" hidden><div></div></div>
+    <div id="save-banner" class="warning" role="note" hidden></div>
+  </div>
+
+  <nav id="nav" aria-label="Move between findings" hidden>
+    <button id="back">&lt; Back to list</button>
+    <span id="pos"></span>
+    <button id="next">Next &gt;</button>
+  </nav>
 </header>
 
-<section id="groups" hidden>
-  <button class="group" data-group="all"><span class="name">All findings</span><span class="count" id="count-all"></span></button>
-  <button class="group strong" data-group="strong"><span class="name">Strong</span><span class="range" id="range-strong"></span><span class="count" id="count-strong"></span></button>
-  <button class="group mild" data-group="mild"><span class="name">Mild</span><span class="range" id="range-mild"></span><span class="count" id="count-mild"></span></button>
-  <button class="group weak" data-group="weak"><span class="name">Weak</span><span class="range" id="range-weak"></span><span class="count" id="count-weak"></span></button>
-  <button class="group phrases" data-group="phrases"><span class="name">Phrasing common in AI text</span><span class="count" id="count-phrases"></span></button>
-  <div id="tables" class="muted"></div>
-  <div class="muted">A passage is about 300 words that reads like AI text. Within it, the marked paragraphs are the ones
-    driving its score; those get suggested rewrites.</div>
-</section>
-
-<section id="detail" hidden></section>
-
-<section id="list"></section>
-<div id="pop" class="pop" hidden></div>
-
-<section id="unmatched" class="muted" hidden></section>
-
-<footer>
-  <button id="clear">Clear marks</button>
-  <button id="settings-toggle">Settings</button>
-</footer>
-
-<section id="settings" hidden>
-  <label>Rewriter
-    <select id="rewriter"></select>
-  </label>
-  <div id="models-msg" class="muted"></div>
-  <div id="claude-confirm" class="confirm" hidden>
-    <p class="warning" id="claude-notice"></p>
-    <label class="check"><input id="claude-excerpts" type="checkbox"> Also send my style excerpts (closer to my voice)</label>
-    <div id="key-entry">
-      <label>Anthropic API key <input id="api-key" type="password" autocomplete="off" spellcheck="false"></label>
-      <div class="muted" id="key-note"></div>
+<main>
+  <section class="view" id="view-list" aria-labelledby="h-list">
+    <h2 id="h-list" tabindex="-1" class="sr-only">Findings</h2>
+    <p id="scan-note" class="muted"></p>
+    <p id="welcome" class="muted">Scan this document to find passages that read like AI text. Nothing leaves this PC.</p>
+    <div id="filters" hidden>
+      <div id="tabs" role="group" aria-label="Show">
+        <button class="tab" data-group="all" aria-pressed="true">All <span class="count" id="count-all"></span></button>
+        <button class="tab strong" data-group="strong" aria-pressed="false"><span class="dot" aria-hidden="true"></span>Strong <span class="count" id="count-strong"></span></button>
+        <button class="tab mild" data-group="mild" aria-pressed="false"><span class="dot" aria-hidden="true"></span>Mild <span class="count" id="count-mild"></span></button>
+        <button class="tab weak" data-group="weak" aria-pressed="false"><span class="dot" aria-hidden="true"></span>Weak <span class="count" id="count-weak"></span></button>
+        <button class="tab phrases" data-group="phrases" aria-pressed="false"><span class="dot" aria-hidden="true"></span>Phrases <span class="count" id="count-phrases"></span></button>
+      </div>
+      <label class="check" id="ready-label"><input type="checkbox" id="ready-only">Ready to replace (<span id="ready-count">0</span>)</label>
     </div>
-    <div id="key-saved" class="muted" hidden>Using your saved key ending <b id="key-hint"></b>. <button id="key-change">Change key</button></div>
-    <div class="row"><button id="claude-yes" class="primary">I understand, use Claude</button><button id="claude-no">Cancel</button></div>
-  </div>
-  <label class="check"><input id="include-undated" type="checkbox"> Also use my undated long documents as style examples</label>
-  <div id="settings-msg" class="muted"></div>
-</section>
+    <div id="items"></div>
+    <div id="list-notes" class="muted"></div>
+    <div class="msg" id="msg-list" aria-live="polite"></div>
+  </section>
+
+  <section class="view" id="view-passage" aria-labelledby="h-passage" hidden>
+    <div id="p-showing" class="showing"></div>
+    <h2 id="h-passage" tabindex="-1"></h2>
+    <div id="p-card"></div>
+    <div class="msg" id="msg-passage" aria-live="polite"></div>
+  </section>
+
+  <section class="view" id="view-phrase" aria-labelledby="h-phrase" hidden>
+    <div id="h-showing" class="showing"></div>
+    <h2 id="h-phrase" tabindex="-1">Phrasing common in AI text</h2>
+    <div id="h-card"></div>
+    <div class="msg" id="msg-phrase" aria-live="polite"></div>
+  </section>
+
+  <section class="view" id="view-dashes" aria-labelledby="h-dashes" hidden>
+    <button class="back" data-back>&lt; Back to list</button>
+    <h2 id="h-dashes" tabindex="-1">Fix em dashes</h2>
+    <div id="d-card"></div>
+    <div class="msg" id="msg-dashes" aria-live="polite"></div>
+  </section>
+
+  <section class="view" id="view-settings" aria-labelledby="h-settings" hidden>
+    <button class="back" id="settings-back">&lt; Back</button>
+    <h2 id="h-settings" tabindex="-1">Settings</h2>
+    <div id="s-card"></div>
+    <div class="msg" id="msg-settings" aria-live="polite"></div>
+  </section>
+</main>
 
 <script type="module" src="taskpane.js"></script>
 </body>

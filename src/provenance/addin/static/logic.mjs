@@ -507,3 +507,35 @@ export const COPY = {
   dashSummary: (n) => (n === 1 ? "1 change, to the punctuation its sentence needs." : `${n} changes, each to the punctuation its sentence needs.`),
   dashDone: (changed, missed) => `Changed ${changed}.${missed ? ` ${missed} could not be found (their paragraphs changed); Rescan.` : ""} Use Undo in Word to reverse.`,
 };
+
+// ------------------------------------------------------------------ Word's theme, and edits in Word
+
+/** Whether Word's body background is dark; null when the colour cannot be read (then the system setting decides). */
+export function isDarkColour(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex ?? "").trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  const lum = (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+  return lum < 0.4;
+}
+
+/** The cursor's paragraph is the shown paragraph with the author's edits in it (same opening or same ending), rather than
+ * some other paragraph. Word gives no stable id for a paragraph across edits, so this is judged from the text. */
+export function editedVersionOf(was, now) {
+  const a = normalise(was), b = normalise(now);
+  if (!a || !b || a === b) return false;
+  const need = Math.min(20, Math.floor(a.length / 2));
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (suf < a.length && suf < b.length && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  return pre >= need || suf >= need;
+}
+
+/** The one line pinned at the top of the list after a scan. */
+export function statusLine(passages, hints, when) {
+  const bits = [];
+  if (passages) bits.push(`${passages} passage${passages === 1 ? "" : "s"}`);
+  if (hints) bits.push(`${hints} phrase hint${hints === 1 ? "" : "s"}`);
+  return `${bits.length ? bits.join(" · ") : "Nothing flagged"} · scanned ${when}`;
+}
