@@ -220,6 +220,7 @@ class CalibratedModel:
     window_words: int = 150
     thresholds: dict = field(default_factory=dict)  # strict / balanced / sensitive
     ai_ratio: dict = field(default_factory=dict)  # score -> how much more common that score is in AI text (ai_ratio_table)
+    ai_files: list = field(default_factory=list)  # the AI sample files it was built from (names only), for recalibrate
 
     def ratio_for(self, p: float) -> Optional[tuple[float, bool]]:
         """How many times more common a score of at least ``p`` is in AI text than in your own writing.
@@ -307,6 +308,7 @@ class Row:
     register: str = ""
     role: str = ""  # "test": your own text of uncertain origin; scored and reported, never trained on
     snippet: str = ""  # first characters of the window, for the local held-out report only; never saved in the model
+    files: tuple = ()  # the calibration files an AI window came from (names only), for comparing calibrations fairly
 
 
 def _names(rows: Sequence[Row]) -> list[str]:
@@ -431,7 +433,8 @@ def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = 
                     cache.save()  # an interrupted run keeps what it has scored
         level = s.meta.get("edit_level", "") if kind == "ai" else ""
         label = None if kind == "test" else (0 if kind != "ai" else (1 if level in ("unedited", "light") else None))
-        rows.append(Row(s.stratum, s.source_id, label, level, s.meta.get("model", "") if kind == "ai" else "", feats, s.meta.get("register", "") if kind == "ai" else "", "test" if kind == "test" else "", " ".join(s.text.split())[:160]))
+        rows.append(Row(s.stratum, s.source_id, label, level, s.meta.get("model", "") if kind == "ai" else "", feats, s.meta.get("register", "") if kind == "ai" else "", "test" if kind == "test" else "", " ".join(s.text.split())[:160],
+                        tuple(s.meta.get("files", ())) if kind == "ai" else ()))
         if progress:
             progress(i + 1, len(todo))
     if cache:
@@ -439,10 +442,52 @@ def build_rows(own, other, ai, scorer, lexicon, cache: Optional[FeatureCache] = 
     return rows
 
 
+def held_out_summary(oof, fold, k, y, strata, own_mask, models, levels, stay: float = 0.8, seed: int = 0) -> dict:
+    """The figures a calibration is judged on, from held-out scores on given folds, in the shape of
+    ``recalibrate.summary``. Two calibrations scored on the same folds can then be compared on the same windows."""
+    p = _calibrate(_calibration_curve(oof, y), oof)
+    p_cf = np.zeros(len(y))
+    for fi in range(k):
+        te = fold == fi
+        p_cf[te] = _calibrate(_calibration_curve(oof[~te], y[~te]), oof[te])
+    own_p = np.sort(p[own_mask])[::-1]
+    threshold = max(float(own_p[int(TARGET_FPR * len(own_p))]), MIN_THRESHOLD)
+
+    def flags(rate: float) -> np.ndarray:
+        fl = np.zeros(len(y), dtype=bool)
+        for fi in range(k):
+            te, rest = fold == fi, own_mask & (fold != fi)
+            if rest.sum() >= 10:
+                srt = np.sort(p_cf[rest])[::-1]
+                t_f = max(float(srt[int(rate * len(srt))]), MIN_THRESHOLD)
+            else:
+                t_f = max(float(own_p[int(rate * len(own_p))]), MIN_THRESHOLD)
+            fl[te] = p_cf[te] > t_f
+        return fl
+
+    flag_cf, modes = flags(TARGET_FPR), {name: flags(rate) for name, rate in MODES.items()}
+    own_rates = [float(flag_cf[m].mean()) for m in ((strata == "A") & (y == 0), (strata == "B") & (y == 0), own_mask) if m.sum()]
+    bal, ai = modes["balanced"], y == 1
+    rb = {lv: float(bal[m].mean()) for lv, m in levels.items() if m.any()}
+    ece = expected_calibration_error(p_cf, y)
+    sm_f1 = splice_f1(p_cf[own_mask], p_cf[ai], threshold, stay, seed=seed)[1]
+    gates = {G_OWN: bool(all(r <= TARGET_FPR for r in own_rates)) if own_rates else None,
+             G_UNEDITED: bool(rb["unedited"] >= 0.85) if "unedited" in rb else None,
+             G_LIGHT: bool(rb["light"] >= 0.60) if "light" in rb else None,
+             G_SPLICE: bool(sm_f1 >= 0.80), G_ECE: bool(ece <= 0.05)}
+    return {"gates": gates, "passed": sum(v is True for v in gates.values()), "total": sum(v is not None for v in gates.values()),
+            "recall": rb.get("unedited"), "recall_strict": float(modes["strict"][ai].mean()),
+            "own_strict": float(modes["strict"][own_mask].mean()), "ece": ece, "splice_f1": sm_f1, "ai_windows": int(ai.sum()),
+            "by_source": {n: float(bal[(models == n) & ai].mean()) for n in sorted({x for x in models[ai] if x})}}
+
+
 def fit_and_evaluate(
     rows: list[Row], surprisal_model: Optional[str], lexicon_version: int, folds: int = 5, seed: int = 0, stay: float = 0.8,
-    window_words: int = 150,
+    window_words: int = 150, baseline_files: Optional[set] = None,
 ) -> CalibratedModel:
+    """``baseline_files``: the AI files the installed calibration was built from. Then a second model is trained on the
+    same folds from only those windows (and the same human ones) and both are scored on the same held-out windows, so
+    ``metrics["paired"]`` compares them on equal terms: the old figures were measured on a different, easier set."""
     trained = [r for r in rows if r.label is not None]
     y = np.array([r.label for r in trained])
     if (y == 0).sum() < MIN_HUMAN or (y == 1).sum() < MIN_AI:
@@ -461,10 +506,17 @@ def fit_and_evaluate(
 
     oof = np.zeros(len(y))
     fold = np.zeros(len(y), dtype=int)
+    base_ok = None if baseline_files is None else np.array(
+        [r.label == 0 or (bool(r.files) and set(r.files) <= baseline_files) for r in trained])
+    oof_base = np.zeros(len(y))
     for fi, (tr, te) in enumerate(StratifiedGroupKFold(n_splits=k, shuffle=True, random_state=seed).split(X, y, groups)):
         mean, scale, lr = _fit(X[tr], y[tr], models[tr])
         oof[te] = lr.decision_function((X[te] - mean) / scale)
         fold[te] = fi
+        if base_ok is not None:
+            b = tr[base_ok[tr]]
+            mean, scale, lr = _fit(X[b], y[b], models[b])
+            oof_base[te] = lr.decision_function((X[te] - mean) / scale)
     iso = _calibration_curve(oof, y)
     p = _calibrate(iso, oof)  # used only to set the deployed threshold
     # Honest evaluation: each fold's probabilities come from a calibration fitted on the OTHER folds.
@@ -625,6 +677,12 @@ def fit_and_evaluate(
             }
         }
 
+    if base_ok is not None:
+        args = (fold, k, y, strata, own_mask, models, ai_levels)
+        installed = held_out_summary(oof_base, *args, stay=stay, seed=seed)
+        installed["ai_windows"] = int((base_ok & (y == 1)).sum())
+        metrics["paired"] = {"candidate": held_out_summary(oof, *args, stay=stay, seed=seed), "installed": installed}
+
     gates: dict[str, Optional[bool]] = {}
     own_ok = [fpr[x]["rate"] <= TARGET_FPR for x in ("A", "B", "own") if x in fpr]
     gates[G_OWN] = bool(all(own_ok)) if own_ok else None
@@ -678,6 +736,7 @@ def fit_and_evaluate(
         gates=gates,
         counts=dict(counts),
         created=datetime.now().isoformat(timespec="seconds"),
+        ai_files=sorted({f for r in trained if r.label == 1 for f in r.files}),
     )
     cal.held_out = held_out  # not a dataclass field: it holds text snippets, so it is never saved with the model
     return cal

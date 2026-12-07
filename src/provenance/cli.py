@@ -308,7 +308,8 @@ def recalibrate(
     try:
         calibrate(sources=sources, model=current.get("surprisal_model") or "Qwen/Qwen2.5-0.5B", no_model=False,
                   out=candidate, cache=installed.with_name("feature_cache.jsonl"), folds=5,
-                  max_per_stratum=max_per_stratum, seed=0, window_words=int(current.get("window_words") or 300))
+                  max_per_stratum=max_per_stratum, seed=0, window_words=int(current.get("window_words") or 300),
+                  baseline=installed if installed.exists() else None)
     except typer.Exit:
         pass  # calibrate stops with an error when a check fails; the candidate is still written and compared here
     if not candidate.exists():
@@ -477,6 +478,7 @@ def calibrate(
     max_per_stratum: Optional[int] = typer.Option(None, help="Use at most this many windows per stratum (even across sources). 300 is a good first run."),
     seed: int = typer.Option(0),
     window_words: int = typer.Option(150, help="Words per scored window. Longer windows (for example 300) separate AI from human text better; the scan then uses the same size."),
+    baseline: Optional[Path] = typer.Option(None, hidden=True, help="The installed calibration, to compare on the same windows (recalibrate sets this)."),
 ) -> None:
     """Fit calibrated scores on your writing, set the 1% threshold, and test the milestone gates."""
     import json
@@ -513,8 +515,16 @@ def calibrate(
     with Progress(console=console) as bar:
         task = bar.add_task("Computing features (cached for next time)", total=None)
         rows = build_rows(c.own, c.other, c.ai, scorer, lex, fc, lambda d, t: bar.update(task, total=t, completed=d), test=c.test)
+    baseline_files = None
+    if baseline is not None and baseline.is_file():
+        from .recalibrate import installed_files
+        from .sources import load_specs
+
+        folders = [Path(sp.path) for sp in load_specs(sources) if sp.kind == "ai-folder"]
+        baseline_files = installed_files(json.loads(baseline.read_text(encoding="utf-8")), folders)
     try:
-        cal = fit_and_evaluate(rows, model if scorer else None, lex.version, folds=folds, seed=seed, window_words=window_words)
+        cal = fit_and_evaluate(rows, model if scorer else None, lex.version, folds=folds, seed=seed, window_words=window_words,
+                               baseline_files=baseline_files)
     except CalibrationError as exc:
         console.print(f"[red]FAIL[/red] {exc}")
         raise typer.Exit(1)

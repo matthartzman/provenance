@@ -78,7 +78,39 @@ def test_the_command_installs_a_better_candidate_and_logs_it(tmp_path, monkeypat
     monkeypatch.setattr(cli, "calibrate", fake_calibrate)
     r = CliRunner().invoke(cli.app, ["recalibrate", "--installed", str(installed)])
     assert r.exit_code == 0, r.output
-    assert seen["window_words"] == 300 and seen["max_per_stratum"] == 300
+    assert seen["window_words"] == 300 and seen["max_per_stratum"] == 300 and seen["baseline"] == installed  # compared on the same windows
     assert "Installed" in r.output and len(list((tmp_path / "calibration").glob("model_*.json"))) == 1
     log = (tmp_path / "reports" / "calibration_log.csv").read_text(encoding="utf-8")
     assert "yes,3/3,0.86" in log
+
+
+def _paired(installed_recall, candidate_recall):
+    s = lambda r: {**summary(cal(recall=r)), "ai_windows": 700}
+    return {"installed": s(installed_recall), "candidate": s(candidate_recall)}
+
+
+def test_when_both_were_scored_on_the_same_windows_those_figures_decide(tmp_path):
+    # the installed one's own figures (84%) came from an easier set; on today's windows it catches 78%
+    installed, candidate = tmp_path / "model.json", tmp_path / "model_candidate.json"
+    installed.write_text(json.dumps(cal()), encoding="utf-8")
+    new = cal(recall=0.80)
+    new["metrics"]["paired"] = _paired(0.78, 0.80)
+    candidate.write_text(json.dumps(new), encoding="utf-8")
+    ok, why, backup = install_if_better(installed, candidate, stamp="x")
+    assert ok and "80%" in why[0] and "was 78%" in why[0] and "same windows" in why[-1]
+
+
+def test_the_files_a_calibration_was_built_from(tmp_path):
+    import os
+    from provenance.recalibrate import installed_files
+
+    ai = tmp_path / "ai"
+    ai.mkdir()
+    (ai / "manifest.csv").write_text("file,model,edit_level\nold.txt,m,unedited\nnew.txt,m,unedited\n", encoding="utf-8-sig")
+    for name, when in (("old.txt", 1_700_000_000), ("new.txt", 1_900_000_000)):
+        (ai / name).write_text("x", encoding="utf-8")
+        os.utime(ai / name, (when, when))
+    built = {"created": "2026-01-01T00:00:00"}  # between the two files' dates
+    assert installed_files(built, [ai]) == {"old.txt"}
+    assert installed_files({**built, "ai_files": ["new.txt"]}, [ai]) == {"new.txt"}  # recorded: no guessing
+    assert installed_files({}, [ai]) is None

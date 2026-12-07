@@ -228,3 +228,15 @@ def test_generated_samples_are_long_enough_to_score():
     from provenance.aigen import REGISTERS
 
     assert min(w for _, w in REGISTERS) >= 200
+
+
+def test_pooled_ai_windows_name_the_files_they_hold(tmp_path):
+    folder = tmp_path / "ai"
+    folder.mkdir()
+    for i in range(4):
+        (folder / f"s{i}.txt").write_text(eng(120, f"s{i}"), encoding="utf-8")
+    (folder / "manifest.csv").write_text("file,model,edit_level\n" + "".join(f"s{i}.txt,m,unedited\n" for i in range(4)), encoding="utf-8")
+    c = load_ai_corpus(folder, window_words=300)
+    assert [s.meta["files"] for s in c.samples] == [["s0.txt", "s1.txt", "s2.txt", "s3.txt"]]  # 480 words: one window
+    c = load_ai_corpus(folder, window_words=150)
+    assert all(s.meta["files"] == [s.source_id] for s in c.samples)  # not pooled: the window's own file
