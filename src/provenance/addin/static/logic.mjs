@@ -194,19 +194,41 @@ export function scanStep(sp, est, sentFor = 0, first = true) {
 }
 
 // After a scan: how long it took, which scan this is, and how passages relate to the paragraphs that get rewrites.
-export function scanSummary(passages, seconds, count) {
+export function scanSummary(passages, seconds, count, onRequest = false) {
   const lead = `Scan ${count} took ${clockText(seconds)}`;
   if (!passages.length) return `${lead}: nothing flagged.`;
   const marked = passages.filter((p) => p.group === "strong" || p.group === "mild")
     .reduce((n, p) => n + p.paragraphs.filter((x) => x.key !== false).length, 0);
   const flagged = `${passages.length} passage${passages.length === 1 ? "" : "s"} flagged`;
+  if (onRequest) return `${lead}: ${flagged}. Open a paragraph and ask Claude for rewrites; nothing is sent until you do.`;
   return `${lead}: ${flagged}. Rewrites are written for their ${marked} marked paragraph${marked === 1 ? "" : "s"} in Strong and Mild passages; Weak ones on request.`;
 }
 
-export function noRewriteText(passage) {
+export function noRewriteText(passage, refused = []) {
   const n = passage.paragraphs.length;
-  const base = `The drafts written for this paragraph did not lower the passage's score (${Number(passage.score).toFixed(2)}), so none is shown.`;
+  const base = refused.length
+    ? `No draft for this paragraph could be used: ${refused.map((r) => "one " + r).join("; ")}. A rewrite has to keep every number and name and add no stock phrasing.`
+    : `The drafts written for this paragraph did not lower the passage's score (${Number(passage.score).toFixed(2)}), so none is shown.`;
   return n > 1 ? `${base} This paragraph is one of ${n} in the passage, so changing it alone moves the score little.` : base;
+}
+
+export function waitingText(s) {
+  const where = s.sends_text ? "Claude usually takes under a minute per paragraph" : "On this PC that takes a few minutes per paragraph";
+  const now = s.state === "running" ? "Writing suggestions for this paragraph now"
+    : `Writing suggestions in your style${s.ahead ? `; ${s.ahead} paragraph(s) ahead of this one` : "; this paragraph is next"}`;
+  return `${now}. ${where}; they appear here when ready.`;
+}
+
+export function suggestButton(s) {
+  return s.sends_text
+    ? { label: "Ask Claude to rewrite this paragraph", note: "Sends this paragraph to Anthropic; it leaves this PC." }
+    : { label: "Suggest rewrites", note: "Written on this PC; takes a few minutes." };
+}
+
+/** What the open card shows from a suggestion: redraw only when this changes, so focus and messages survive polling. */
+export function cardKey(s) {
+  if (!s) return "none";
+  return JSON.stringify([s.state, s.ahead || 0, s.reason || "", s.refused || [], (s.rewrites || []).map((r) => [r.text, r.score])]);
 }
 
 // ------------------------------------------------------------------ phrase hints

@@ -30,8 +30,9 @@ from .rewrite import RewriteQueue, _plain_reason, own_samples, parse_versions, p
 
 DEFAULT_REWRITER = "gemma4:latest"
 DEFAULT_CLAUDE = "claude-sonnet-5-5"
-CLAUDE_NOTICE = ("The paragraphs and sentences you ask to rewrite (and, if ticked, your style excerpts) will be sent to "
-                 "Anthropic, and leave this PC. Every request uses API tokens (for the text sent and the text written back), "
+CLAUDE_NOTICE = ("Claude rewrites a paragraph or sentence only when you click to ask for it; nothing already waiting is "
+                 "sent. Each one you ask for (and, if ticked, your style excerpts) is sent to Anthropic and leaves this PC. "
+                 "Every request uses API tokens (for the text sent and the text written back), "
                  "billed to your Anthropic account; the add-in counts the tokens each request uses, on this PC only, so "
                  "the cost can be estimated. Text Claude writes is "
                  "AI-written: what you use is recorded in the review log and belongs in your disclosure.")
@@ -179,6 +180,7 @@ class Api:
             for hit in find_phrases(text, self.patterns, self.phrases)
         ]
         out["phrases_ready"] = bool(self.phrases)
+        out["rewrites_on_request"] = self.queue.on_request_only  # Claude: nothing is written (or sent) until asked
         out["suggestions"] = self.queue.counts()
         out["rewriter"] = self.queue.rewriter
         out["excerpts_ready"] = self.samples is not None
@@ -201,7 +203,8 @@ class Api:
         r = self.queue.get(para["hash"])
         return 200, {**r, "passage_id": p["id"], "group": p["group"], "score": p["score"], "ratio": p["ratio"],
                      "ratio_floored": p["ratio_floored"], "reasons": p["reasons"], "tip": p["tip"],
-                     "cutoff": self.engine.threshold(stored["sensitivity"]), "rewriter": self.queue.rewriter}
+                     "cutoff": self.engine.threshold(stored["sensitivity"]), "rewriter": self.queue.rewriter,
+                     "sends_text": self.queue.on_request_only}
 
     def progress(self, q: dict):
         return 200, {**self.queue.counts(), **self.queue.timing(), "rewriter": self.queue.rewriter}
@@ -490,7 +493,7 @@ class Api:
                 self.api_key, self.key_rejected = key, False
                 save_key(self.home, key)
                 if self.settings["claude_opt_in"]:  # the rewriter in use takes the new key at once
-                    self.queue.set_rewriter(self._claude_factory(self.settings["claude_model"]), self.settings["claude_model"])
+                    self.queue.set_rewriter(self._claude_factory(self.settings["claude_model"]), self.settings["claude_model"], on_request_only=True)
             choice = str(body.get("rewriter") or "")
             if choice in dict(CLAUDE_MODELS):
                 body = {**body, "claude_opt_in": True, "claude_model": choice}
@@ -504,7 +507,7 @@ class Api:
                         raise ValueError("Enter your Anthropic API key first.")
                     model = str(body.get("claude_model") or self.settings["claude_model"])
                     self.settings.update(claude_opt_in=True, claude_model=model, send_excerpts_to_claude=bool(body.get("send_excerpts_to_claude")))
-                    self.queue.set_rewriter(self._claude_factory(model), model)
+                    self.queue.set_rewriter(self._claude_factory(model), model, on_request_only=True)
                     if not self.settings["send_excerpts_to_claude"]:
                         self.queue.excerpts = []
                 else:

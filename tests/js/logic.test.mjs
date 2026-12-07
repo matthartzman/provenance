@@ -269,3 +269,34 @@ test("moveHash carries a paragraph's panel state to its new text after a word sw
   assert.equal(S.current, "new");
   assert.equal(moveHash(S, "missing", "x", "c"), null);  // a paragraph outside every passage: nothing to carry
 });
+
+import { cardKey, suggestButton, waitingText } from "../../src/provenance/addin/static/logic.mjs";
+
+test("drafts set aside say why and what a rewrite must keep", () => {
+  const passage = { score: 0.95, paragraphs: [{}, {}] };
+  assert.equal(noRewriteText(passage, ["dropped 2012", "added an em dash"]),
+    "No draft for this paragraph could be used: one dropped 2012; one added an em dash. A rewrite has to keep every number and name and add no stock phrasing. This paragraph is one of 2 in the passage, so changing it alone moves the score little.");
+  assert.ok(noRewriteText(passage, []).startsWith("The drafts written for this paragraph did not lower"));
+});
+
+test("waiting text and the ask button say where the text goes", () => {
+  assert.match(waitingText({ state: "running", sends_text: false }), /On this PC that takes a few minutes/);
+  assert.match(waitingText({ state: "pending", ahead: 2, sends_text: true }), /2 paragraph\(s\) ahead.*Claude usually takes under a minute/);
+  assert.deepEqual(suggestButton({ sends_text: true }),
+    { label: "Ask Claude to rewrite this paragraph", note: "Sends this paragraph to Anthropic; it leaves this PC." });
+  assert.deepEqual(suggestButton({ sends_text: false }), { label: "Suggest rewrites", note: "Written on this PC; takes a few minutes." });
+});
+
+test("the card is redrawn only when what it shows changes", () => {
+  const a = { state: "pending", ahead: 3, rewrites: [], reason: "", refused: [] };
+  assert.equal(cardKey(a), cardKey({ ...a }));
+  assert.notEqual(cardKey(a), cardKey({ ...a, ahead: 2 }));
+  assert.notEqual(cardKey(a), cardKey({ ...a, state: "ready", rewrites: [{ text: "x", score: 0.4 }] }));
+  assert.equal(cardKey(undefined), "none");
+});
+
+test("with Claude chosen the summary says rewrites come only on request", () => {
+  const passages = [{ group: "strong", paragraphs: [{ key: true }] }];
+  assert.equal(scanSummary(passages, 30, 1, true),
+    "Scan 1 took 0:30: 1 passage flagged. Open a paragraph and ask Claude for rewrites; nothing is sent until you do.");
+});

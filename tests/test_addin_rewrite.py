@@ -208,8 +208,47 @@ def test_queue_drops_rewrites_that_fail_the_vet_and_says_why(tmp_path):
     q.run_pending()
     r = q.get("h1")
     assert r["rewrites"] == [] and "2012" in r["reason"]
+    assert r["refused"] == ["dropped 2012"]  # the panel words it
     q2, _ = _queue(tmp_path / "b", reply=lambda prompt: "moreover short")
     q2.phrase_finder = lambda t: [{"phrase": "moreover"}] * t.count("moreover")
     q2.enqueue([_passage("strong", "h2")], cutoff=0.3)
     q2.run_pending()
     assert q2.get("h2")["rewrites"] == [] and "moreover" in q2.get("h2")["reason"]
+
+
+# ---------------------------------------------------------------- a rewriter that sends text away writes only what is asked for
+
+
+def test_an_on_request_rewriter_writes_only_the_paragraphs_asked_for(tmp_path):
+    q, seen = _queue(tmp_path)
+    q.enqueue([_passage("strong", "h1"), _passage("strong", "h2", window=2)], cutoff=0.3)
+    q.prioritise("h1")  # opened under the local rewriter: not a request to send it anywhere
+    q.set_rewriter(q.factory, "claude-x", on_request_only=True)
+    assert q.get("h1")["state"] == q.get("h2")["state"] == "on_request"
+    q.enqueue([_passage("mild", "h3", window=3)], cutoff=0.3)
+    q.run_pending()
+    assert seen == [] and q.get("h3")["state"] == "on_request"
+    assert q.counts() == {"ready": 0, "total": 0}  # nothing is waiting until the author asks
+    q.prioritise("h2")
+    q.run_pending()
+    assert {p for _, p in seen} == {"one two three four five six seven eight"} and q.get("h2")["state"] == "ready"
+    assert q.get("h1")["state"] == "on_request" and q.counts() == {"ready": 1, "total": 1}
+
+
+def test_back_on_this_pc_the_waiting_paragraphs_start_again(tmp_path):
+    q, _ = _queue(tmp_path)
+    q.enqueue([_passage("strong", "h1"), _passage("weak", "h2", window=2)], cutoff=0.3)
+    q.set_rewriter(q.factory, "claude-x", on_request_only=True)
+    q.set_rewriter(q.factory, "gemma4:latest")
+    assert q.get("h1")["state"] == "pending" and q.get("h2")["state"] == "on_request"  # Weak still waits to be asked
+
+
+def test_a_paragraph_already_being_written_finishes_with_the_rewriter_it_started_with(tmp_path):
+    calls = []
+    local = lambda t: (lambda prompt: calls.append("local") or "short one")
+    q = RewriteQueue(FakeEngine(), local, [], tmp_path, "gemma4:latest")
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    job = q._take()
+    q.set_rewriter(lambda t: (lambda prompt: calls.append("claude") or "short one"), "claude-x", on_request_only=True)
+    q._do(job)
+    assert calls == ["local", "local"]

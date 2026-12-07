@@ -37,7 +37,9 @@ select, input[type=text] { font: inherit; padding: 4px; border: 1px solid #c8c8c
 .rewrite .text { white-space: pre-wrap; margin-bottom: 6px; }
 .rewrite .label { font-size: 12px; color: #2b6c5a; }
 .rewrite .caveat { font-size: 11px; color: #757575; }
-.rewrite .actions, .detail-actions { display: flex; gap: 8px; margin-top: 6px; }
+.rewrite .actions, .detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; align-items: center; }
+.detail-actions.decide button { flex: 1 1 100%; }  /* the three decisions stack at task-pane width */
+#list .item:focus-visible, #detail-title:focus-visible { outline: 2px solid #2b6c5a; outline-offset: 2px; }
 .tip { background: #f5f5f5; padding: 6px 8px; border-radius: 4px; margin: 8px 0; }
 
 footer { display: flex; gap: 8px; margin-top: 14px; }

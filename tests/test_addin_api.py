@@ -442,12 +442,14 @@ def test_choosing_claude_needs_the_caveats_confirmed_and_a_key_once(service, mon
     assert status == 400 and "API key" in out["error"]
     status, s = call(base + "/settings", {"rewriter": "claude-sonnet-5-5", "acknowledged_notice": True, "api_key": " sk-ant-test-not-real-9876 "})
     assert status == 200 and s["rewriter"] == "claude-sonnet-5-5" and s["has_api_key"] and s["key_hint"] == "9876"
+    assert queue.on_request_only and "only when you" in s["claude_notice"]  # Claude writes only what the author asks for
     assert "sk-ant" not in json.dumps(s)  # the key itself never comes back to the panel
     # a restarted service still has the key, and a second switch to Claude needs no key
     api2 = Api(eng, queue, home=home, samples=[])
     assert api2.api_key == "sk-ant-test-not-real-9876" or sys.platform != "win32"
     status, s = call(base + "/settings", {"rewriter": "qwen2.5:7b"})
     assert s["rewriter"] == "qwen2.5:7b" and s["claude_opt_in"] is False
+    assert not queue.on_request_only
     status, s = call(base + "/settings", {"rewriter": "claude-haiku-5-5", "acknowledged_notice": True})
     assert status == 200 and s["rewriter"] == "claude-haiku-5-5"
 

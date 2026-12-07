@@ -202,6 +202,7 @@ class RewriteQueue:
         self._per = self._load_timing()  # average seconds per paragraph for this rewriter, kept across sessions
         self.phrase_finder: Optional[Callable[[str], list]] = None  # the marked stock phrases in a text; set by the service
         self.vet = vet  # why a rewrite is set aside, or None
+        self.on_request_only = False  # a rewriter that sends text off the PC writes only the paragraphs the author asks for
 
     # ------------------------------------------------------------ public
 
@@ -215,11 +216,12 @@ class RewriteQueue:
                         job.update(texts=p["texts"], pos=para["pos"], original=p["score"], cutoff=cutoff)
                         continue
                     auto = p["group"] != "weak" and para.get("key") is not False
+                    starts = auto and not self.on_request_only
                     self.jobs[para["hash"]] = {
                         "hash": para["hash"], "paragraph": para["text"], "texts": p["texts"], "pos": para["pos"],
                         "original": p["score"], "cutoff": cutoff, "group": p["group"], "window": p["window"],
                         # Weak passages, and paragraphs that do not drive their passage's score, wait to be asked for
-                        "state": "pending" if auto else "on_request", "auto": auto,
+                        "state": "pending" if starts else "on_request", "auto": auto,
                         "rewrites": [], "reason": "", "priority": False,
                     }
             self.lock.notify_all()
@@ -247,13 +249,14 @@ class RewriteQueue:
         with self.lock:
             job = self.jobs.get(h)
             if not job:
-                return {"state": "unknown", "rewrites": [], "reason": ""}
+                return {"state": "unknown", "rewrites": [], "reason": "", "refused": []}
             ahead = sum(1 for j in self.jobs.values() if j["state"] == "pending" and self._rank(j) < self._rank(job))
-            return {"state": job["state"], "rewrites": list(job["rewrites"]), "reason": job["reason"], "ahead": ahead if job["state"] == "pending" else 0}
+            return {"state": job["state"], "rewrites": list(job["rewrites"]), "reason": job["reason"], "refused": list(job.get("refused", [])),
+                    "ahead": ahead if job["state"] == "pending" else 0}
 
     def counts(self) -> dict:
         with self.lock:
-            active = [j for j in self.jobs.values() if j.get("auto", True) or j["priority"]]
+            active = [j for j in self.jobs.values() if j["priority"] or (j.get("auto", True) and not self.on_request_only)]
             return {"ready": sum(j["state"] in ("ready", "unavailable") for j in active), "total": len(active)}
 
     def timing(self) -> dict:
@@ -267,14 +270,21 @@ class RewriteQueue:
             r = lambda x: None if x is None else round(x, 1)
             return {"elapsed": r(elapsed), "seconds_per_paragraph": r(self._per), "running_for": r(running)}
 
-    def set_rewriter(self, factory, rewriter: str) -> None:
-        """Switch rewriters: paragraphs not yet done will use the new one."""
+    def set_rewriter(self, factory, rewriter: str, on_request_only: bool = False) -> None:
+        """Switch rewriters: paragraphs not yet done will use the new one. With ``on_request_only`` (a rewriter that sends
+        text off the PC) nothing waiting is handed over: every paragraph not yet written waits until the author asks for it,
+        and earlier requests made of the old rewriter do not count."""
         with self.lock:
-            self.factory, self.rewriter = factory, rewriter
+            self.factory, self.rewriter, self.on_request_only = factory, rewriter, on_request_only
             self._per = self._load_timing()
             for j in self.jobs.values():
-                if j["state"] == "unavailable":
+                if j["state"] not in ("pending", "on_request", "unavailable"):
+                    continue
+                if on_request_only:
+                    j["state"], j["priority"] = "on_request", False
+                elif j["state"] == "unavailable" or (j["state"] == "on_request" and j.get("auto", True)):
                     j["state"] = "pending" if (j.get("auto", True) or j["priority"]) else "on_request"
+            self.lock.notify_all()
 
     def start(self) -> None:
         if self._thread is None:
@@ -302,6 +312,7 @@ class RewriteQueue:
                 return None
             job = min(pending, key=self._rank)
             job["state"] = "running"
+            job["factory"], job["rewriter"] = self.factory, self.rewriter  # a switch while it runs does not touch this one
             now = self.clock()
             if self._batch_start is None:
                 self._batch_start = now
@@ -317,18 +328,18 @@ class RewriteQueue:
             if job:
                 self._do(job)
 
-    def _cache_file(self, h: str) -> Path:
-        tag = hashlib.sha1(self.rewriter.encode("utf-8")).hexdigest()[:8]
+    def _cache_file(self, h: str, rewriter: Optional[str] = None) -> Path:
+        tag = hashlib.sha1((rewriter or self.rewriter).encode("utf-8")).hexdigest()[:8]
         return self.cache_dir / f"{h}-{tag}.json"
 
     def _candidates(self, job: dict) -> list[str]:
-        cache = self._cache_file(job["hash"])
+        cache = self._cache_file(job["hash"], job.get("rewriter"))
         if cache.exists():
             return json.loads(cache.read_text(encoding="utf-8"))
         prompt = rewrite_prompt(job["paragraph"], self.excerpts)
         out = []
         for t in TEMPERATURES:
-            text = tidy(self.factory(t)(prompt)).strip()
+            text = tidy(job.get("factory", self.factory)(t)(prompt)).strip()
             if text and text not in out:
                 out.append(text)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -355,7 +366,7 @@ class RewriteQueue:
         self._timing_file().write_text(json.dumps(saved), encoding="utf-8")
 
     def _do(self, job: dict) -> None:
-        cached = self._cache_file(job["hash"]).exists()
+        cached = self._cache_file(job["hash"], job.get("rewriter")).exists()
         try:
             cands = self._candidates(job)
             raw = cut_raw = None
@@ -370,11 +381,11 @@ class RewriteQueue:
             reason = "" if rewrites else "No rewrite scored lower; try the edit below."
             if refused and not rewrites:
                 reason = "No usable rewrite (" + "; ".join("one " + r for r in dict.fromkeys(refused)) + "); try the edit below."
-            update = {"state": "ready", "rewrites": rewrites, "reason": reason}
+            update = {"state": "ready", "rewrites": rewrites, "reason": reason, "refused": list(dict.fromkeys(refused))}
         except (OllamaError, OSError) as exc:
-            update = {"state": "unavailable", "rewrites": [], "reason": _plain_reason(exc, self.rewriter)}
+            update = {"state": "unavailable", "rewrites": [], "refused": [], "reason": _plain_reason(exc, self.rewriter)}
         except Exception as exc:  # one bad paragraph must not stop the queue
-            update = {"state": "unavailable", "rewrites": [], "reason": f"The rewriter failed: {str(exc)[:160]}"}
+            update = {"state": "unavailable", "rewrites": [], "refused": [], "reason": f"The rewriter failed: {str(exc)[:160]}"}
         with self.lock:
             job.update(update)
             now = self.clock()
