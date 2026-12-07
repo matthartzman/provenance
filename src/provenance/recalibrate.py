@@ -7,12 +7,17 @@ Rules, in order:
    rises only because easy samples were added is not progress.
 3. Then it is installed if it passes more checks, or the same checks while catching more unedited AI text at the
    balanced setting (by at least ``MIN_GAIN``) without wrongly flagging more of the author's writing at the strict one.
+
+Where the candidate carries ``metrics["paired"]`` (``calibrate`` with the installed calibration as its baseline), the
+rules compare the two on the same held-out windows: the installed one's own figures were measured on the samples it was
+built from, which leave out every sample added since, often the hardest.
 """
 
 from __future__ import annotations
 
 import csv
 import json
+from datetime import datetime
 import shutil
 import time
 from pathlib import Path
@@ -69,13 +74,39 @@ def install_if_better(installed: Path, candidate: Path, stamp: Optional[str] = N
     if not Path(installed).exists():
         shutil.move(str(candidate), str(installed))
         return True, ["no calibration was installed"], None
-    ok, why = decide(summary(json.loads(Path(installed).read_text(encoding="utf-8"))), summary(new))
+    paired = (new.get("metrics") or {}).get("paired")
+    if paired:
+        ok, why = decide(paired["installed"], paired["candidate"])
+        why = why + ["(both trained on the same folds and measured on the same windows: today's samples)"]
+    else:
+        ok, why = decide(summary(json.loads(Path(installed).read_text(encoding="utf-8"))), summary(new))
     if not ok:
         return False, why, None
     backup = Path(installed).with_name(f"{Path(installed).stem}_{stamp or time.strftime('%Y-%m-%d_%H%M')}.json")
     shutil.copy2(installed, backup)
     shutil.move(str(candidate), str(installed))
     return True, why, backup
+
+
+def installed_files(cal: dict, ai_folders: list) -> Optional[set]:
+    """The AI sample files a calibration was built from: as it recorded them, or, for one made before it recorded
+    them, every file listed in the AI folders' manifests that was last written before the calibration was made."""
+    if cal.get("ai_files"):
+        return set(cal["ai_files"])
+    if not cal.get("created"):
+        return None
+    made = datetime.fromisoformat(cal["created"]).timestamp()
+    found = set()
+    for folder in ai_folders:
+        manifest = Path(folder) / "manifest.csv"
+        if not manifest.is_file():
+            continue
+        with open(manifest, newline="", encoding="utf-8-sig") as f:
+            for row in csv.DictReader(f):
+                name = (row.get("file") or "").strip()
+                if name and (Path(folder) / name).is_file() and (Path(folder) / name).stat().st_mtime <= made:
+                    found.add(name)
+    return found
 
 
 def log_row(s: dict, installed: bool, why: list[str]) -> dict:

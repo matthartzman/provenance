@@ -549,3 +549,35 @@ def test_old_model_json_without_ai_ratio_still_loads(tmp_path):
     data.pop("ai_ratio")
     (tmp_path / "old.json").write_text(json.dumps(data), encoding="utf-8")
     assert CalibratedModel.load(tmp_path / "old.json").ratio_for(0.9) is None
+
+
+def _with_files(ai):
+    for i, s in enumerate(ai):
+        s.meta["files"] = [f"{s.meta['model']}-{i}.txt"]
+    return ai
+
+
+def test_paired_figures_for_the_candidate_match_its_own_figures():
+    from provenance.recalibrate import summary
+
+    own, other, ai = samples(11)
+    ai = _with_files(ai)
+    lex = load_lexicon()
+    everything = {f for s in ai for f in s.meta["files"]}
+    cal = fit_and_evaluate(build_rows(own, other, ai, FakeScorer(), lex), "fake", lex.version, seed=11, baseline_files=everything)
+    mine, paired = summary(asdict(cal)), cal.metrics["paired"]
+    for key in ("gates", "recall", "recall_strict", "own_strict", "by_source", "ece", "splice_f1"):
+        assert paired["candidate"][key] == pytest.approx(mine[key]), key
+    assert paired["installed"] == paired["candidate"]  # the installed one had every file: the same model on the same folds
+
+
+def test_the_installed_side_is_trained_only_on_the_files_it_had_and_scored_on_the_same_windows():
+    own, other, ai = samples(12)
+    ai = _with_files(ai)
+    lex = load_lexicon()
+    had = {f for s in ai if s.meta["model"] != "m3" for f in s.meta["files"]}
+    cal = fit_and_evaluate(build_rows(own, other, ai, FakeScorer(), lex), "fake", lex.version, seed=12, baseline_files=had)
+    p = cal.metrics["paired"]
+    assert p["installed"]["ai_windows"] < p["candidate"]["ai_windows"]
+    assert set(p["installed"]["by_source"]) == set(p["candidate"]["by_source"]) == {"m1", "m2", "m3"}  # m3 is scored though unseen
+    assert "paired" not in fit_and_evaluate(build_rows(own, other, ai, FakeScorer(), lex), "fake", lex.version, seed=12).metrics

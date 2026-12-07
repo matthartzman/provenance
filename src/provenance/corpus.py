@@ -222,15 +222,17 @@ def load_ai_corpus(folder: str | Path, window_words: int = 150) -> OtherCorpus:
             if not texts:
                 out.skipped.append((name, f"fewer than {window_words} usable words"))
             for t in texts:
-                out.samples.append(Sample("AI", name, None, t, len(t.split()), {"edit_level": level, "model": row.get("model", ""), "register": row.get("register", "")}))
+                out.samples.append(Sample("AI", name, None, t, len(t.split()), {"edit_level": level, "model": row.get("model", ""), "register": row.get("register", ""), "files": [name]}))
     for (model, level, kind), docs in pooled.items():
-        paragraphs = [p for _, _, paras in docs for p in paras]
-        groups, insufficient = pool_into_windows(paragraphs, lambda p: len(p.split()), window_words)
+        paragraphs = [(name, p) for name, _, paras in docs for p in paras]  # each paragraph keeps its file's name
+        groups, insufficient = pool_into_windows(paragraphs, lambda p: len(p[1].split()), window_words)
         if insufficient:
             out.skipped.append((f"{model} {level} {kind}: {len(docs)} files", f"fewer than {window_words} usable words in total"))
             continue
         reg = docs[0][1] if kind == "email" else ""
         for k, g in enumerate(groups, 1):
-            t = "\n".join(g)
-            out.samples.append(Sample("AI", f"{model}:{level}:{kind}#{k}", None, t, len(t.split()), {"edit_level": level, "model": model, "register": reg or "formal documents"}))
+            t = "\n".join(p for _, p in g)
+            files = list(dict.fromkeys(name for name, _ in g))  # names only: which calibration files a window came from
+            out.samples.append(Sample("AI", f"{model}:{level}:{kind}#{k}", None, t, len(t.split()),
+                                      {"edit_level": level, "model": model, "register": reg or "formal documents", "files": files}))
     return out
