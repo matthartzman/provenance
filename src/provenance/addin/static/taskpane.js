@@ -1,6 +1,6 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, alternativeLine, scoreChange, sentenceSpan, usageLine, contextLabel, contextWaitText, decisionText, noRewriteText, cardKey, suggestButton, waitingText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteProgress, scanStep, scanSummary, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  CARD_TITLE, GROUP_TITLE, alternativeLine, sentenceSpan, usageLine, contextLabel, contextWaitText, decisionText, noRewriteText, cardKey, suggestButton, waitingText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteProgress, scanStep, scanSummary, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, ratioLine, paraHash,
   replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, moveHash, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
@@ -332,7 +332,7 @@ function renderList() {
     const excerpt = first ? first.text.slice(0, 140) + (first.text.length > 140 ? "..." : "") : "(could not be found in Word)";
     const cleared = p.group === "cleared";
     return `<div class="item ${esc(p.group)}" data-hash="${esc(first?.hash || "")}" role="button" tabindex="0">
-      <span class="meta">${p.decision === "kept" ? "Kept · " : p.decision === "disclosed" ? "Declared AI-assisted · " : ""}${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(numberLine(p))}${p.section ? " · " + esc(p.section) : ""}${pinpointSummary(p) ? " · " + esc(pinpointSummary(p)) : ""}${scoreChange(p) ? `<span class="change">${esc(scoreChange(p))}</span>` : ""}</span>
+      <span class="meta">${p.decision === "kept" ? "Kept · " : p.decision === "disclosed" ? "Declared AI-assisted · " : ""}${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(ratioLine(p))}${p.section ? " · " + esc(p.section) : ""}${pinpointSummary(p) ? " · " + esc(pinpointSummary(p)) : ""}</span>
       <span class="excerpt">${esc(excerpt)}</span></div>`;
   }).join("") || `<p class="muted">Nothing in this group.</p>`;
 }
@@ -376,15 +376,14 @@ function renderDetail(hash) {
   } else {
     body = s.rewrites.map((r, i) => `<div class="rewrite">
       <div class="text">${esc(r.text)}</div>
-      <div class="label">${esc(rewriteLabel(r, passage.score))} <span class="caveat">Lower on this detector only.</span></div>
+      <div class="label">${esc(rewriteLabel(r))} <span class="caveat">Lower on this detector only.</span></div>
       <div class="actions"><button class="primary" data-replace="${i}">Replace</button></div></div>`).join("");
   }
   el.hidden = false;
   el.innerHTML = `
     <h2 id="detail-title" tabindex="-1">${esc(passage.group === "cleared" ? "Cleared" : GROUP_TITLE[passage.group] + " resemblance to AI text")}</h2>
-    <div class="number">${esc(numberLine(passage))}</div>
+    <div class="number">${esc(ratioLine(passage))}</div>
     ${reason ? `<div class="reason">Why: ${esc(reason)}</div>` : ""}
-    ${scoreChange(passage) ? `<div class="change">${esc(scoreChange(passage))}</div>` : ""}
     ${passage.group !== "cleared" && !entry.para.replaced && pinpointText(entry.para, passage) ? `<div class="reason">${esc(pinpointText(entry.para, passage))}</div>` : ""}
     ${paragraphNav(passage, hash)}
     ${body}
