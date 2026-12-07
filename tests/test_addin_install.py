@@ -2,12 +2,11 @@
 
 import pytest
 
-x509 = pytest.importorskip("cryptography.x509")
-
-from provenance.addin.install import ADDIN_ID, make_certificate, write_manifest  # noqa: E402
+from provenance.addin.install import ADDIN_ID, make_certificate, write_manifest
 
 
 def test_certificate_is_for_localhost_signed_by_a_local_ca_and_reused(tmp_path):
+    x509 = pytest.importorskip("cryptography.x509")  # only the certificate needs it; the manifest tests run without
     crt, key = make_certificate(tmp_path)
     first = crt.stat().st_mtime_ns
     cert = x509.load_pem_x509_certificate(crt.read_bytes())
@@ -25,3 +24,8 @@ def test_manifest_points_at_localhost_and_carries_the_card_titles(tmp_path):
     for title in ("Strong resemblance to AI text", "Mild resemblance to AI text", "Weak resemblance to AI text"):
         assert title in xml
     assert "{" not in xml.split("?>", 1)[1]  # every placeholder filled
+
+
+def test_the_phrase_card_in_word_points_to_the_pane_for_options(tmp_path):
+    xml = write_manifest(tmp_path, 47811).read_text(encoding="utf-8")
+    assert '<bt:String id="Card.PhraseSubtitle" DefaultValue="Options are in the Provenance pane"/>' in xml
