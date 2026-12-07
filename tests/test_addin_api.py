@@ -187,6 +187,22 @@ def test_a_rewrite_that_no_longer_lowers_the_passage_drops_out_and_says_why(serv
     assert s["rewrites"] == [] and "none lowers the passage further" in s["reason"]
 
 
+def test_the_list_status_sees_rewrites_drop_out_after_another_paragraph_was_replaced(service, book_docx):
+    base, api, eng, queue, home = service
+    eng.passage_both = lambda texts: (0.99, 3.0 if "Short rewrite." in texts else 5.0)
+    eng.logit_at = lambda p: 1.0
+    status, out = _scan(base, book_docx)
+    p = next(x for x in out["passages"] if len(x["paragraphs"]) >= 2)
+    queue.run_pending()
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    _, st = call(f"{base}/suggestion-states?scan_id={out['scan_id']}")
+    assert st["states"][second["hash"]]["count"] == 1
+    call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": first["hash"],
+                             "current_text": first["text"], "rewrite_index": 0})
+    _, st = call(f"{base}/suggestion-states?scan_id={out['scan_id']}")
+    assert st["states"][second["hash"]]["count"] == 0  # the badge must not say "1 rewrite ready" for one that no longer helps
+
+
 def test_replace_still_works_after_a_listed_option_was_swapped_into_the_paragraph(service, book_docx):
     base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
     api = service[1]
