@@ -581,3 +581,16 @@ def test_the_installed_side_is_trained_only_on_the_files_it_had_and_scored_on_th
     assert p["installed"]["ai_windows"] < p["candidate"]["ai_windows"]
     assert set(p["installed"]["by_source"]) == set(p["candidate"]["by_source"]) == {"m1", "m2", "m3"}  # m3 is scored though unseen
     assert "paired" not in fit_and_evaluate(build_rows(own, other, ai, FakeScorer(), lex), "fake", lex.version, seed=12).metrics
+
+
+def _one_feature(name, coef):
+    return CalibratedModel(version=1, surprisal_model=None, lexicon_version=3, feature_names=[name], impute=[1.0], mean=[1.0],
+                           scale=[1.0], coef=[coef], intercept=0.0, iso_x=[-5.0, 5.0], iso_y=[0.0, 1.0], threshold=0.5)
+
+
+def test_a_style_reason_says_which_way_the_passage_differs():
+    # AI text uses fewer parentheses: a passage with none scores higher, and the reason must say "none", not "unusual"
+    assert _one_feature("sty:paren_rate", -1.0).reasons({"sty:paren_rate": 0.0}) == ["few or no parentheses, as in AI text"]
+    assert _one_feature("sty:semicolon_rate", 1.0).reasons({"sty:semicolon_rate": 3.0}) == ["many semicolons, as in AI text"]
+    assert _one_feature("sty:sent_len_mean", -1.0).reasons({"sty:sent_len_mean": 0.0}) == ["short sentences, as in AI text"]
+    assert _one_feature("sty:mattr", -1.0).reasons({"sty:mattr": 0.0}) == ["limited word variety, as in AI text"]

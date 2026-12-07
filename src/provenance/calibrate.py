@@ -63,11 +63,18 @@ REASON = {
     "surp:nll_mean": "the wording is unusually predictable",
     "surp:nll_token_sd": "predictability is unusually uniform",
     "surp:nll_sentence_sd": "very even rhythm from sentence to sentence",
-    "sty:sent_len_mean": "sentence length differs from human prose",
-    "sty:sent_len_sd": "sentence lengths are unusually even",
-    "sty:mattr": "limited word variety",
-    "sty:word_len_mean": "word length pattern",
-    "sty:long_word_frac": "long-word pattern",
+}
+# Style reasons say which way the passage differs: (when above the average, when below). A rule learned as "AI text
+# uses fewer parentheses" makes a passage with none look AI-like, and the reason must say so, not "unusual".
+DIRECTION = {
+    "sty:sent_len_mean": ("long sentences", "short sentences"),
+    "sty:sent_len_sd": ("sentence lengths vary widely", "sentence lengths are unusually even"),
+    "sty:mattr": ("unusually varied wording", "limited word variety"),
+    "sty:word_len_mean": ("long words", "short words"),
+    "sty:long_word_frac": ("many long words", "few long words"),
+    **{f"sty:{k}_rate": (f"many {v}", f"few or no {v}") for k, v in (
+        ("comma", "commas"), ("semicolon", "semicolons"), ("colon", "colons"), ("dash", "dashes"), ("paren", "parentheses"),
+        ("quote", "quotation marks"), ("question", "questions"), ("exclaim", "exclamation marks"))},
 }
 
 
@@ -265,6 +272,8 @@ class CalibratedModel:
                 out.append(f"stock phrasing or structure ({name[4:].replace('_', ' ')})")
             elif name in REASON:
                 out.append(REASON[name])
+            elif name in DIRECTION:
+                out.append(f"{DIRECTION[name][0 if z[i] > 0 else 1]}, as in AI text")
             else:
                 out.append(f"unusual {name.split(':')[1].replace('_', ' ')}")
         return out
