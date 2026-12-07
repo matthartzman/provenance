@@ -30,6 +30,7 @@ def service(tmp_path):
     eng = Engine(Cal(TABLE), FakeScorer(), load_lexicon(), home=tmp_path)
     queue = RewriteQueue(eng, factory, [], tmp_path / "cache", "fake-model")
     api = Api(eng, queue, home=tmp_path, samples=[])
+    queue.vet = lambda *a: None  # these tests are about the replace flow; the vet has its own tests in test_addin_rewrite
     srv = make_server(port=0, tls=False, api=api)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}/api", api, eng, queue, tmp_path
@@ -516,3 +517,9 @@ def test_a_reply_that_ran_out_of_room_says_so_instead_of_coming_back_empty(monke
     monkeypatch.setattr(aigen.urllib.request, "urlopen", lambda req, *a, **k: io.BytesIO(json.dumps(reply).encode()))
     with pytest.raises(RuntimeError, match="ran out of room"):
         aigen.claude_http_completer("claude-haiku-5-5", "sk-ant-test-not-real-0000")("Rewrite this.")
+
+
+def test_the_service_lets_the_queue_see_the_marked_stock_phrases(service):
+    api = service[1]
+    api.phrases = {"moreover": {"label": "moreover", "ratio": 9.0, "own_hits": 0, "ai_hits": 30}}
+    assert [h["phrase"] for h in api.queue.phrase_finder("Moreover, it rained.")] == ["moreover"]
