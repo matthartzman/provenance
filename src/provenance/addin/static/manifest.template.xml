@@ -82,7 +82,7 @@
         <bt:String id="Card.Brand" DefaultValue="Provenance (this detector only)"/>
         <bt:String id="Card.Subtitle" DefaultValue="Rewrites and Replace are in the Provenance panel"/>
         <bt:String id="Card.Phrase" DefaultValue="Phrasing common in AI text"/>
-        <bt:String id="Card.PhraseSubtitle" DefaultValue="A hint, not a finding. Plainer options below; grades in the Provenance panel"/>
+        <bt:String id="Card.PhraseSubtitle" DefaultValue="Options are in the Provenance pane"/>
       </bt:ShortStrings>
       <bt:LongStrings>
         <bt:String id="Button.Tooltip" DefaultValue="Scan this document for passages that resemble AI text."/>

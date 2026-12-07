@@ -66,7 +66,7 @@ def test_rewriter_down_still_gives_self_edit(tmp_path):
     q.enqueue([_passage("strong", "h1")], cutoff=0.3)
     q.run_pending()
     r = q.get("h1")
-    assert r["state"] == "unavailable" and "Ollama is not running" in r["reason"]
+    assert r["state"] == "unavailable" and "isn't running" in r["reason"]
 
 
 def test_missing_model_is_named(tmp_path):
@@ -75,7 +75,16 @@ def test_missing_model_is_named(tmp_path):
     q, _ = _queue(tmp_path, missing)
     q.enqueue([_passage("strong", "h1")], cutoff=0.3)
     q.run_pending()
-    assert "ollama pull gemma4:latest" in q.get("h1")["reason"]
+    assert "gemma4:latest isn't installed on this PC" in q.get("h1")["reason"]
+
+
+def test_plain_reasons_carry_no_commands():
+    from provenance.addin.rewrite import _plain_reason
+    for msg in ["cannot reach Ollama at x", "model not found (404)"]:
+        text = _plain_reason(RuntimeError(msg), "gemma4:latest")
+        assert "ollama pull" not in text and "run:" not in text
+    assert _plain_reason(RuntimeError("model not found (404)"), "gemma4:latest") ==         "The model gemma4:latest isn't installed on this PC: choose another in Settings."
+    assert _plain_reason(RuntimeError("cannot reach Ollama"), "x") ==         "The program that writes rewrites on this PC isn't running: start it, then press Try again."
 
 
 def test_two_candidates_ready_and_sorted(tmp_path):
