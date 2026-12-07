@@ -91,6 +91,7 @@ class Api:
         self.lock = threading.RLock()
         self._loader: Optional[threading.Thread] = None
         self.patterns = phrase_patterns()
+        queue.phrase_finder = lambda text: find_phrases(text, self.patterns, self.phrases)  # a rewrite may not add these
         self.phrases: dict = {}  # phrase -> counts in your writing and the AI samples; built with the style examples
         self.alts = load_alternatives()
         self.jobs: dict = {}  # in-context suggestion jobs, by id

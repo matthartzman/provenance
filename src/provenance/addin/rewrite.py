@@ -13,6 +13,7 @@ import random
 import re
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -137,6 +138,39 @@ def qualify(engine, passage_texts: list[str], index: int, candidate: str, origin
     return {"text": candidate, "score": score, "clears": score <= cutoff}
 
 
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_NAME = re.compile(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*")
+_OPENS = re.compile(r"(?:^|[.!?:;][\"'”’)]*\s+|[\"“‘(—–-]\s*)$")  # a capital here starts a sentence
+
+
+def lost_facts(original: str, candidate: str) -> list[str]:
+    """Numbers and names in the original that the rewrite no longer has. A name is a run of capitalised words that does
+    not open a sentence (an opener is capitalised anyway); "1,200" and "1200" are the same number."""
+    have = {n.replace(",", "") for n in _NUMBER.findall(candidate)}
+    lost = [n for n in _NUMBER.findall(original) if n.replace(",", "") not in have]
+    for m in _NAME.finditer(original):
+        if not _OPENS.search(original[: m.start()]) and not re.search(r"\b" + re.escape(m.group()) + r"\b", candidate):
+            lost.append(m.group())
+    return list(dict.fromkeys(lost))
+
+
+def vet(original: str, candidate: str, phrase_finder: Optional[Callable[[str], list]]) -> Optional[str]:
+    """Why a rewrite is set aside, or None: it drops a number or name, or adds stock phrasing the original lacked."""
+    lost = lost_facts(original, candidate)
+    if lost:
+        return "dropped " + ", ".join(lost[:3])
+    if phrase_finder:
+        before = Counter(h["phrase"] for h in phrase_finder(original))
+        added, labels = Counter(), {}
+        for h in phrase_finder(candidate):
+            added[h["phrase"]] += 1
+            labels[h["phrase"]] = h.get("label", h["phrase"])
+        new = [labels[k] for k, n in added.items() if n > before[k]]
+        if new:
+            return "added " + ", ".join(new[:3])
+    return None
+
+
 def _plain_reason(exc: Exception, rewriter: str) -> str:
     msg = str(exc)
     if "refused the API key" in msg:
@@ -166,6 +200,8 @@ class RewriteQueue:
         self._last_elapsed: Optional[float] = None
         self._running_start: Optional[float] = None
         self._per = self._load_timing()  # average seconds per paragraph for this rewriter, kept across sessions
+        self.phrase_finder: Optional[Callable[[str], list]] = None  # the marked stock phrases in a text; set by the service
+        self.vet = vet  # why a rewrite is set aside, or None
 
     # ------------------------------------------------------------ public
 
@@ -325,9 +361,16 @@ class RewriteQueue:
             raw = cut_raw = None
             if hasattr(self.engine, "passage_both"):  # judge on the raw score: the shown probability is flat at the top
                 raw, cut_raw = self.engine.passage_both(job["texts"])[1], self.engine.logit_at(job["cutoff"])
-            found = [qualify(self.engine, job["texts"], job["pos"], c, job["original"], job["cutoff"], raw, cut_raw) for c in cands]
+            kept, refused = [], []
+            for c in cands:
+                why = self.vet(job["paragraph"], c, self.phrase_finder)
+                (refused if why else kept).append(why or c)
+            found = [qualify(self.engine, job["texts"], job["pos"], c, job["original"], job["cutoff"], raw, cut_raw) for c in kept]
             rewrites = sorted((f for f in found if f), key=lambda f: f["score"])
-            update = {"state": "ready", "rewrites": rewrites, "reason": "" if rewrites else "No rewrite scored lower; try the edit below."}
+            reason = "" if rewrites else "No rewrite scored lower; try the edit below."
+            if refused and not rewrites:
+                reason = "No usable rewrite (" + "; ".join("one " + r for r in dict.fromkeys(refused)) + "); try the edit below."
+            update = {"state": "ready", "rewrites": rewrites, "reason": reason}
         except (OllamaError, OSError) as exc:
             update = {"state": "unavailable", "rewrites": [], "reason": _plain_reason(exc, self.rewriter)}
         except Exception as exc:  # one bad paragraph must not stop the queue

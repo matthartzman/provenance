@@ -177,3 +177,39 @@ def test_the_queue_judges_rewrites_on_the_raw_score(tmp_path):
     q.run_pending()
     r = q.get("h1")
     assert r["state"] == "ready" and r["rewrites"] and r["rewrites"][0]["toward"] > 0
+
+
+# ---------------------------------------------------------------- rewrites must keep facts and add no stock phrasing
+
+
+from provenance.addin.rewrite import lost_facts, vet
+
+
+def test_lost_facts_are_the_numbers_and_names_a_rewrite_drops():
+    original = "In 2012 the storm hit New York, and 1,200 patients moved. The plan worked."
+    assert lost_facts(original, "The storm hit New York in 2012 and 1200 patients moved.") == []
+    assert lost_facts(original, "The storm hit in 2012 and 1,200 patients moved.") == ["New York"]
+    assert lost_facts(original, "In 2013 the storm hit New York, and 1,200 patients moved.") == ["2012"]
+    assert lost_facts("The plan worked. Then it failed.", "It failed after working.") == []  # sentence openers are not names
+
+
+def test_vet_refuses_a_rewrite_that_adds_a_stock_phrase_or_drops_a_fact():
+    finder = lambda t: [{"phrase": "moreover"}] * t.lower().count("moreover")
+    assert vet("Costs rose in 2019.", "Costs went up in 2019.", finder) is None
+    assert "2019" in vet("Costs rose in 2019.", "Costs went up.", finder)
+    assert "moreover" in vet("Costs rose in 2019.", "Moreover, costs rose in 2019.", finder)
+    assert vet("Moreover, costs rose in 2019.", "Moreover, costs went up in 2019.", finder) is None  # kept, not added
+    assert vet("Costs rose in 2019.", "Costs went up.", None) is not None  # facts are checked before phrases are ready
+
+
+def test_queue_drops_rewrites_that_fail_the_vet_and_says_why(tmp_path):
+    q, _ = _queue(tmp_path, reply=lambda prompt: "short one")
+    q.enqueue([_passage("strong", "h1", text="In 2012 we had eight people on four teams")], cutoff=0.3)
+    q.run_pending()
+    r = q.get("h1")
+    assert r["rewrites"] == [] and "2012" in r["reason"]
+    q2, _ = _queue(tmp_path / "b", reply=lambda prompt: "moreover short")
+    q2.phrase_finder = lambda t: [{"phrase": "moreover"}] * t.count("moreover")
+    q2.enqueue([_passage("strong", "h2")], cutoff=0.3)
+    q2.run_pending()
+    assert q2.get("h2")["rewrites"] == [] and "moreover" in q2.get("h2")["reason"]
