@@ -203,6 +203,10 @@ class Api:
         p, para = self._passage_for(stored, q.get("hash", ""))
         if p is None:
             return 404, {"error": "That paragraph is not in this scan; Rescan."}
+        job = self.queue.jobs.get(para["hash"])
+        if job and job["state"] == "ready" and job["rewrites"] and job["texts"] != p["texts"]:
+            # another paragraph of this passage was replaced since these were graded: grade them against it now
+            self.queue.regrade(para["hash"], p["texts"], para["pos"], p["score"], self.engine.threshold(stored["sensitivity"]))
         r = self.queue.get(para["hash"])
         return 200, {**r, "passage_id": p["id"], "group": p["group"], "score": p["score"], "ratio": p["ratio"],
                      "ratio_floored": p["ratio_floored"], "reasons": p["reasons"], "tip": p["tip"],

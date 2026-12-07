@@ -254,6 +254,24 @@ class RewriteQueue:
             return {"state": job["state"], "rewrites": list(job["rewrites"]), "reason": job["reason"], "refused": list(job.get("refused", [])),
                     "ahead": ahead if job["state"] == "pending" else 0}
 
+    def regrade(self, h: str, texts: list[str], pos: int, original: float, cutoff: float) -> None:
+        """Grade a paragraph's ready rewrites again against the passage as it is now (another of its paragraphs was
+        replaced), so their figures agree with the passage; one that no longer lowers it drops out."""
+        with self.lock:
+            job = self.jobs.get(h)
+            if not job or job["state"] != "ready" or not job["rewrites"]:
+                return
+            candidates = [r["text"] for r in job["rewrites"]]
+        raw = cut_raw = None
+        if hasattr(self.engine, "passage_both"):
+            raw, cut_raw = self.engine.passage_both(texts)[1], self.engine.logit_at(cutoff)
+        found = [qualify(self.engine, texts, pos, c, original, cutoff, raw, cut_raw) for c in candidates]
+        rewrites = sorted((f for f in found if f), key=lambda f: f["score"])
+        with self.lock:
+            job.update(texts=list(texts), pos=pos, original=original, cutoff=cutoff, rewrites=rewrites)
+            if not rewrites:
+                job["reason"] = "Your other changes already did what these rewrites did; none lowers the passage further."
+
     def states(self, hashes: list[str]) -> dict:
         """Each paragraph's state, place in the queue and how many rewrites are ready, in one look (no rewrite texts)."""
         with self.lock:

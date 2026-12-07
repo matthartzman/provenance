@@ -156,6 +156,37 @@ def test_replace_reports_progress_on_the_raw_score_when_the_shown_score_cannot_m
     assert [x.get("replaced", False) for x in stored["paragraphs"][:2]] == [True, True]
 
 
+def test_rewrites_are_regraded_after_another_paragraph_of_the_passage_was_replaced(service, book_docx):
+    base, api, eng, queue, home = service
+    eng.passage_both = lambda texts: (0.99, 5.0 - 2 * sum(t == "Short rewrite." for t in texts))
+    eng.logit_at = lambda p: 1.0
+    status, out = _scan(base, book_docx)
+    p = next(x for x in out["passages"] if len(x["paragraphs"]) >= 2)
+    queue.run_pending()
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    _, s = call(f"{base}/suggestions?scan_id={out['scan_id']}&hash={second['hash']}")
+    assert s["rewrites"][0]["toward"] == 0.5  # raw 5 -> 3, line at 1
+    call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": first["hash"],
+                             "current_text": first["text"], "rewrite_index": 0})
+    _, s = call(f"{base}/suggestions?scan_id={out['scan_id']}&hash={second['hash']}")
+    assert s["rewrites"][0]["toward"] == 1.0  # now measured from raw 3: 3 -> 1 reaches the line
+
+
+def test_a_rewrite_that_no_longer_lowers_the_passage_drops_out_and_says_why(service, book_docx):
+    base, api, eng, queue, home = service
+    # one rewritten paragraph lowers the passage; a second adds nothing more
+    eng.passage_both = lambda texts: (0.99, 3.0 if "Short rewrite." in texts else 5.0)
+    eng.logit_at = lambda p: 1.0
+    status, out = _scan(base, book_docx)
+    p = next(x for x in out["passages"] if len(x["paragraphs"]) >= 2)
+    queue.run_pending()
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": first["hash"],
+                             "current_text": first["text"], "rewrite_index": 0})
+    _, s = call(f"{base}/suggestions?scan_id={out['scan_id']}&hash={second['hash']}")
+    assert s["rewrites"] == [] and "none lowers the passage further" in s["reason"]
+
+
 def test_replace_still_works_after_a_listed_option_was_swapped_into_the_paragraph(service, book_docx):
     base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
     api = service[1]
