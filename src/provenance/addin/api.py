@@ -117,6 +117,7 @@ class Api:
             ("POST", "/prioritise"): self.prioritise,
             ("POST", "/replace"): self.replace,
             ("POST", "/decide"): self.decide,
+            ("POST", "/phrase-swap"): self.phrase_swap,
             ("POST", "/phrase-suggest"): self.phrase_suggest,
             ("GET", "/phrase-suggest"): self.phrase_poll,
             ("POST", "/phrase-replace"): self.phrase_replace,
@@ -277,6 +278,36 @@ class Api:
                 if para.get("word_index") == word_index:
                     return p, para
         return None, None
+
+    def phrase_swap(self, body: dict):
+        """The panel put one of a phrase's listed options into Word. Not logged (a listed word is not AI-written text),
+        but the scan follows the new text so Replace and in-context suggestions still accept the paragraph."""
+        stored = self.engine.scans.get(body.get("scan_id", ""))
+        if stored is None:
+            return EXPIRED
+        words = stored.get("word_paragraphs") or []
+        i = body.get("word_index")
+        if not isinstance(i, int) or not 0 <= i < len(words) or para_hash(words[i]) != body.get("hash"):
+            return 409, {"error": STALE}
+        old = words[i]
+        start, length, text = int(body.get("start") or 0), int(body.get("length") or 0), str(body.get("text", ""))
+        if not 0 <= start <= start + length <= len(old):
+            raise ValueError("Those words are not in the paragraph; Rescan.")
+        listed = options_for(old[start: start + length], str(body.get("phrase") or ""), self.alts, self.alt_grades, paragraph=old, start=start)
+        # punctuation alone (an em dash's options, whose list depends on the dashes around it) cannot be AI-written text
+        if text not in [a["text"] for a in listed] and any(c.isalnum() for c in text):
+            raise ValueError("Only a listed option can be swapped in here.")
+        now = old[:start] + text + old[start + length:]
+        before, after = para_hash(old), para_hash(now)
+        with self.lock:
+            words[i] = now
+            for p in stored["passages"].values():
+                for para in p["paragraphs"]:
+                    if para.get("word_index") == i and para["hash"] == before:
+                        para["text"], para["hash"] = now, after
+                        p["texts"][para["pos"]] = now
+            self.queue.rename(before, after, now)
+        return 200, {"paragraph": now, "new_hash": after}
 
     def phrase_suggest(self, body: dict):
         """Start writing three versions of the sentence holding a marked phrase; poll with GET."""

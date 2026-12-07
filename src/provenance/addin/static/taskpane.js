@@ -1,7 +1,7 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
   CARD_TITLE, GROUP_TITLE, alternativeLine, scoreChange, sentenceSpan, usageLine, contextLabel, contextWaitText, decisionText, noRewriteText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteProgress, scanStep, scanSummary, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
-  replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, toBase64, underlined, uploadTooLarge, wordText, clockText,
+  replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, moveHash, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -384,9 +384,9 @@ function renderDetail(hash) {
     ${passage.group !== "cleared" && !entry.para.replaced && pinpointText(entry.para, passage) ? `<div class="reason">${esc(pinpointText(entry.para, passage))}</div>` : ""}
     ${paragraphNav(passage, hash)}
     ${body}
+    <div id="detail-msg"></div>
     ${passage.tip ? `<div class="tip"><b>Edit it yourself:</b> ${esc(passage.tip)}</div>` : ""}
     ${phrasesIn(entry.para) ? `<div class="reason">Phrasing common in AI text here: ${phrasesIn(entry.para)}</div>` : ""}
-    <div id="detail-msg"></div>
     <div class="detail-actions">
       <button id="keep" title="Your own writing: recorded, and listed as kept in the disclosure report">Keep: my own writing</button>
       <button id="declare" title="Written with an AI tool: recorded, and listed as AI-assisted in the disclosure report">Declare AI-assisted</button>
@@ -396,7 +396,7 @@ function renderDetail(hash) {
 
 function detailMessage(text, kind = "error") {
   const m = $("detail-msg");
-  if (m) { m.className = kind; m.textContent = text; }
+  if (m) { m.className = kind; m.textContent = text; m.scrollIntoView({ block: "nearest" }); }
 }
 
 async function refreshSuggestion(hash, rerender = false) {
@@ -690,8 +690,13 @@ async function swapAlternative(k, i, select = true) {
         if (other.start >= hit.start + hit.length) other.start += delta;
         other.hash = newHash;
       }
+      const oldHash = hit.hash;
       S.paragraphs[hit.word_index] = now;
       hit.hash = newHash;
+      moveHash(S, oldHash, newHash, now);  // the passage follows its new text, so Replace still accepts it
+      // the service follows too; if it cannot, Replace says the paragraph changed and a Rescan puts it right
+      await api("/phrase-swap", { scan_id: S.scan.scan_id, word_index: hit.word_index, hash: oldHash, start: hit.start,
+        length: hit.length, phrase: hit.phrase, text: alt.text }).catch(() => {});
   });
   S.phraseDone.add(k);
   return alt;

@@ -127,6 +127,34 @@ def test_replace_reports_progress_on_the_raw_score_when_the_shown_score_cannot_m
     assert [x.get("replaced", False) for x in stored["paragraphs"][:2]] == [True, True]
 
 
+def test_replace_still_works_after_a_listed_option_was_swapped_into_the_paragraph(service, book_docx):
+    base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
+    api = service[1]
+    first = para["text"].split()[0]
+    api.alts = {"opening": ["plainly"]}
+    swap = {"scan_id": out["scan_id"], "word_index": para["word_index"], "hash": para["hash"],
+            "start": 0, "length": len(first), "phrase": "opening", "text": "plainly"}
+    status, res = call(base + "/phrase-swap", swap)
+    now = "plainly" + para["text"][len(first):]
+    assert status == 200 and res["new_hash"] == para_hash(now) and res["paragraph"] == now
+    status, res = call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": para_hash(now),
+                                           "current_text": now, "rewrite_index": 0})
+    assert status == 200 and res["text"] == "Short rewrite."
+    led = load_ledger(ledger_path("C:/books/draft.docx", home))
+    assert [f for f in led["flags"] if f["status"] == "replaced"]
+
+
+def test_phrase_swap_accepts_only_a_listed_option_and_the_scanned_text(service, book_docx):
+    base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
+    service[1].alts = {"opening": ["plainly"]}
+    first = para["text"].split()[0]
+    swap = {"scan_id": out["scan_id"], "word_index": para["word_index"], "hash": para["hash"],
+            "start": 0, "length": len(first), "phrase": "opening", "text": "Something an AI wrote"}
+    assert call(base + "/phrase-swap", swap)[0] == 400  # not a listed option: a swap is never a way round the review log
+    assert call(base + "/phrase-swap", {**swap, "text": "plainly", "hash": "stale"})[0] == 409
+    assert call(base + "/phrase-swap", {**swap, "text": "; "})[0] == 200  # punctuation only: always allowed
+
+
 def test_replace_with_the_text_already_there_is_refused_and_not_logged(service, book_docx):
     base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
     api = service[1]

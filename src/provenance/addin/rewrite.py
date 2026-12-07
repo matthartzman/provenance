@@ -199,6 +199,14 @@ class RewriteQueue:
             self.lock.notify_all()
             return True
 
+    def rename(self, old: str, new: str, text: str) -> None:
+        """A paragraph's text changed by a listed word swap: its job, and any rewrites already written, follow it."""
+        with self.lock:
+            job = self.jobs.pop(old, None)
+            if job is not None:
+                job.update(hash=new, paragraph=text)
+                self.jobs[new] = job
+
     def get(self, h: str) -> dict:
         with self.lock:
             job = self.jobs.get(h)

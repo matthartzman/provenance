@@ -253,3 +253,19 @@ test("usageLine sums Claude token use for the settings panel", async () => {
   assert.equal(usageLine({ requests: 12, input_tokens: 30412, output_tokens: 5120 }),
     "Claude so far: 12 request(s), 30,412 tokens sent, 5,120 written back (counted on this PC, for estimating the cost).");
 });
+
+test("moveHash carries a paragraph's panel state to its new text after a word swap", async () => {
+  const { moveHash } = await import("../../src/provenance/addin/static/logic.mjs");
+  const entry = { para: { hash: "old", text: "a" }, passage: {} };
+  const S = { byHash: new Map([["old", entry]]), annIds: new Map([["old", ["id1"]]]), hashByAnn: new Map([["id1", "old"]]),
+    sugg: new Map([["old", { state: "ready" }]]), fetched: new Set(["old"]), dismissed: new Set(), current: "old" };
+  assert.equal(moveHash(S, "old", "new", "b"), entry);
+  assert.deepEqual([...S.byHash.keys()], ["new"]);
+  assert.deepEqual(entry.para, { hash: "new", text: "b" });
+  assert.deepEqual(S.annIds.get("new"), ["id1"]);
+  assert.equal(S.hashByAnn.get("id1"), "new");
+  assert.equal(S.sugg.get("new").state, "ready");
+  assert.ok(S.fetched.has("new") && !S.fetched.has("old"));
+  assert.equal(S.current, "new");
+  assert.equal(moveHash(S, "missing", "x", "c"), null);  // a paragraph outside every passage: nothing to carry
+});
