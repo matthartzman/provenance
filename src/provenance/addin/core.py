@@ -44,13 +44,13 @@ def _times(r: float) -> str:
 
 
 def ranges(cal, sensitivity: str) -> dict:
-    """Group headers' ranges, e.g. {"strong": "over 50×", "mild": "10–50×", "weak": "under 10×"}; {} without a table."""
+    """Group headers' ranges, e.g. {"strong": ">50×", "mild": "10–50×", "weak": "<10×"}; {} without a table."""
     hi = cal.ratio_for(cal.threshold_for("strict"))
     lo = cal.ratio_for(cal.threshold_for(sensitivity))
     if hi is None or lo is None:
         return {}
     h, l = _times(hi[0]), _times(lo[0])
-    return {"strong": f"over {h}×", "mild": f"{l}–{h}×", "weak": f"under {l}×"}
+    return {"strong": f">{h}×", "mild": f"{l}–{h}×", "weak": f"<{l}×"}  # symbols keep each group header on one line
 
 
 def map_paragraphs(block_texts: list[str], word_paragraphs: list[str]) -> list[Optional[int]]:

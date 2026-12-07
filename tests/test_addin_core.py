@@ -40,7 +40,7 @@ def test_groups_follow_the_calibration_cutoffs():
 
 def test_group_ranges_come_from_the_table_and_are_empty_without_one():
     r = ranges(Cal(TABLE), "sensitive")  # strict 0.95 -> 60 (floored), sensitive 0.8 -> 8
-    assert r == {"strong": "over 60×", "mild": "8–60×", "weak": "under 8×"}
+    assert r == {"strong": ">60×", "mild": "8–60×", "weak": "<8×"}  # symbols keep each group on one line
     assert ranges(Cal(), "balanced") == {}
 
 
@@ -66,7 +66,7 @@ def test_scan_returns_strong_passages_with_word_indexes(book_docx, tmp_path):
     p = out["passages"][0]
     assert p["group"] == "strong" and p["ratio"] == 60.0 and p["ratio_floored"] is True
     assert p["id"].startswith("P-") and p["tip"] and all(isinstance(x["word_index"], int) for x in p["paragraphs"])
-    assert out["ranges"]["strong"] == "over 60×"
+    assert out["ranges"]["strong"] == ">60×"
     assert not list(tmp_path.joinpath("tmp").glob("*.docx"))  # the uploaded copy is deleted
 
 
