@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  pageOrder, visiblePassages, stepIn, positionText, nextMarkedParagraph, stepHint, shouldFollow,
   colourFor, groupCounts, joinSlices, normalise, numberLine, paraHash, replaceAllowed, rewriteLabel, toBase64, wordText,
 } from "../../src/provenance/addin/static/logic.mjs";
 
@@ -299,4 +300,52 @@ test("with Claude chosen the summary says rewrites come only on request", () => 
   const passages = [{ group: "strong", paragraphs: [{ key: true }] }];
   assert.equal(scanSummary(passages, 30, 1, true),
     "Scan 1 took 0:30: 1 passage flagged. Open a paragraph and ask Claude for rewrites; nothing is sent until you do.");
+});
+
+// ------------------------------------------------------------------ page order and navigation
+
+const P = (id, group, idxs, extra = {}) => ({ id, group, first_group: group, window: idxs[0] ?? 99,
+  paragraphs: idxs.map((i, n) => ({ hash: `${id}-${n}`, word_index: i, key: true })), ...extra });
+
+test("passages are listed in page order whatever their group", () => {
+  const ps = [P("a", "strong", [40]), P("b", "weak", [3]), P("c", "mild", [12]), P("d", "mild", [])];
+  assert.deepEqual(pageOrder(ps).map((p) => p.id), ["b", "c", "a", "d"]);
+});
+
+test("tabs filter by group or by the group a passage started in; ready-only narrows further", () => {
+  const ps = [P("a", "strong", [1]), P("b", "mild", [2]), P("c", "weak", [3], { first_group: "mild" })];
+  assert.deepEqual(visiblePassages(ps, { filter: "mild", readyOnly: false }, {}, new Set()).map((p) => p.id), ["b", "c"]);
+  const states = { "a-0": { state: "ready", count: 2 } };
+  assert.deepEqual(visiblePassages(ps, { filter: "all", readyOnly: true }, states, new Set()).map((p) => p.id), ["a"]);
+  assert.deepEqual(visiblePassages([], { filter: "all", readyOnly: false }, {}, new Set()), []);
+});
+
+test("next and previous stop at the ends; position reads n of m", () => {
+  const list = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  assert.equal(stepIn(list, "b", 1).id, "c");
+  assert.equal(stepIn(list, "c", 1), null);
+  assert.equal(stepIn(list, "a", -1), null);
+  assert.equal(positionText(list, "b"), "2 of 3");
+  assert.equal(positionText(list, "zz"), "");
+});
+
+test("next marked paragraph skips unmarked, replaced and dismissed ones", () => {
+  const p = { paragraphs: [{ hash: "1", key: true }, { hash: "2", key: false }, { hash: "3", key: true, replaced: true },
+    { hash: "4", key: true }, { hash: "5", key: true }] };
+  assert.equal(nextMarkedParagraph(p, "1", new Set(["4"])), "5");
+  assert.equal(nextMarkedParagraph(p, "5", new Set()), null);
+});
+
+test("next hint skips dismissed and changed ones", () => {
+  assert.equal(stepHint([{}, {}, {}, {}], 0, 1, new Set([1, 2])), 3);
+  assert.equal(stepHint([{}, {}], 1, 1, new Set()), null);
+  assert.equal(stepHint([{}, {}, {}], 2, -1, new Set([1])), 0);
+});
+
+test("the pane follows Word: always on an underline click, on a cursor move only in the reading views, never mid-change", () => {
+  assert.equal(shouldFollow({ view: "settings", busy: false, cause: "click" }), true);
+  assert.equal(shouldFollow({ view: "settings", busy: false, cause: "cursor" }), false);
+  assert.equal(shouldFollow({ view: "dashes", busy: false, cause: "cursor" }), false);
+  assert.equal(shouldFollow({ view: "passage", busy: false, cause: "cursor" }), true);
+  assert.equal(shouldFollow({ view: "passage", busy: true, cause: "click" }), false);
 });
