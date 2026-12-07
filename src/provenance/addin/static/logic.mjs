@@ -43,21 +43,19 @@ function times(r) {
   return r >= 10 ? r.toFixed(0) : String(Number(r.toFixed(1)));
 }
 
-export function numberLine(p) {
-  const score = Number(p.score).toFixed(2);
-  if (p.ratio == null) return `${score} · recalibrate to see how much more common in AI text`;
-  return `${p.ratio_floored ? "over " : ""}${times(p.ratio)}× more common in AI text than in your writing · ${score}`;
+/** The × ratio, shown once in a passage's header; "" for an old calibration without one. */
+export function ratioLine(p) {
+  if (p.ratio == null) return "";
+  return `${p.ratio_floored ? "over " : ""}${times(p.ratio)}× more common in AI text than in your writing`;
 }
 
 const pct = (x) => `${Math.max(1, Math.round(100 * x))}%`;
 
-export function rewriteLabel(rewrite, original) {
-  if (rewrite.clears) return `clears the flag (${Number(rewrite.score).toFixed(2)})`;
-  if (rewrite.toward != null) {  // judged on the raw score: the shown score is flat near the top
-    const from = Number(original).toFixed(2), to = Number(rewrite.score).toFixed(2);
-    return `moves the passage ${pct(rewrite.toward)} of the way to the cut-off${from !== to ? ` (${from} to ${to})` : ""}`;
-  }
-  return `lowers the passage from ${Number(original).toFixed(2)} to ${Number(rewrite.score).toFixed(2)}`;
+// "Clear" means under the flag line: the threshold of the chosen sensitivity.
+export function rewriteLabel(rewrite) {
+  if (rewrite.clears) return "gets the passage to clear";
+  if (rewrite.toward != null) return `moves the passage ${pct(rewrite.toward)} of the way to clear`;  // judged on the raw score
+  return "lowers the passage's score";
 }
 
 export const GROUP_TITLE = { strong: "Strong", mild: "Mild", weak: "Weak" };
@@ -154,8 +152,8 @@ export function pinpointText(para, passage) {
   if (para.drop == null) return "";
   if (para.toward == null) return para.key ? "It is one of the paragraphs driving the score." : "It adds little to the score: rewrite the marked paragraphs first.";
   return para.key
-    ? `Leaving this paragraph out would move the passage ${pct(para.toward)} of the way to the cut-off: it is one of the paragraphs driving the score.`
-    : `Leaving this paragraph out would move the passage only ${pct(para.toward)} of the way to the cut-off: rewrite the marked paragraphs first.`;
+    ? `Leaving this paragraph out would move the passage ${pct(para.toward)} of the way to clear: it is one of the paragraphs driving the score.`
+    : `Leaving this paragraph out would move the passage only ${pct(para.toward)} of the way to clear: rewrite the marked paragraphs first.`;
 }
 
 // The rewrite queue's progress: a bold head, the detail, and what the author can do meanwhile.
@@ -244,20 +242,11 @@ export function underlined(filter, kind) {
   return filter === "all" || filter === kind;
 }
 
-// What the panel says after a Replace. Near the top the shown score is flat, so say how far the passage moved instead.
-export function replacedText(res, before) {
-  const score = Number(res.score).toFixed(2), was = Number(before).toFixed(2);
-  if (res.clears) return `Replaced. The passage now scores ${score}, below the cut-off. Recorded in the review log.`;
-  if (res.progress != null) {
-    const moved = `Replaced. The passage has now moved ${pct(res.progress)} of the way to the cut-off`;
-    if (was !== score) return `${moved} (${was} to ${score}). Recorded in the review log.`;
-    return `${moved}. Its score still shows ${score}: the scale is flat this high, so rewrite another marked paragraph to go further. Recorded in the review log.`;
-  }
-  return `Replaced. The passage now scores ${score}. Recorded in the review log.`;
-}
-
-export function progressLine(passage) {
-  return passage.progress == null ? "" : `Your replacements so far have moved this passage ${pct(passage.progress)} of the way to the cut-off.`;
+// What the passage view says after a Replace; the meter shows the rest.
+export function replacedText(res) {
+  if (res.clears) return "Replaced. The passage is now clear. Recorded in the review log.";
+  if (res.progress != null) return `Replaced. The passage has moved ${pct(res.progress)} of the way to clear. Recorded in the review log.`;
+  return "Replaced. Recorded in the review log.";
 }
 
 // The author's answer on a passage, as the panel shows it.
@@ -279,22 +268,13 @@ export function alternativeLine(a) {
 export function contextLabel(v) {
   if (v.toward == null) return "not in a flagged passage, so not graded";
   if (v.toward <= 0) return "does not move the passage's score";
-  return `moves the passage ${pct(v.toward)} of the way to the cut-off`;
+  return `moves the passage ${pct(v.toward)} of the way to clear`;
 }
 
 export function contextWaitText(job) {
   return `Writing three versions of this sentence with ${job.rewriter} · ${clockText(job.elapsed || 0)}`;
 }
 
-// Where a passage's score started at the scan and where it is now, after the author's replacements.
-export function scoreChange(p) {
-  if (p.first_score == null) return "";
-  const was = Number(p.first_score).toFixed(2), now = Number(p.score).toFixed(2);
-  if (p.group === "cleared") return `Score ${was} → ${now} · cleared`;
-  const moved = p.progress != null ? ` · ${pct(p.progress)} of the way to the cut-off` : "";
-  if (was !== now) return `Score ${was} → ${now}${moved}`;
-  return moved ? `Score still ${now} (flat this high)${moved}` : "";
-}
 
 // Same as provenance.addin.phrases.sentence_span: the sentence holding text[start:end].
 export function sentenceSpan(text, start, end) {
@@ -324,6 +304,272 @@ export function moveHash(S, old, neu, text) {
   for (const m of [S.annIds, S.sugg]) if (m.has(old)) { m.set(neu, m.get(old)); m.delete(old); }
   for (const [id, h] of S.hashByAnn) if (h === old) S.hashByAnn.set(id, neu);
   for (const s of [S.fetched, S.dismissed]) if (s.delete(old)) s.add(neu);
+  if (S.states && old in S.states) { S.states[neu] = S.states[old]; delete S.states[old]; }
   if (S.current === old) S.current = neu;
   return entry;
+}
+
+// ------------------------------------------------------------------ page order and navigation
+
+const firstIndex = (p) => {
+  const at = p.paragraphs.map((x) => x.word_index).filter((i) => i != null);
+  return at.length ? Math.min(...at) : Infinity;
+};
+
+/** Passages in the order they appear on the page (the author reads in Word); ones not found in Word go last. */
+export function pageOrder(passages) {
+  return [...passages].sort((a, b) => (firstIndex(a) - firstIndex(b)) || ((a.window ?? 0) - (b.window ?? 0)));
+}
+
+/** A marked paragraph still waiting for the author: drives the score, not replaced, not dismissed. */
+const live = (para, dismissed) => para.key !== false && !para.replaced && !dismissed.has(para.hash);
+
+/** Some paragraph of this passage has rewrites ready to put in. */
+export function readyToReplace(passage, states, dismissed) {
+  return passage.paragraphs.some((x) => live(x, dismissed) && states[x.hash]?.state === "ready" && (states[x.hash].count || 0) > 0);
+}
+
+/** What a tab (and the Ready-to-replace tick) shows, in page order. */
+export function visiblePassages(passages, { filter = "all", readyOnly = false } = {}, states = {}, dismissed = new Set()) {
+  return pageOrder(passages).filter((p) => (filter === "all" || p.group === filter || p.first_group === filter)
+    && (!readyOnly || readyToReplace(p, states, dismissed)));
+}
+
+/** The Next / n-of-N order: what the filter shows, plus the passage on screen at its page position even when the
+ * filter no longer lists it (its last ready rewrite went in, or Word opened it from another tab). */
+export function navList(passages, opts, states, dismissed, currentId) {
+  const shown = new Set(visiblePassages(passages, opts, states, dismissed).map((p) => p.id));
+  return pageOrder(passages).filter((p) => shown.has(p.id) || (currentId != null && p.id === currentId));
+}
+
+/** Next and Previous wait while the pane is writing a change into the document. */
+export function canStep(list, id, dir, busy) {
+  return !busy && stepIn(list, id, dir) != null;
+}
+
+/** The list status of one paragraph, from a fresh /suggestions answer for it. */
+export function patchState(states, hash, s) {
+  const was = states[hash] || {};
+  const now = { ...was, state: s.state, count: (s.rewrites || []).length };
+  if (s.ahead != null) now.ahead = s.ahead;
+  return { ...states, [hash]: now };
+}
+
+/** With nothing flagged and no phrase hints the tabs hide, so the list goes back to All. */
+export function listFilter(filter, passages, phrases) {
+  return passages || phrases ? filter : "all";
+}
+
+export function stepIn(list, id, dir) {
+  const i = list.findIndex((x) => x.id === id);
+  return i < 0 ? null : list[i + dir] ?? null;
+}
+
+export function positionText(list, id) {
+  const i = list.findIndex((x) => x.id === id);
+  return i < 0 ? "" : `${i + 1} of ${list.length}`;
+}
+
+export function nextMarkedParagraph(passage, hash, dismissed = new Set()) {
+  const i = passage.paragraphs.findIndex((x) => x.hash === hash);
+  return passage.paragraphs.slice(i + 1).find((x) => live(x, dismissed))?.hash ?? null;
+}
+
+export function stepHint(phrases, k, dir, gone = new Set()) {
+  for (let i = k + dir; i >= 0 && i < phrases.length; i += dir) if (!gone.has(i)) return i;
+  return null;
+}
+
+/** Whether a Word event moves the pane: never in the middle of a change; an underline click always; a cursor move only
+ * while reading (List, Passage, Phrase), so Settings and the em-dash preview keep what the author was doing. */
+/** What a cursor move in Word does to the view: "same" (still in what is shown: the passage's paragraph, or the
+ * paragraph holding the hint), "open" (another flagged paragraph), or "away" (somewhere unflagged). */
+export function cursorAction({ view, h, current, hintHash, flagged }) {
+  if (view === "passage" && h === current) return "same";
+  if (view === "phrase" && h === hintHash) return "same";
+  return flagged ? "open" : "away";
+}
+
+export function shouldFollow({ view, busy, cause }) {
+  if (busy) return false;
+  if (cause === "click") return true;
+  return ["list", "passage", "phrase"].includes(view);
+}
+
+// ------------------------------------------------------------------ the meter: Strong → Mild ┃ Clear
+
+/** Where each zone sits on the meter, 0 at the Strong end and 1 at the Clear end; the flag line is at 0.65 and the
+ * Weak band ("under the line, but close") is the first stretch of Clear. */
+export const METER = { strong: [0, 0.35], mild: [0.35, 0.65], weak: [0.65, 0.82], clear: [0.82, 1] };
+const FLAG_AT = 0.65;
+
+const lerp = (x, x0, x1, y0, y1) => (x1 === x0 ? y0 : y0 + ((x - x0) * (y1 - y0)) / (x1 - x0));
+const clamp = (x, [lo, hi]) => Math.min(hi, Math.max(lo, x));
+
+/** A probability placed on the meter by the thresholds the groups are cut at. */
+export function meterPosition(prob, T) {
+  const p = Math.min(1, Math.max(0, Number(prob)));
+  if (p >= T.strong) return lerp(p, 1, T.strong, 0, 0.35);
+  if (p >= T.flag) return lerp(p, T.strong, T.flag, 0.35, FLAG_AT);
+  if (p >= T.weak) return lerp(p, T.flag, T.weak, FLAG_AT, 0.82);
+  return lerp(p, T.weak, 0, 0.82, 1);
+}
+
+const ZONE_LABEL = { strong: "Strong", mild: "Mild", weak: "Weak: under the line, but close", clear: "Clear" };
+const flaggedAtScan = (p) => p.first_group === "strong" || p.first_group === "mild";
+
+/** One meter for a passage: where it sits, which zone it is in, and how far the author's changes have taken it. */
+export function meterModel(p, T) {
+  // the author's replacements took a flagged passage under the line: the service regroups it Weak (or none, "cleared")
+  const nowClear = p.group === "cleared" || (flaggedAtScan(p) && p.group === "weak");
+  const zone = nowClear ? "clear" : (p.group in METER ? p.group : "clear");
+  let position = clamp(meterPosition(p.score, T), METER[zone]);
+  const moved = p.progress != null && flaggedAtScan(p);
+  if (moved) {  // the probability is flat near the top: the raw-score progress moves the marker, as Your changes says
+    const start = clamp(meterPosition(p.first_score ?? p.score, T), METER[p.first_group]);
+    position = Math.max(position, start + Number(p.progress) * (FLAG_AT - start));
+  }
+  const label = ZONE_LABEL[zone];
+  let changes = "";
+  if (flaggedAtScan(p) && zone === "clear") changes = "Your changes: cleared";
+  else if (moved) changes = `Your changes: ${pct(p.progress)} of the way to clear`;
+  const valueText = moved && zone !== "clear" ? `${label}, ${pct(p.progress)} of the way to clear` : label;
+  return { position, zone, label, changes, valueText };
+}
+
+/** The decimals, behind Details. */
+export function detailsRows(p, T) {
+  const f = (x) => Number(x).toFixed(2);
+  const rows = [["Score now", f(p.score)]];
+  if (p.first_score != null && f(p.first_score) !== f(p.score)) rows.push(["Score at the scan", f(p.first_score)]);
+  rows.push(["Flag line", f(T.flag)], ["Strong from", f(T.strong)], ["Passage", String(p.id)],
+    ["Paragraphs driving it", pinpointSummary(p) || "all of them"]);
+  return rows;
+}
+
+// ------------------------------------------------------------------ the status on each list item
+
+/** What a list item says about its rewrites, from the one-request states (GET /suggestion-states). */
+export function badgeFor(passage, states = {}, dismissed = new Set(), sendsText = false) {
+  if (passage.decision === "kept") return { text: "Kept", kind: "done" };
+  if (passage.decision === "disclosed") return { text: "Declared AI-assisted", kind: "done" };
+  if (passage.group === "cleared" || ((passage.first_group === "strong" || passage.first_group === "mild") && passage.group === "weak")) {
+    return { text: "Clear", kind: "done" };
+  }
+  const keyed = passage.paragraphs.filter((x) => x.key !== false);
+  const marked = keyed.length ? keyed : passage.paragraphs;
+  if (marked.length && marked.every((x) => dismissed.has(x.hash))) return { text: "Dismissed", kind: "off" };
+  const liveOnes = marked.filter((x) => !x.replaced && !dismissed.has(x.hash));
+  const st = liveOnes.map((x) => states[x.hash]).filter(Boolean);
+  const ready = st.filter((s) => s.state === "ready").reduce((n, s) => n + (s.count || 0), 0);
+  if (ready) return { text: `${ready} rewrite${ready === 1 ? "" : "s"} ready`, kind: "ready" };
+  if (st.some((s) => s.state === "running")) return { text: "Writing…", kind: "busy" };
+  const queued = st.filter((s) => s.state === "pending");
+  if (queued.length) return { text: `In queue (#${Math.min(...queued.map((s) => s.ahead || 0)) + 1})`, kind: "queue" };
+  if (st.some((s) => s.state === "on_request")) return { text: sendsText ? "Ask Claude" : "Ask for rewrites", kind: "ask" };
+  if (st.some((s) => s.state === "unavailable")) return { text: "Rewriter unavailable", kind: "none" };
+  if (marked.some((x) => x.replaced)) return { text: "Replaced", kind: "done" };
+  if (liveOnes.length && st.length === liveOnes.length && st.every((s) => s.state === "ready")) return { text: "No rewrite: see why", kind: "none" };
+  return { text: "", kind: "" };
+}
+
+// ------------------------------------------------------------------ compare with original
+
+/** Word-level differences between the original and a rewrite (longest common subsequence over words and spaces). */
+export function wordDiff(before, after) {
+  const a = String(before).split(/(\s+)/).filter(Boolean), b = String(after).split(/(\s+)/).filter(Boolean);
+  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  }
+  const out = [];
+  const push = (op, text) => { const last = out[out.length - 1]; if (last?.op === op) last.text += text; else out.push({ op, text }); };
+  let i = 0, j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { push("same", a[i]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) push("del", a[i++]);
+    else push("add", b[j++]);
+  }
+  while (i < a.length) push("del", a[i++]);
+  while (j < b.length) push("add", b[j++]);
+  return out;
+}
+
+// ------------------------------------------------------------------ the Showing-in-Word box
+
+/** The first words of a paragraph, cut at a word boundary. */
+export function opening(text, n = 90) {
+  const t = String(text ?? "");
+  if (t.length <= n) return t;
+  let cut = t.slice(0, n);
+  if (!/\s/.test(t[n])) cut = cut.slice(0, Math.max(cut.lastIndexOf(" "), 1));
+  return cut.trimEnd() + "…";
+}
+
+/** Where the paragraph the pane shows sits: its section and its place in the passage. */
+export function showingWhere(passage, hash) {
+  const n = passage.paragraphs.length, i = passage.paragraphs.findIndex((x) => x.hash === hash);
+  const where = n === 1 ? "this passage's only paragraph" : `paragraph ${i + 1} of ${n} in this passage`;
+  return passage.section ? `${passage.section} · ${where}` : where;
+}
+
+// ------------------------------------------------------------------ where rewrites are written
+
+export function rewriterChip(settings) {
+  return settings?.claude_opt_in ? "Rewrites: Claude, text leaves this PC" : "Rewrites: on this PC";
+}
+
+export const REWRITER_CARDS = {
+  local: { title: "On this PC", note: "Private, slow: minutes per paragraph" },
+  claude: { title: "Claude", note: "Fast; text leaves this PC; paid per use" },
+};
+
+// ------------------------------------------------------------------ plain words for the author
+
+export const COPY = {
+  serviceDown: "The review service on this PC isn't running. Start it the way the setup guide shows, then press Try again.",
+  testMode: "The review service is running without its detector, so it cannot scan. Restart it the way the setup guide shows.",
+  modelsDown: "The program that writes rewrites on this PC isn't running. Start it, then press Check again.",
+  notInstalled: "not installed on this PC",
+  phrasesNotReady: "Phrase hints need your own writing samples and the AI samples; they appear once the service has loaded them.",
+  expired: "The service restarted, so this scan expired; press Rescan.",
+  leftParagraph: "Your cursor has left this paragraph.",
+  editedParagraph: "You've changed this paragraph since the scan; these rewrites are for the old text. Rescan to check it.",
+  saveFirst: "Save the document first: Keep and Replace are recorded against the file.",
+  phraseHint: "A hint, not a finding: people use these too. Keep it if it is how you write; otherwise say it your own way.",
+  tables: (n) => `${n} passage${n === 1 ? " in tables was not checked closely and is" : "s in tables were not checked closely and are"} not underlined.`,
+  dashSummary: (n) => (n === 1 ? "1 change, to the punctuation its sentence needs." : `${n} changes, each to the punctuation its sentence needs.`),
+  dashDone: (changed, missed) => `Changed ${changed}.${missed ? ` ${missed} could not be found (their paragraphs changed); Rescan.` : ""} Use Undo in Word to reverse.`,
+};
+
+// ------------------------------------------------------------------ Word's theme, and edits in Word
+
+/** Whether Word's body background is dark; null when the colour cannot be read (then the system setting decides). */
+export function isDarkColour(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex ?? "").trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  const lum = (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+  return lum < 0.4;
+}
+
+/** The cursor's paragraph is the shown paragraph with the author's edits in it (same opening or same ending), rather than
+ * some other paragraph. Word gives no stable id for a paragraph across edits, so this is judged from the text. */
+export function editedVersionOf(was, now) {
+  const a = normalise(was), b = normalise(now);
+  if (!a || !b || a === b) return false;
+  const need = Math.min(20, Math.floor(a.length / 2));
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (suf < a.length && suf < b.length && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  return pre >= need || suf >= need;
+}
+
+/** The one line pinned at the top of the list after a scan. */
+export function statusLine(passages, hints, when) {
+  const bits = [];
+  if (passages) bits.push(`${passages} passage${passages === 1 ? "" : "s"}`);
+  if (hints) bits.push(`${hints} phrase hint${hints === 1 ? "" : "s"}`);
+  return `${bits.length ? bits.join(" · ") : "Nothing flagged"} · scanned ${when}`;
 }

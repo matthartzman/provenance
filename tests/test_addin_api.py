@@ -87,6 +87,34 @@ def _with_a_qualifying_rewrite(service, book_docx):
     return base, out, p, para, home
 
 
+def test_suggestion_states_answers_for_every_paragraph_in_one_request(service, book_docx):
+    base, api, eng, queue, _ = service
+    status, out = _scan(base, book_docx)
+    hashes = {para["hash"] for p in out["passages"] for para in p["paragraphs"]}
+    status, res = call(f"{base}/suggestion-states?scan_id={out['scan_id']}")
+    assert status == 200 and set(res["states"]) == hashes and res["sends_text"] is False
+    one = next(iter(res["states"].values()))
+    assert set(one) == {"state", "ahead", "count", "refused"} and "rewrites" not in one
+
+
+def test_suggestion_states_counts_ready_rewrites(service, book_docx):
+    base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
+    status, res = call(f"{base}/suggestion-states?scan_id={out['scan_id']}")
+    assert res["states"][para["hash"]]["state"] == "ready" and res["states"][para["hash"]]["count"] == 1
+
+
+def test_suggestion_states_for_an_expired_scan_is_gone(service):
+    status, out = call(f"{service[0]}/suggestion-states?scan_id=nope")
+    assert status == 410
+
+
+def test_scan_returns_the_thresholds_the_groups_are_cut_at(service, book_docx):
+    base, api, eng, queue, _ = service
+    status, out = _scan(base, book_docx)
+    assert out["thresholds"] == {"strong": eng.threshold("strict"), "flag": eng.threshold("balanced"),
+                                 "weak": 0.5 * eng.threshold("balanced")}
+
+
 def test_replace_refuses_stale_paragraph(service, book_docx):
     base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
     before = ledger_path("C:/books/draft.docx", home).read_text(encoding="utf-8")
@@ -126,6 +154,53 @@ def test_replace_reports_progress_on_the_raw_score_when_the_shown_score_cannot_m
     assert res["progress"] == 0.5  # measured from where the passage started, not from the last replace
     stored = api.engine.scans[out["scan_id"]]["passages"][p["id"]]
     assert [x.get("replaced", False) for x in stored["paragraphs"][:2]] == [True, True]
+
+
+def test_rewrites_are_regraded_after_another_paragraph_of_the_passage_was_replaced(service, book_docx):
+    base, api, eng, queue, home = service
+    eng.passage_both = lambda texts: (0.99, 5.0 - 2 * sum(t == "Short rewrite." for t in texts))
+    eng.logit_at = lambda p: 1.0
+    status, out = _scan(base, book_docx)
+    p = next(x for x in out["passages"] if len(x["paragraphs"]) >= 2)
+    queue.run_pending()
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    _, s = call(f"{base}/suggestions?scan_id={out['scan_id']}&hash={second['hash']}")
+    assert s["rewrites"][0]["toward"] == 0.5  # raw 5 -> 3, line at 1
+    call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": first["hash"],
+                             "current_text": first["text"], "rewrite_index": 0})
+    _, s = call(f"{base}/suggestions?scan_id={out['scan_id']}&hash={second['hash']}")
+    assert s["rewrites"][0]["toward"] == 1.0  # now measured from raw 3: 3 -> 1 reaches the line
+
+
+def test_a_rewrite_that_no_longer_lowers_the_passage_drops_out_and_says_why(service, book_docx):
+    base, api, eng, queue, home = service
+    # one rewritten paragraph lowers the passage; a second adds nothing more
+    eng.passage_both = lambda texts: (0.99, 3.0 if "Short rewrite." in texts else 5.0)
+    eng.logit_at = lambda p: 1.0
+    status, out = _scan(base, book_docx)
+    p = next(x for x in out["passages"] if len(x["paragraphs"]) >= 2)
+    queue.run_pending()
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": first["hash"],
+                             "current_text": first["text"], "rewrite_index": 0})
+    _, s = call(f"{base}/suggestions?scan_id={out['scan_id']}&hash={second['hash']}")
+    assert s["rewrites"] == [] and "none lowers the passage further" in s["reason"]
+
+
+def test_the_list_status_sees_rewrites_drop_out_after_another_paragraph_was_replaced(service, book_docx):
+    base, api, eng, queue, home = service
+    eng.passage_both = lambda texts: (0.99, 3.0 if "Short rewrite." in texts else 5.0)
+    eng.logit_at = lambda p: 1.0
+    status, out = _scan(base, book_docx)
+    p = next(x for x in out["passages"] if len(x["paragraphs"]) >= 2)
+    queue.run_pending()
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    _, st = call(f"{base}/suggestion-states?scan_id={out['scan_id']}")
+    assert st["states"][second["hash"]]["count"] == 1
+    call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": first["hash"],
+                             "current_text": first["text"], "rewrite_index": 0})
+    _, st = call(f"{base}/suggestion-states?scan_id={out['scan_id']}")
+    assert st["states"][second["hash"]]["count"] == 0  # the badge must not say "1 rewrite ready" for one that no longer helps
 
 
 def test_replace_still_works_after_a_listed_option_was_swapped_into_the_paragraph(service, book_docx):

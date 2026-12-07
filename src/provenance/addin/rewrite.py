@@ -176,9 +176,9 @@ def _plain_reason(exc: Exception, rewriter: str) -> str:
     if "refused the API key" in msg:
         return "Anthropic refused the API key: enter it again in Settings."
     if "cannot reach Ollama" in msg:
-        return "Ollama is not running (start it, then Rescan)."
+        return "The program that writes rewrites on this PC isn't running: start it, then press Try again."
     if "(404)" in msg or "not found" in msg:
-        return f"Model {rewriter} is not installed (run: ollama pull {rewriter})."
+        return f"The model {rewriter} isn't installed on this PC: choose another in Settings."
     return f"The rewriter failed: {msg[:160]}"
 
 
@@ -253,6 +253,37 @@ class RewriteQueue:
             ahead = sum(1 for j in self.jobs.values() if j["state"] == "pending" and self._rank(j) < self._rank(job))
             return {"state": job["state"], "rewrites": list(job["rewrites"]), "reason": job["reason"], "refused": list(job.get("refused", [])),
                     "ahead": ahead if job["state"] == "pending" else 0}
+
+    def regrade(self, h: str, texts: list[str], pos: int, original: float, cutoff: float) -> None:
+        """Grade a paragraph's ready rewrites again against the passage as it is now (another of its paragraphs was
+        replaced), so their figures agree with the passage; one that no longer lowers it drops out."""
+        with self.lock:
+            job = self.jobs.get(h)
+            if not job or job["state"] != "ready" or not job["rewrites"]:
+                return
+            candidates = [r["text"] for r in job["rewrites"]]
+        raw = cut_raw = None
+        if hasattr(self.engine, "passage_both"):
+            raw, cut_raw = self.engine.passage_both(texts)[1], self.engine.logit_at(cutoff)
+        found = [qualify(self.engine, texts, pos, c, original, cutoff, raw, cut_raw) for c in candidates]
+        rewrites = sorted((f for f in found if f), key=lambda f: f["score"])
+        with self.lock:
+            job.update(texts=list(texts), pos=pos, original=original, cutoff=cutoff, rewrites=rewrites)
+            if not rewrites:
+                job["reason"] = "Your other changes already did what these rewrites did; none lowers the passage further."
+
+    def states(self, hashes: list[str]) -> dict:
+        """Each paragraph's state, place in the queue and how many rewrites are ready, in one look (no rewrite texts)."""
+        with self.lock:
+            out = {}
+            for h in hashes:
+                job = self.jobs.get(h)
+                if not job:
+                    out[h] = {"state": "unknown", "ahead": 0, "count": 0, "refused": False}
+                    continue
+                ahead = sum(1 for j in self.jobs.values() if j["state"] == "pending" and self._rank(j) < self._rank(job)) if job["state"] == "pending" else 0
+                out[h] = {"state": job["state"], "ahead": ahead, "count": len(job["rewrites"]), "refused": bool(job.get("refused"))}
+            return out
 
     def counts(self) -> dict:
         with self.lock:

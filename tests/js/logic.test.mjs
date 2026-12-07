@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  colourFor, groupCounts, joinSlices, normalise, numberLine, paraHash, replaceAllowed, rewriteLabel, toBase64, wordText,
+  pageOrder, visiblePassages, stepIn, positionText, nextMarkedParagraph, stepHint, shouldFollow,
+  colourFor, groupCounts, joinSlices, normalise, paraHash, replaceAllowed, rewriteLabel, replacedText, meterPosition, meterModel, ratioLine, detailsRows, METER,
+  readyToReplace, badgeFor, wordDiff, opening, showingWhere, rewriterChip, REWRITER_CARDS, COPY, isDarkColour, editedVersionOf, statusLine, toBase64, wordText,
 } from "../../src/provenance/addin/static/logic.mjs";
 
 test("normalise and hash match the Python side", async () => {
@@ -21,19 +23,14 @@ test("group counts", () => {
   assert.deepEqual(c, { strong: 1, mild: 2, weak: 1, tables: 1 });
 });
 
-test("number line: ratio, floored ratio, and old calibrations", () => {
-  assert.equal(numberLine({ ratio: 12.4, ratio_floored: false, score: 0.871 }), "12× more common in AI text than in your writing · 0.87");
-  assert.equal(numberLine({ ratio: 55, ratio_floored: true, score: 0.95 }), "over 55× more common in AI text than in your writing · 0.95");
-  assert.equal(numberLine({ ratio: 3.25, ratio_floored: false, score: 0.5 }), "3.3× more common in AI text than in your writing · 0.50");
-  assert.equal(numberLine({ ratio: null, score: 0.87 }), "0.87 · recalibrate to see how much more common in AI text");
-});
-
-test("rewrite labels say whether the flag clears", () => {
-  assert.equal(rewriteLabel({ clears: true, score: 0.412 }, 0.9), "clears the flag (0.41)");
-  assert.equal(rewriteLabel({ clears: false, score: 0.7 }, 0.91), "lowers the passage from 0.91 to 0.70");
-  assert.equal(rewriteLabel({ clears: false, score: 0.947, toward: 0.38 }, 0.947), "moves the passage 38% of the way to the cut-off");
-  assert.equal(rewriteLabel({ clears: false, score: 0.889, toward: 0.6 }, 0.947), "moves the passage 60% of the way to the cut-off (0.95 to 0.89)");
-  assert.equal(rewriteLabel({ clears: false, score: 0.947, toward: 0.001 }, 0.947), "moves the passage 1% of the way to the cut-off");
+test("rewrite labels and the after-Replace message say clear, never cut-off", () => {
+  assert.equal(rewriteLabel({ clears: true, score: 0.41 }), "gets the passage to clear");
+  assert.equal(rewriteLabel({ clears: false, toward: 0.38 }), "moves the passage 38% of the way to clear");
+  assert.equal(rewriteLabel({ clears: false, toward: 0.001 }), "moves the passage 1% of the way to clear");
+  assert.equal(rewriteLabel({ clears: false, toward: null }), "lowers the passage's score");
+  assert.equal(replacedText({ clears: true }), "Replaced. The passage is now clear. Recorded in the review log.");
+  assert.equal(replacedText({ clears: false, progress: 0.7 }), "Replaced. The passage has moved 70% of the way to clear. Recorded in the review log.");
+  assert.equal(replacedText({ clears: false, progress: null }), "Replaced. Recorded in the review log.");
 });
 
 test("colours by group", () => {
@@ -108,9 +105,9 @@ test("pinpointing estimates from its own phase and says plainly which paragraphs
   assert.equal(pinpointSummary({ ...passage, spread: true }), "spread evenly over 3 paragraphs");
   assert.equal(pinpointSummary({ score: 0.9, spread: false, paragraphs: [{ key: true, drop: null }] }), "");
   assert.equal(pinpointText({ key: true, drop: 1.2, toward: 0.3 }, passage),
-    "Leaving this paragraph out would move the passage 30% of the way to the cut-off: it is one of the paragraphs driving the score.");
+    "Leaving this paragraph out would move the passage 30% of the way to clear: it is one of the paragraphs driving the score.");
   assert.equal(pinpointText({ key: false, drop: 0.1, toward: 0.03 }, passage),
-    "Leaving this paragraph out would move the passage only 3% of the way to the cut-off: rewrite the marked paragraphs first.");
+    "Leaving this paragraph out would move the passage only 3% of the way to clear: rewrite the marked paragraphs first.");
   assert.equal(pinpointText({ key: true, drop: 0.4, toward: null }, passage), "It is one of the paragraphs driving the score.");
   assert.equal(pinpointText({ key: true, drop: 0.01, without: 0.94 }, { ...passage, spread: true }),
     "No single paragraph stands out: the whole passage reads this way.");
@@ -192,19 +189,6 @@ test("only the selected group is underlined; All findings underlines everything"
   assert.equal(underlined("phrases", "weak"), false);
 });
 
-test("after a Replace, say how far the passage moved when the shown score cannot", async () => {
-  const { replacedText, progressLine } = await import("../../src/provenance/addin/static/logic.mjs");
-  assert.equal(replacedText({ score: 0.1, clears: true, progress: 1 }),
-    "Replaced. The passage now scores 0.10, below the cut-off. Recorded in the review log.");
-  assert.equal(replacedText({ score: 0.99, clears: false, progress: 0.25 }, 0.99),
-    "Replaced. The passage has now moved 25% of the way to the cut-off. Its score still shows 0.99: the scale is flat this high, so rewrite another marked paragraph to go further. Recorded in the review log.");
-  assert.equal(replacedText({ score: 0.9, clears: false, progress: 0.4 }, 0.99),
-    "Replaced. The passage has now moved 40% of the way to the cut-off (0.99 to 0.90). Recorded in the review log.");
-  assert.equal(replacedText({ score: 0.7, clears: false, progress: null }), "Replaced. The passage now scores 0.70. Recorded in the review log.");
-  assert.equal(progressLine({ progress: 0.5 }), "Your replacements so far have moved this passage 50% of the way to the cut-off.");
-  assert.equal(progressLine({}), "");
-});
-
 test("a passage the author answered says so, in the list and in the detail", async () => {
   const { decisionText } = await import("../../src/provenance/addin/static/logic.mjs");
   assert.equal(decisionText("kept"), "Kept: you said this is your own writing. Recorded in the review log.");
@@ -225,18 +209,10 @@ test("each alternative says how it is graded, in plain words", async () => {
 
 test("an in-context version says how far it moves its passage, or that it is not graded", async () => {
   const { contextLabel, contextWaitText } = await import("../../src/provenance/addin/static/logic.mjs");
-  assert.equal(contextLabel({ toward: 0.25 }), "moves the passage 25% of the way to the cut-off");
+  assert.equal(contextLabel({ toward: 0.25 }), "moves the passage 25% of the way to clear");
   assert.equal(contextLabel({ toward: 0 }), "does not move the passage's score");
   assert.equal(contextLabel({ toward: null }), "not in a flagged passage, so not graded");
   assert.equal(contextWaitText({ elapsed: 75, rewriter: "gemma4:latest" }), "Writing three versions of this sentence with gemma4:latest · 1:15");
-});
-
-test("scoreChange shows where a passage started and where it is now", async () => {
-  const { scoreChange } = await import("../../src/provenance/addin/static/logic.mjs");
-  assert.equal(scoreChange({ score: 0.97, first_score: 0.97 }), "");
-  assert.equal(scoreChange({ score: 0.62, first_score: 0.97, progress: 0.4 }), "Score 0.97 → 0.62 · 40% of the way to the cut-off");
-  assert.equal(scoreChange({ score: 0.97, first_score: 0.97, progress: 0.25 }), "Score still 0.97 (flat this high) · 25% of the way to the cut-off");
-  assert.equal(scoreChange({ score: 0.3, first_score: 0.97, progress: 1, group: "cleared" }), "Score 0.97 → 0.30 · cleared");
 });
 
 test("sentenceSpan matches the Python side", async () => {
@@ -299,4 +275,255 @@ test("with Claude chosen the summary says rewrites come only on request", () => 
   const passages = [{ group: "strong", paragraphs: [{ key: true }] }];
   assert.equal(scanSummary(passages, 30, 1, true),
     "Scan 1 took 0:30: 1 passage flagged. Open a paragraph and ask Claude for rewrites; nothing is sent until you do.");
+});
+
+// ------------------------------------------------------------------ page order and navigation
+
+const P = (id, group, idxs, extra = {}) => ({ id, group, first_group: group, window: idxs[0] ?? 99,
+  paragraphs: idxs.map((i, n) => ({ hash: `${id}-${n}`, word_index: i, key: true })), ...extra });
+
+test("passages are listed in page order whatever their group", () => {
+  const ps = [P("a", "strong", [40]), P("b", "weak", [3]), P("c", "mild", [12]), P("d", "mild", [])];
+  assert.deepEqual(pageOrder(ps).map((p) => p.id), ["b", "c", "a", "d"]);
+});
+
+test("tabs filter by group or by the group a passage started in; ready-only narrows further", () => {
+  const ps = [P("a", "strong", [1]), P("b", "mild", [2]), P("c", "weak", [3], { first_group: "mild" })];
+  assert.deepEqual(visiblePassages(ps, { filter: "mild", readyOnly: false }, {}, new Set()).map((p) => p.id), ["b", "c"]);
+  const states = { "a-0": { state: "ready", count: 2 } };
+  assert.deepEqual(visiblePassages(ps, { filter: "all", readyOnly: true }, states, new Set()).map((p) => p.id), ["a"]);
+  assert.deepEqual(visiblePassages([], { filter: "all", readyOnly: false }, {}, new Set()), []);
+});
+
+test("next and previous stop at the ends; position reads n of m", () => {
+  const list = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  assert.equal(stepIn(list, "b", 1).id, "c");
+  assert.equal(stepIn(list, "c", 1), null);
+  assert.equal(stepIn(list, "a", -1), null);
+  assert.equal(positionText(list, "b"), "2 of 3");
+  assert.equal(positionText(list, "zz"), "");
+});
+
+test("next marked paragraph skips unmarked, replaced and dismissed ones", () => {
+  const p = { paragraphs: [{ hash: "1", key: true }, { hash: "2", key: false }, { hash: "3", key: true, replaced: true },
+    { hash: "4", key: true }, { hash: "5", key: true }] };
+  assert.equal(nextMarkedParagraph(p, "1", new Set(["4"])), "5");
+  assert.equal(nextMarkedParagraph(p, "5", new Set()), null);
+});
+
+test("next hint skips dismissed and changed ones", () => {
+  assert.equal(stepHint([{}, {}, {}, {}], 0, 1, new Set([1, 2])), 3);
+  assert.equal(stepHint([{}, {}], 1, 1, new Set()), null);
+  assert.equal(stepHint([{}, {}, {}], 2, -1, new Set([1])), 0);
+});
+
+test("the pane follows Word: always on an underline click, on a cursor move only in the reading views, never mid-change", () => {
+  assert.equal(shouldFollow({ view: "settings", busy: false, cause: "click" }), true);
+  assert.equal(shouldFollow({ view: "settings", busy: false, cause: "cursor" }), false);
+  assert.equal(shouldFollow({ view: "dashes", busy: false, cause: "cursor" }), false);
+  assert.equal(shouldFollow({ view: "passage", busy: false, cause: "cursor" }), true);
+  assert.equal(shouldFollow({ view: "passage", busy: true, cause: "click" }), false);
+});
+
+// ------------------------------------------------------------------ the meter
+
+const T = { strong: 0.95, flag: 0.9, weak: 0.45 };
+
+test("the meter places a passage in its group's zone, the flag line between Mild and Clear", () => {
+  assert.equal(meterPosition(1, T), 0);
+  assert.equal(meterPosition(0.9, T), 0.65);
+  assert.equal(meterPosition(0, T), 1);
+  assert.deepEqual(METER.mild, [0.35, 0.65]);
+  const m = meterModel({ group: "mild", first_group: "mild", score: 0.88, first_score: 0.88, smoothed_only: true }, T);
+  assert.equal(m.zone, "mild");
+  assert.ok(m.position >= 0.35 && m.position <= 0.65);  // smoothed-only Mild stays in Mild
+  assert.equal(m.changes, "");
+  const w = meterModel({ group: "weak", first_group: "weak", score: 0.6, first_score: 0.6 }, T);
+  assert.equal(w.label, "Weak: under the line, but close");
+  assert.equal(w.changes, "");
+  assert.ok(w.position >= 0.65 && w.position <= 0.82);
+});
+
+test("when the score is flat at the top, the meter moves with the author's progress and agrees with Your changes", () => {
+  const m = meterModel({ group: "strong", first_group: "strong", score: 0.99, first_score: 0.99, progress: 0.4 }, T);
+  const start = meterPosition(0.99, T);
+  assert.ok(Math.abs(m.position - (start + 0.4 * (0.65 - start))) < 1e-9);
+  assert.equal(m.changes, "Your changes: 40% of the way to clear");
+  assert.equal(m.valueText, "Strong, 40% of the way to clear");
+});
+
+test("a passage taken under the line reads Clear", () => {
+  const m = meterModel({ group: "weak", first_group: "mild", score: 0.7, first_score: 0.92, progress: 1 }, T);
+  assert.equal(m.zone, "clear");
+  assert.equal(m.label, "Clear");
+  assert.equal(m.changes, "Your changes: cleared");
+  assert.equal(meterModel({ group: "cleared", first_group: "strong", score: 0.2, first_score: 0.99, progress: 1 }, T).zone, "clear");
+});
+
+test("without raw scores or ratios the meter still places the passage, with no Your changes line", () => {
+  const m = meterModel({ group: "strong", first_group: "strong", score: 0.97, first_score: 0.97, progress: null, ratio: null }, T);
+  assert.equal(m.zone, "strong");
+  assert.equal(m.changes, "");
+  assert.equal(m.valueText, "Strong");
+});
+
+test("the ratio shows once, in words; Details holds the decimals", () => {
+  assert.equal(ratioLine({ ratio: 18.2, ratio_floored: false }), "18× more common in AI text than in your writing");
+  assert.equal(ratioLine({ ratio: 55, ratio_floored: true }), "over 55× more common in AI text than in your writing");
+  assert.equal(ratioLine({ ratio: 3.25 }), "3.3× more common in AI text than in your writing");
+  assert.equal(ratioLine({ ratio: null }), "");
+  const rows = detailsRows({ id: "P-003", score: 0.95, first_score: 0.97, paragraphs: [] }, T);
+  assert.deepEqual(rows.map((r) => r[0]), ["Score now", "Score at the scan", "Flag line", "Strong from", "Passage", "Paragraphs driving it"]);
+  assert.deepEqual(rows[0], ["Score now", "0.95"]);
+  assert.deepEqual(rows[5], ["Paragraphs driving it", "all of them"]);
+  assert.equal(detailsRows({ id: "P-1", score: 0.95, first_score: 0.95, paragraphs: [] }, T).length, 5);
+});
+
+// ------------------------------------------------------------------ list badges, compare, showing box, copy
+
+test("ready to replace means a live marked paragraph has rewrites waiting", () => {
+  const p = P("a", "strong", [1, 2]);
+  assert.equal(readyToReplace(p, { "a-0": { state: "ready", count: 1 } }, new Set()), true);
+  assert.equal(readyToReplace(p, { "a-0": { state: "ready", count: 1 } }, new Set(["a-0"])), false);
+  assert.equal(readyToReplace(p, { "a-0": { state: "ready", count: 0 } }, new Set()), false);
+});
+
+test("each list item says where its rewrites stand", () => {
+  const p = P("a", "strong", [1, 2]);
+  assert.deepEqual(badgeFor(p, { "a-0": { state: "ready", count: 2 }, "a-1": { state: "pending", ahead: 2 } }, new Set(), false),
+    { text: "2 rewrites ready", kind: "ready" });
+  assert.equal(badgeFor(p, { "a-0": { state: "ready", count: 1 } }, new Set(), false).text, "1 rewrite ready");
+  assert.equal(badgeFor(p, { "a-0": { state: "pending", ahead: 2 }, "a-1": { state: "pending", ahead: 5 } }, new Set(), false).text, "In queue (#3)");
+  assert.equal(badgeFor(p, { "a-0": { state: "running" } }, new Set(), false).text, "Writing…");
+  assert.equal(badgeFor(p, { "a-0": { state: "on_request" }, "a-1": { state: "on_request" } }, new Set(), true).text, "Ask Claude");
+  assert.equal(badgeFor(p, { "a-0": { state: "on_request" }, "a-1": { state: "on_request" } }, new Set(), false).text, "Ask for rewrites");
+  assert.equal(badgeFor(p, { "a-0": { state: "unavailable" } }, new Set(), false).text, "Rewriter unavailable");
+  assert.equal(badgeFor(p, { "a-0": { state: "ready", count: 0 }, "a-1": { state: "ready", count: 0 } }, new Set(), false).text, "No rewrite: see why");
+  assert.equal(badgeFor(p, {}, new Set(["a-0", "a-1"]), false).text, "Dismissed");
+  assert.equal(badgeFor({ ...p, decision: "kept" }, {}, new Set(), false).text, "Kept");
+  assert.equal(badgeFor({ ...p, decision: "disclosed" }, {}, new Set(), false).text, "Declared AI-assisted");
+  assert.equal(badgeFor({ ...p, group: "cleared" }, {}, new Set(), false).text, "Clear");
+  const replaced = { ...p, paragraphs: [{ ...p.paragraphs[0], replaced: true }, { ...p.paragraphs[1], key: false }] };
+  assert.equal(badgeFor(replaced, {}, new Set(), false).text, "Replaced");
+  assert.deepEqual(badgeFor(p, {}, new Set(), false), { text: "", kind: "" });
+});
+
+test("a passage whose paragraphs are all unmarked still gets an ask state from its paragraphs", () => {
+  const p = { ...P("a", "weak", [1]), paragraphs: [{ hash: "a-0", key: false, word_index: 1 }] };
+  assert.equal(badgeFor(p, { "a-0": { state: "on_request" } }, new Set(), false).text, "Ask for rewrites");
+});
+
+test("compare with original marks the words that changed", () => {
+  assert.deepEqual(wordDiff("the shift came fast", "the shift arrived fast"),
+    [{ op: "same", text: "the shift " }, { op: "del", text: "came" }, { op: "add", text: "arrived" }, { op: "same", text: " fast" }]);
+  assert.deepEqual(wordDiff("same", "same"), [{ op: "same", text: "same" }]);
+  assert.deepEqual(wordDiff("", "new words"), [{ op: "add", text: "new words" }]);
+});
+
+test("the showing box names the paragraph and quotes its opening", () => {
+  const p = { section: "Chapter 3", paragraphs: [{ hash: "x" }, { hash: "y" }, { hash: "z" }, { hash: "w" }] };
+  assert.equal(showingWhere(p, "y"), "Chapter 3 · paragraph 2 of 4 in this passage");
+  assert.equal(showingWhere({ paragraphs: [{ hash: "x" }, { hash: "y" }] }, "x"), "paragraph 1 of 2 in this passage");
+  assert.equal(showingWhere({ paragraphs: [{ hash: "x" }] }, "x"), "this passage's only paragraph");
+  assert.equal(opening("one two three", 7), "one two…");
+  assert.equal(opening("short"), "short");
+});
+
+test("the chip and the two cards say where rewrites are written", () => {
+  assert.equal(rewriterChip({ claude_opt_in: false }), "Rewrites: on this PC");
+  assert.equal(rewriterChip({ claude_opt_in: true }), "Rewrites: Claude, text leaves this PC");
+  assert.deepEqual(REWRITER_CARDS.local, { title: "On this PC", note: "Private, slow: minutes per paragraph" });
+  assert.deepEqual(REWRITER_CARDS.claude, { title: "Claude", note: "Fast; text leaves this PC; paid per use" });
+});
+
+test("plain copy: no commands, counts read naturally", () => {
+  assert.equal(COPY.tables(1), "1 passage in tables was not checked closely and is not underlined.");
+  assert.equal(COPY.tables(3), "3 passages in tables were not checked closely and are not underlined.");
+  assert.equal(COPY.dashSummary(31), "31 changes, each to the punctuation its sentence needs.");
+  assert.equal(COPY.dashSummary(1), "1 change, to the punctuation its sentence needs.");
+  assert.equal(COPY.dashDone(31, 0), "Changed 31. Use Undo in Word to reverse.");
+  assert.equal(COPY.dashDone(29, 2), "Changed 29. 2 could not be found (their paragraphs changed); Rescan. Use Undo in Word to reverse.");
+  for (const v of Object.values(COPY)) if (typeof v === "string") assert.ok(!/uv run|ollama pull|sources\.yaml|cut-off/.test(v), v);
+});
+
+test("Word's theme colour decides dark mode; an unreadable colour leaves it to the system", () => {
+  assert.equal(isDarkColour("#262626"), true);
+  assert.equal(isDarkColour("#FFFFFF"), false);
+  assert.equal(isDarkColour("ffffff"), false);
+  assert.equal(isDarkColour(""), null);
+  assert.equal(isDarkColour(undefined), null);
+});
+
+test("a paragraph typed into since the scan is told apart from a different paragraph", () => {
+  const was = "The shift came faster than most of us expected, and the old plans no longer fit.";
+  assert.equal(editedVersionOf(was, was), false);
+  assert.equal(editedVersionOf(was, was.replace("faster", "sooner")), true);   // same opening
+  assert.equal(editedVersionOf(was, "Then " + was.slice(4)), true);            // same ending
+  assert.equal(editedVersionOf(was, "A completely different paragraph about something else."), false);
+  assert.equal(editedVersionOf(was, ""), false);
+});
+
+test("the pinned status is one short line", () => {
+  assert.equal(statusLine(3, 3, "3:03 PM"), "3 passages · 3 phrase hints · scanned 3:03 PM");
+  assert.equal(statusLine(1, 0, "9:00 AM"), "1 passage · scanned 9:00 AM");
+  assert.equal(statusLine(0, 0, "9:00 AM"), "Nothing flagged · scanned 9:00 AM");
+});
+
+// ------------------------------------------------------------------ fixes from the whole-branch review
+
+import { navList, canStep, cursorAction, patchState, listFilter } from "../../src/provenance/addin/static/logic.mjs";
+
+test("the passage shown stays in the Next / n-of-N order even when the filter no longer lists it", () => {
+  const ps = [P("a", "strong", [1]), P("b", "mild", [2]), P("c", "weak", [3])];
+  const states = { "a-0": { state: "ready", count: 1 }, "c-0": { state: "ready", count: 2 } };
+  // b was the one shown; its last ready rewrite went in, so Ready to replace drops it
+  const list = navList(ps, { filter: "all", readyOnly: true }, states, new Set(), "b");
+  assert.deepEqual(list.map((p) => p.id), ["a", "b", "c"]);
+  assert.equal(stepIn(list, "b", 1).id, "c");
+  assert.equal(positionText(list, "b"), "2 of 3");
+  // opened from Word while another tab is chosen
+  assert.deepEqual(navList(ps, { filter: "strong" }, {}, new Set(), "c").map((p) => p.id), ["a", "c"]);
+  assert.deepEqual(navList(ps, { filter: "strong" }, {}, new Set(), null).map((p) => p.id), ["a"]);
+});
+
+test("Next is off while a change is being written", () => {
+  const list = [{ id: "a" }, { id: "b" }];
+  assert.equal(canStep(list, "a", 1, false), true);
+  assert.equal(canStep(list, "a", 1, true), false);
+  assert.equal(canStep(list, "b", 1, false), false);
+});
+
+test("a cursor move in the hint's own paragraph keeps the phrase view; another flagged paragraph opens it", () => {
+  const base = { current: "p1", hintHash: "p2" };
+  assert.equal(cursorAction({ ...base, view: "phrase", h: "p2", flagged: true }), "same");
+  assert.equal(cursorAction({ ...base, view: "phrase", h: "p3", flagged: true }), "open");
+  assert.equal(cursorAction({ ...base, view: "phrase", h: "p4", flagged: false }), "away");
+  assert.equal(cursorAction({ ...base, view: "passage", h: "p1", flagged: true }), "same");
+  assert.equal(cursorAction({ ...base, view: "passage", h: "p2", flagged: true }), "open");
+  assert.equal(cursorAction({ ...base, view: "passage", h: "p9", flagged: false }), "away");
+  assert.equal(cursorAction({ ...base, view: "list", h: "p1", flagged: true }), "open");
+});
+
+test("a fresh answer for one paragraph updates its list status", () => {
+  const states = { x: { state: "ready", count: 2, ahead: 0, refused: false }, y: { state: "pending", count: 0 } };
+  const out = patchState(states, "x", { state: "ready", rewrites: [] });
+  assert.deepEqual(out.x, { state: "ready", count: 0, ahead: 0, refused: false });
+  assert.equal(out.y, states.y);
+  assert.deepEqual(patchState({}, "z", { state: "pending", ahead: 3, rewrites: [] }).z, { state: "pending", count: 0, ahead: 3 });
+});
+
+test("moveHash carries the list status too", async () => {
+  const { moveHash } = await import("../../src/provenance/addin/static/logic.mjs");
+  const entry = { para: { hash: "old", text: "a" }, passage: {} };
+  const S = { byHash: new Map([["old", entry]]), annIds: new Map(), hashByAnn: new Map(), sugg: new Map(), fetched: new Set(),
+    dismissed: new Set(), states: { old: { state: "ready", count: 1 } }, current: null };
+  moveHash(S, "old", "new", "b");
+  assert.deepEqual(S.states, { new: { state: "ready", count: 1 } });
+});
+
+test("with nothing to filter, the list goes back to All so it can say Nothing flagged", () => {
+  assert.equal(listFilter("phrases", 0, 0), "all");
+  assert.equal(listFilter("strong", 0, 0), "all");
+  assert.equal(listFilter("phrases", 0, 2), "phrases");
+  assert.equal(listFilter("mild", 3, 0), "mild");
 });
