@@ -594,3 +594,31 @@ def test_a_style_reason_says_which_way_the_passage_differs():
     assert _one_feature("sty:semicolon_rate", 1.0).reasons({"sty:semicolon_rate": 3.0}) == ["many semicolons, as in AI text"]
     assert _one_feature("sty:sent_len_mean", -1.0).reasons({"sty:sent_len_mean": 0.0}) == ["short sentences, as in AI text"]
     assert _one_feature("sty:mattr", -1.0).reasons({"sty:mattr": 0.0}) == ["limited word variety, as in AI text"]
+
+
+def test_family_weighting_gives_each_maker_one_share_however_many_models_it_has():
+    from provenance.calibrate import family_of, generator_weights
+
+    assert [family_of(m) for m in ("claude", "claude-opus-5-5", "claude-sonnet-5-5", "chatgpt", "gpt-4o", "gemini",
+                                   "perplexity", "gemma4:latest", "qwen2.5:7b", "llama3.1:8b")] == [
+        "claude", "claude", "claude", "openai", "openai", "google", "perplexity", "local", "local", "local"]
+    y = np.array([0] + [1] * 9)
+    models = np.array([""] + ["claude"] * 2 + ["claude-opus-5-5"] * 2 + ["claude-sonnet-5-5"] * 2 + ["chatgpt"] * 3)
+    w = generator_weights(y, models, by="family")
+    assert w[0] == 1 and abs(w[1:7].sum() - w[7:].sum()) < 1e-9  # three Claude models together weigh as much as ChatGPT
+    assert abs(w[1:3].sum() - w[3:5].sum()) < 1e-9  # and share it equally
+    assert abs(w[1:].sum() - 9) < 1e-9
+    assert (generator_weights(y, models) == generator_weights(y, models, by="generator")).all()
+
+
+def test_a_calibration_records_its_weighting_and_the_installed_side_keeps_its_own():
+    own, other, ai = samples(13)
+    ai = _with_files(ai)
+    lex = load_lexicon()
+    rows = build_rows(own, other, ai, FakeScorer(), lex)
+    every = {f for s in ai for f in s.meta["files"]}
+    same = fit_and_evaluate(rows, "fake", lex.version, seed=13, baseline_files=every, weighting="family", baseline_weighting="family")
+    assert same.weighting == "family" and same.metrics["paired"]["installed"] == same.metrics["paired"]["candidate"]
+    old = fit_and_evaluate(rows, "fake", lex.version, seed=13, baseline_files=every, weighting="generator")
+    mixed = fit_and_evaluate(rows, "fake", lex.version, seed=13, baseline_files=every, weighting="family", baseline_weighting="generator")
+    assert mixed.metrics["paired"]["installed"] == old.metrics["paired"]["candidate"]  # the installed one as it was fitted
