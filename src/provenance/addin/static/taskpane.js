@@ -1,33 +1,61 @@
-// The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
+// The task pane: one view at a time (the list, a passage, a phrase hint, the em-dash preview, Settings), each saying which
+// part of the document it reflects. Wording and the maths behind what is shown live in logic.mjs.
 import {
-  CARD_TITLE, GROUP_TITLE, alternativeLine, sentenceSpan, usageLine, contextLabel, contextWaitText, decisionText, noRewriteText, cardKey, suggestButton, waitingText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteProgress, scanStep, scanSummary, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, ratioLine, paraHash,
-  replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, moveHash, toBase64, underlined, uploadTooLarge, wordText, clockText,
+  CARD_TITLE, COPY, GROUP_TITLE, MAX_UPLOAD_BYTES, REWRITER_CARDS, alternativeLine, badgeFor, cardKey, colourFor, contextLabel,
+  contextWaitText, decisionText, detailsRows, editedVersionOf, groupCounts, isDarkColour, joinSlices, meterModel, moveHash, nearestIndex,
+  nextMarkedParagraph, noRewriteText, opening, paraHash, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
+  replacedText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
+  shouldFollow, showingWhere, statusLine, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
+  waitingText, wordDiff, wordText,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const VIEWS = ["list", "passage", "phrase", "dashes", "settings"];
+const ABOUT_PASSAGES = "A passage is about 300 words that reads like AI text. Within it, the marked paragraphs are the ones driving its "
+  + "score; those get suggested rewrites. Lower scores are on this detector only: other detectors may still flag a passage.";
 
 const S = {
   scan: null,            // the last /scan answer
+  thresholds: null,      // where the groups are cut, for the meter
   byHash: new Map(),     // paragraph hash -> { passage, para }
   annIds: new Map(),     // paragraph hash -> [annotation ids]
   hashByAnn: new Map(),  // annotation id -> paragraph hash
-  sugg: new Map(),       // paragraph hash -> last /suggestions answer
-  fetched: new Set(),    // hashes whose rewrites are ready and already fetched
-  dismissed: new Set(),
+  sugg: new Map(),       // paragraph hash -> last /suggestions answer (the open passage's paragraphs)
+  states: {},            // paragraph hash -> { state, ahead, count, refused } from /suggestion-states
+  statesKey: "",
+  sendsText: false,      // Claude is the rewriter: text leaves this PC, and only on request
+  dismissed: new Set(),  // paragraph hashes whose underline the author dismissed for now
   filter: "all",
-  current: null,         // paragraph hash shown in the detail area
+  readyOnly: false,
+  view: "list",
+  backFrom: "list",      // the view Settings returns to
+  current: null,         // paragraph hash shown in the passage view
+  hint: null,            // index into S.phrases shown in the phrase view
+  stale: false,          // Word's cursor left the shown paragraph or phrase
+  edited: false,         // the shown paragraph was typed into since the scan
+  lastOpened: null,      // list item id the list returns focus to
+  listScroll: 0,
+  cardShown: "",
   annotations: false,    // Word supports critique annotations (WordApi 1.7)
   polling: null,
-  ticker: null,          // redraws the suggestions timer every second
+  ticker: null,
   rw: null,              // last /progress answer and when it came
-  phrases: [],           // phrase hints from the last scan
+  phrases: [],
   paragraphs: [],        // the paragraph texts sent with the last scan
   phraseAnn: new Map(),  // annotation id -> index into S.phrases
-  phraseDismissed: new Set(),  // indexes into S.phrases whose mark the author removed
-  phraseDone: new Set(),  // indexes into S.phrases already changed to an option
-  busy: false,
+  phraseDismissed: new Set(),
+  phraseDone: new Set(),
+  contextJobs: new Map(),  // phrase index -> in-context versions job id
+  busy: false,           // a change to the document is being made: Word events wait
+  scanning: false,
+  scanCount: 0,
+  sensitivity: "balanced",
+  settings: null,
+  models: null,
+  selfSelect: 0,
+  fetched: new Set(),    // kept for moveHash, which carries it with a paragraph's new text
 };
 
 // ------------------------------------------------------------------ service calls
@@ -40,24 +68,52 @@ async function api(path, body) {
   let data = {};
   try { data = await res.json(); } catch { /* empty */ }
   if (!res.ok) {
-    const err = new Error(data.error || `The service answered ${res.status}.`);
+    const err = new Error(res.status === 410 ? COPY.expired : data.error || `The service answered ${res.status}.`);
     err.status = res.status;
     throw err;
   }
   return data;
 }
 
-// Progress in the status line: a bold step, then the detail, styled apart from the actions.
-function setProgress({ head, detail }) {
-  const el = $("status");
-  el.className = "progress-msg";
-  el.innerHTML = `<b>${esc(head)}</b>${esc(detail)}`;
+const plainError = (e) => (String(e?.message).includes("Failed to fetch") ? COPY.serviceDown : e.message);
+
+// ------------------------------------------------------------------ views
+
+function showView(name, { focus = true } = {}) {
+  if (S.view === "list" && name !== "list") S.listScroll = window.scrollY;
+  if (name === "settings" && S.view !== "settings") S.backFrom = S.view;
+  S.view = name;
+  for (const v of VIEWS) $(`view-${v}`).hidden = v !== name;
+  $("list-head").hidden = name !== "list";
+  $("nav").hidden = !(name === "passage" || name === "phrase");
+  if (name !== "list") window.scrollTo(0, 0);
+  if (focus) $(`h-${name}`)?.focus({ preventScroll: true });
 }
 
-function setStatus(text, kind = "muted") {
-  const el = $("status");
+/** A message where the action happened: the view's own line, read out by screen readers. */
+function viewMessage(view, text, kind = "muted", extra = "") {
+  const m = $(`msg-${view}`);
+  if (!m) return;
+  m.className = `msg ${kind}`;
+  m.innerHTML = esc(text) + extra;
+  if (text || extra) m.scrollIntoView({ block: "nearest" });
+}
+const clearMessage = (view) => viewMessage(view, "");
+
+function backToList() {
+  showView("list", { focus: false });
+  renderList();
+  window.scrollTo(0, S.listScroll);
+  const item = S.lastOpened != null && document.querySelector(`#items [data-id="${CSS.escape(String(S.lastOpened))}"]`);
+  (item || $("h-list")).focus({ preventScroll: true });
+}
+
+// ------------------------------------------------------------------ the bar on top
+
+function setSummary(text, kind = "muted", html = false) {
+  const el = $("summary");
   el.className = kind;
-  el.textContent = text;
+  if (html) el.innerHTML = text; else el.textContent = text;
 }
 
 function setBar(id, percent) {
@@ -66,42 +122,57 @@ function setBar(id, percent) {
   if (percent != null) bar.firstElementChild.style.width = `${Math.min(100, Math.max(0, percent))}%`;
 }
 
+function renderChip() {
+  const chip = $("chip");
+  chip.textContent = rewriterChip(S.settings);
+  chip.classList.toggle("claude", !!S.settings?.claude_opt_in);
+}
+
+function updateSaveBanner() {
+  const unsaved = !Office.context.document.url;
+  $("save-banner").hidden = !unsaved;
+  $("save-banner").textContent = unsaved ? COPY.saveFirst : "";
+}
+
+function applyTheme() {
+  const dark = isDarkColour(Office.context.officeTheme?.bodyBackgroundColor);
+  document.documentElement.classList.toggle("dark", dark ?? matchMedia("(prefers-color-scheme: dark)").matches);
+}
+
 function watchScan() {
   // Polls the service once a second while a scan runs; returns a function that stops it.
   const sentAt = Date.now();
+  let stopped = false;
+  const show = ({ head, detail }) => setSummary(`<b>${esc(head)}</b> ${esc(detail)}`, "progress-msg", true);
   const tick = async () => {
     let sp = null;
     try { sp = await api("/scan-progress"); } catch { /* the next tick tries again */ }
     if (stopped) return;
-    if (!sp || !["reading", "scoring", "pinpointing", "finishing"].includes(sp.phase)) {  // still uploading, or the last scan's figures
-      setProgress(scanStep(null, null, (Date.now() - sentAt) / 1000, !S.scanCount));
+    if (!sp || !["reading", "scoring", "pinpointing", "finishing"].includes(sp.phase)) {
+      show(scanStep(null, null, (Date.now() - sentAt) / 1000, !S.scanCount));
       return setBar("scan-bar", 0);
     }
     const est = scanEstimate(sp);
-    setProgress(scanStep(sp, est, 0, !S.scanCount));
+    show(scanStep(sp, est, 0, !S.scanCount));
     setBar("scan-bar", est.percent);
   };
-  let stopped = false;
   const timer = setInterval(tick, 1000);
   tick();
   return () => { stopped = true; clearInterval(timer); setBar("scan-bar", null); };
 }
 
 function renderRewriteTimer() {
-  // Between polls the clock keeps moving: add the seconds since the last answer.
   if (!S.rw) return;
   const { p, at } = S.rw;
   const done = p.ready >= p.total;
   const dt = done ? 0 : (Date.now() - at) / 1000;
   const now = { ...p, elapsed: p.elapsed == null ? null : p.elapsed + dt, running_for: p.running_for == null ? null : p.running_for + dt };
   const r = rewriteProgress(now);
-  const el = $("progress"), hint = $("progress-hint");
+  const el = $("rw-line");
   el.hidden = !r;
-  hint.hidden = !r || !r.hint;
   if (!r) return setBar("rewrite-bar", null);
   el.className = r.done ? "muted" : "progress-msg";
-  el.innerHTML = r.done ? esc(r.detail) : `<b>${esc(r.head)}</b>${esc(r.detail)}`;
-  hint.textContent = r.hint;
+  el.innerHTML = r.done ? esc(r.detail) : `<b>${esc(r.head)}</b> <span class="muted">${esc(r.detail)}</span>`;
   setBar("rewrite-bar", done ? null : rewriteEstimate(now).percent);
 }
 
@@ -159,9 +230,23 @@ async function findParagraph(ctx, entry) {
   return locate(ps.items, entry);
 }
 
+/** Select in Word, without the selection change pulling the pane elsewhere. */
+async function selectInWord(pick) {
+  S.selfSelect = Date.now();
+  await Word.run(async (ctx) => {
+    const r = await pick(ctx);
+    if (!r) return;
+    r.select();
+    await ctx.sync();
+  }).catch(() => {});
+}
+
+// The whole paragraph the pane shows is selected, so Word's highlight and the Showing box agree.
+const selectParagraph = (entry) => selectInWord((ctx) => findParagraph(ctx, entry));
+
 // ------------------------------------------------------------------ underlines
 
-async function removeMarks(hashes, forget = true) {
+async function removeMarks(hashes) {
   if (!S.annotations) return;
   const ids = hashes.flatMap((h) => S.annIds.get(h) || []);
   if (!ids.length) return;
@@ -172,7 +257,6 @@ async function removeMarks(hashes, forget = true) {
   for (const h of hashes) {
     for (const id of S.annIds.get(h) || []) S.hashByAnn.delete(id);
     S.annIds.delete(h);
-    if (forget) S.fetched.delete(h);
   }
 }
 
@@ -191,22 +275,16 @@ async function mark(hashes) {
       const { passage } = entry;
       if (!(passage.group in GROUP_TITLE)) continue;
       if (entry.para.key === false) continue;  // part of the passage, but not what drives its score
-      if (entry.para.replaced) continue;
-      if (passage.decision) continue;  // the author answered for this passage: kept or declared  // already swapped for a suggestion: the other marked paragraphs are what is left
-      if (!underlined(S.filter, passage.group)) continue;  // only the group button selected is underlined
+      if (entry.para.replaced) continue;       // already swapped for a suggestion
+      if (passage.decision) continue;          // the author answered for this passage: kept or declared
+      if (!underlined(S.filter, passage.group)) continue;  // only the tab selected is underlined
       const p = await locate(ps.items, entry);
       if (!p) continue;  // its text changed in Word since the scan: no mark rather than a wrong one
       const result = p.insertAnnotations({
         critiques: [{
-          colorScheme: colourFor(passage.group),
-          start: 0,
-          length: p.text.length,
-          popupOptions: {
-            brandingTextResourceId: "Card.Brand",
-            subtitleResourceId: "Card.Subtitle",
-            titleResourceId: CARD_TITLE[passage.group],
-            suggestions: [],  // Word would swap a card suggestion in without telling the add-in, so it could not be logged
-          },
+          colorScheme: colourFor(passage.group), start: 0, length: p.text.length,
+          popupOptions: { brandingTextResourceId: "Card.Brand", subtitleResourceId: "Card.Subtitle", titleResourceId: CARD_TITLE[passage.group],
+            suggestions: [] },  // changes are made only in the pane, where the target is named
         }],
       });
       pending.push([h, result]);
@@ -220,194 +298,293 @@ async function mark(hashes) {
   });
 }
 
-// Swap the underlines for the selected group's when a group button is clicked.
 let remarking = Promise.resolve();  // one swap at a time, so quick clicks cannot leave two sets of underlines
 function remark() {
   remarking = remarking.then(async () => {
-    await removeMarks([...S.annIds.keys()], false);
+    await removeMarks([...S.annIds.keys()]);
     await removePhraseMarks();
     await mark([...S.byHash.keys()]);
     await markPhrases();
-  }).catch((e) => setStatus(`Underlines could not be updated: ${e.message}`, "warning"));
+  }).catch((e) => viewMessage("list", `Underlines could not be updated: ${e.message}`, "warning"));
   return remarking;
+}
+
+async function clearAllMarks(view) {
+  await removeMarks([...S.annIds.keys()]);
+  await removePhraseMarks();
+  viewMessage(view, "Underlines removed from the document. Choose a tab in the list to show them again.");
 }
 
 // ------------------------------------------------------------------ scanning
 
 async function scan() {
-  if (S.busy) return;
-  S.busy = true;
+  if (S.scanning) return;
+  S.scanning = true;
   $("scan").disabled = true;
+  $("try-again").hidden = true;
+  updateSaveBanner();
   try {
     const began = Date.now();
-    setProgress(scanStep(null, null, 0, !S.scanCount));
     const [bytes, paragraphs] = await Promise.all([readFileBytes(), readParagraphs()]);
     if (uploadTooLarge(bytes.length)) {
-      setStatus(`This document is ${(bytes.length / 1048576).toFixed(0)} MB; the add-in can send up to about ${MAX_UPLOAD_BYTES / 1048576} MB. Split it or scan it with the command line.`, "error");
+      setSummary(`This document is ${(bytes.length / 1048576).toFixed(0)} MB; the add-in can send up to about ${MAX_UPLOAD_BYTES / 1048576} MB. Split it into parts and scan each.`, "error");
       return;
     }
     const stopWatching = watchScan();
     let out;
     try {
-      out = await api("/scan", {
-        docx_b64: toBase64(bytes),
-        paragraphs,
-        sensitivity: $("sensitivity").value,
-        doc_path: Office.context.document.url || "",
-      });
+      out = await api("/scan", { docx_b64: toBase64(bytes), paragraphs, sensitivity: S.sensitivity, doc_path: Office.context.document.url || "" });
     } finally {
       stopWatching();
     }
     await removeMarks([...S.annIds.keys()]);
     await removePhraseMarks();
     S.scan = out;
+    S.thresholds = out.thresholds || { strong: Math.max(out.threshold, 0.95), flag: out.threshold, weak: out.threshold / 2 };
     S.phrases = out.phrases || [];
     S.paragraphs = paragraphs;
-    S.byHash.clear(); S.sugg.clear(); S.fetched.clear(); S.dismissed.clear(); S.phraseDismissed.clear(); S.phraseDone.clear(); S.current = null;
+    S.sendsText = !!out.rewrites_on_request;
+    for (const m of [S.byHash, S.sugg, S.dismissed, S.phraseDismissed, S.phraseDone, S.contextJobs]) m.clear();
+    S.states = {}; S.statesKey = ""; S.current = null; S.hint = null;
     for (const passage of out.passages) {
-      passage.first_score = passage.score;  // where it started, so the panel can show what the author's changes did
+      passage.first_score = passage.score;  // where it started, so the meter can show what the author's changes did
       passage.first_group = passage.group;
       for (const para of passage.paragraphs) S.byHash.set(para.hash, { passage, para });
     }
-    setProgress(scanStep({ phase: "marking" }, null, 0, !S.scanCount));
+    showView("list", { focus: false });
     renderAll();
     await mark([...S.byHash.keys()]);
     await markPhrases();
-    S.scanCount = (S.scanCount || 0) + 1;
+    S.scanCount += 1;
     const when = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    setStatus(scanSummary(out.passages, (Date.now() - began) / 1000, S.scanCount, out.rewrites_on_request) + ` Finished at ${when}.`
-      + (S.annotations ? "" : " (Underlines need a newer Word; use the list below.)"));
+    setSummary(statusLine(out.passages.length, S.phrases.length, when));
+    $("scan-note").textContent = scanSummary(out.passages, (Date.now() - began) / 1000, S.scanCount, out.rewrites_on_request)
+      + (S.annotations ? "" : " Underlines need a newer Word; use this list instead.");
+    $("scan").textContent = "Rescan";
     startPolling();
   } catch (e) {
-    setStatus(e.message.includes("Failed to fetch") ? "The local service is not running. Start it with: uv run provenance serve" : e.message, "error");
+    setSummary(plainError(e), "error");
+    $("try-again").hidden = !String(e?.message).includes("Failed to fetch");
   } finally {
-    S.busy = false;
+    S.scanning = false;
     $("scan").disabled = false;
   }
 }
 
-// ------------------------------------------------------------------ rendering
+// ------------------------------------------------------------------ list view
 
 function renderAll() {
   const out = S.scan;
-  $("scan").textContent = "Rescan";
+  if (!out) return;
   const c = groupCounts(out.passages, out.tables);
-  $("groups").hidden = false;
+  $("welcome").hidden = true;
+  $("filters").hidden = !out.passages.length && !S.phrases.length;   // nothing to filter: just "Nothing flagged"
   $("count-all").textContent = out.passages.length;
-  for (const g of ["strong", "mild", "weak"]) {
-    $(`count-${g}`).textContent = c[g];
-    $(`range-${g}`).textContent = out.ranges[g] ? `${out.ranges[g]} more common in AI text` : "";
-  }
+  for (const g of ["strong", "mild", "weak"]) $(`count-${g}`).textContent = c[g];
   $("count-phrases").textContent = S.phrases.length;
-  $("tables").textContent = c.tables ? `Tables (untested): ${c.tables} passage(s) listed in the service only; not marked.` : "";
-  for (const b of document.querySelectorAll(".group")) {
-    b.classList.toggle("active", b.dataset.group === S.filter);
-    b.setAttribute("aria-pressed", String(b.dataset.group === S.filter));
-  }
+  for (const b of document.querySelectorAll("#tabs .tab")) b.setAttribute("aria-pressed", String(b.dataset.group === S.filter));
+  const ready = out.passages.filter((p) => readyToReplace(p, S.states, S.dismissed)).length;
+  $("ready-count").textContent = ready;
+  $("ready-label").hidden = S.filter === "phrases";
+  $("ready-only").checked = S.readyOnly;
   renderList();
+  const notes = [];
+  if (c.tables) notes.push(`<p>${esc(COPY.tables(c.tables))}</p>`);
   const um = out.unmatched || [];
-  $("unmatched").hidden = !um.length;
-  $("unmatched").innerHTML = um.length ? `Could not mark ${um.length} paragraph(s) (their text differs in Word): ` + um.slice(0, 5).map((u) => `"${esc(u.excerpt)}..."`).join("; ") : "";
-  if (S.current) renderDetail(S.current);
+  if (um.length) notes.push(`<p>${um.length} paragraph${um.length === 1 ? "" : "s"} could not be underlined: ${um.length === 1 ? "its" : "their"} text differs in Word. `
+    + um.slice(0, 3).map((u) => `"${esc(u.excerpt)}…"`).join("; ") + "</p>");
+  notes.push(`<details class="info-tip"><summary>(i) About passages</summary><p>${esc(ABOUT_PASSAGES)}</p></details>`);
+  notes.push(`<button id="clear-marks">Remove all underlines from the document</button>`);
+  $("list-notes").innerHTML = notes.join("");
 }
 
 function phraseContext(hit) {
   const text = S.paragraphs[hit.word_index] || "";
-  const a = Math.max(0, hit.start - 60), b = Math.min(text.length, hit.start + hit.length + 60);
-  return `${a > 0 ? "..." : ""}${esc(text.slice(a, hit.start))}<span class="phrase-hit">${esc(text.slice(hit.start, hit.start + hit.length))}</span>${esc(text.slice(hit.start + hit.length, b))}${b < text.length ? "..." : ""}`;
+  const [s, e] = sentenceSpan(text, hit.start, hit.start + hit.length);
+  return `${s > 0 ? "…" : ""}${esc(text.slice(s, hit.start))}<span class="phrase-hit">${esc(text.slice(hit.start, hit.start + hit.length))}</span>`
+    + `${esc(text.slice(hit.start + hit.length, e))}${e < text.length ? "…" : ""}`;
 }
+
+const firstMarked = (p) => p.paragraphs.find((x) => x.key !== false && !x.replaced && !S.dismissed.has(x.hash))
+  || p.paragraphs.find((x) => x.key !== false) || p.paragraphs[0];
+const groupName = (p) => (badgeFor(p, {}, new Set()).text === "Clear" ? "Clear" : GROUP_TITLE[p.group] || "Clear");
+const navPassages = () => {
+  const filter = S.filter === "phrases" ? "all" : S.filter;
+  return visiblePassages(S.scan?.passages || [], { filter, readyOnly: S.readyOnly }, S.states, S.dismissed);
+};
+const hintGone = () => new Set([...S.phraseDismissed].filter((k) => !S.phraseDone.has(k)));
 
 function renderList() {
+  if (!S.scan) return;
+  const focused = document.activeElement?.closest?.("#items [data-id]")?.dataset.id;
   if (S.filter === "phrases") {
-    const dashes = S.phrases.filter((h, k) => h.phrase === "em_dash" && !S.phraseDismissed.has(k)).length;
-    $("list").innerHTML = (dashes ? `<button id="fix-dashes" title="Each dash gets the first option shown for it; Undo in Word reverses it">Fix all ${dashes} em dash${dashes === 1 ? "" : "es"} at once</button>` : "")
-      + S.phrases.map((hit, i) => `<div class="item phrases${S.phraseDone.has(i) ? " done" : ""}" data-phrase="${i}" role="button" tabindex="0">
-      <span class="meta">${esc(phraseLine(hit))}</span><span class="excerpt">${phraseContext(hit)}</span></div>`).join("")
-      || `<p class="muted">${S.scan.phrases_ready === false ? "Phrase hints need your own writing samples (calibration/sources.yaml) and the AI samples; they load when the service starts." : "No stock AI phrasing found."}</p>`;
-    return;
-  }
-  const items = S.scan.passages.filter((p) => S.filter === "all" || p.group === S.filter || p.first_group === S.filter);
-  $("list").innerHTML = items.map((p) => {
-    const first = p.paragraphs.find((x) => x.key !== false) || p.paragraphs[0];
-    const excerpt = first ? first.text.slice(0, 140) + (first.text.length > 140 ? "..." : "") : "(could not be found in Word)";
-    const cleared = p.group === "cleared";
-    return `<div class="item ${esc(p.group)}" data-hash="${esc(first?.hash || "")}" role="button" tabindex="0">
-      <span class="meta">${p.decision === "kept" ? "Kept · " : p.decision === "disclosed" ? "Declared AI-assisted · " : ""}${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(ratioLine(p))}${p.section ? " · " + esc(p.section) : ""}${pinpointSummary(p) ? " · " + esc(pinpointSummary(p)) : ""}</span>
-      <span class="excerpt">${esc(excerpt)}</span></div>`;
-  }).join("") || `<p class="muted">Nothing in this group.</p>`;
-}
-
-function paragraphNav(passage, hash) {
-  const i = passage.paragraphs.findIndex((x) => x.hash === hash);
-  if (passage.paragraphs.length < 2) return "";
-  const prev = passage.paragraphs[i - 1], next = passage.paragraphs[i + 1];
-  return `<div class="detail-actions">
-    ${prev ? `<button data-go="${esc(prev.hash)}">Previous paragraph</button>` : ""}
-    <span class="muted">Paragraph ${i + 1} of ${passage.paragraphs.length} in this passage${passage.paragraphs[i]?.replaced ? " (replaced)" : passage.paragraphs[i]?.key === false ? "" : " (marked)"}</span>
-    ${next ? `<button data-go="${esc(next.hash)}">Next paragraph</button>` : ""}</div>`;
-}
-
-function renderDetail(hash) {
-  const entry = S.byHash.get(hash);
-  const el = $("detail");
-  if (!entry) { el.hidden = true; return; }
-  S.current = hash;
-  const { passage } = entry;
-  const s = S.sugg.get(hash);
-  const reason = (passage.reasons || [])[0];
-  let body = "";
-  if (passage.group === "cleared") {
-    body = `<p>This passage now scores below the cut-off. Lower on this detector only.</p>`;
-  } else if (passage.decision) {
-    body = `<p class="muted">${esc(decisionText(passage.decision))} You can change your answer below.</p>`;
-  } else if (entry.para.replaced) {
-    body = `<p class="muted">You replaced this paragraph with a suggested rewrite. To lower the passage further, rewrite another marked paragraph.</p>`;
-  } else if (!s || s.state === "unknown") {
-    body = `<p class="muted">Loading suggestions...</p>`;
-  } else if (s.state === "on_request") {
-    const b = suggestButton(s);
-    body = `<button id="suggest" class="primary">${esc(b.label)}</button><p class="muted">${esc(b.note)}</p>`;
-  } else if (s.state === "pending" || s.state === "running") {
-    body = `<p class="waiting">${esc(waitingText(s))}</p>`;
-  } else if (s.state === "unavailable") {
-    body = `<p class="error">${esc(s.reason)}</p><button id="retry">Try again</button>`;
-  } else if (!s.rewrites.length) {
-    body = `<p class="muted">${esc(noRewriteText(passage, s.refused || []))}</p>`;
+    const dashes = dashKeys().length;
+    const gone = hintGone();
+    const items = S.phrases.map((hit, k) => (gone.has(k) ? "" : `<button class="item phrases${S.phraseDone.has(k) ? " done" : ""}" data-phrase="${k}" data-id="h${k}">
+      <span class="meta">${S.phraseDone.has(k) ? "Changed · " : ""}${esc(phraseLine(hit))}</span><span class="excerpt">${phraseContext(hit)}</span></button>`)).join("");
+    $("items").innerHTML = (dashes ? `<button id="fix-dashes">Fix all ${dashes} em dash${dashes === 1 ? "" : "es"}…</button>` : "")
+      + (items || `<p class="muted">${S.scan.phrases_ready === false ? esc(COPY.phrasesNotReady) : "No stock AI phrasing found."}</p>`);
   } else {
-    body = s.rewrites.map((r, i) => `<div class="rewrite">
-      <div class="text">${esc(r.text)}</div>
-      <div class="label">${esc(rewriteLabel(r))} <span class="caveat">Lower on this detector only.</span></div>
-      <div class="actions"><button class="primary" data-replace="${i}">Replace</button></div></div>`).join("");
+    const list = navPassages();
+    $("items").innerHTML = list.map((p) => {
+      const first = firstMarked(p);
+      const b = badgeFor(p, S.states, S.dismissed, S.sendsText);
+      const name = groupName(p);
+      const cls = name === "Clear" ? "clear" : p.group;
+      return `<button class="item ${esc(cls)}" data-id="${esc(p.id)}" data-hash="${esc(first?.hash || "")}">
+        <span class="meta"><span class="dot ${esc(cls)}" aria-hidden="true"></span>${esc(name)}${p.section ? " · " + esc(p.section) : ""}</span>
+        <span class="excerpt">${first ? `"${esc(opening(first.text, 140))}"` : "(could not be found in Word)"}</span>
+        ${b.text ? `<span class="badge ${esc(b.kind)}">${esc(b.text)}</span>` : ""}</button>`;
+    }).join("") || `<p class="muted">${!S.scan.passages.length ? "Nothing flagged." : S.readyOnly ? "No rewrites are ready yet in this group." : "Nothing in this group."}</p>`;
   }
-  el.hidden = false;
-  el.innerHTML = `
-    <h2 id="detail-title" tabindex="-1">${esc(passage.group === "cleared" ? "Cleared" : GROUP_TITLE[passage.group] + " resemblance to AI text")}</h2>
-    <div class="number">${esc(ratioLine(passage))}</div>
-    ${reason ? `<div class="reason">Why: ${esc(reason)}</div>` : ""}
-    ${passage.group !== "cleared" && !entry.para.replaced && pinpointText(entry.para, passage) ? `<div class="reason">${esc(pinpointText(entry.para, passage))}</div>` : ""}
-    ${paragraphNav(passage, hash)}
-    ${body}
-    <div id="detail-msg" aria-live="polite"></div>
-    ${passage.tip ? `<div class="tip"><b>Edit it yourself:</b> ${esc(passage.tip)}</div>` : ""}
-    ${phrasesIn(entry.para) ? `<div class="reason">Phrasing common in AI text here: ${phrasesIn(entry.para)}</div>` : ""}
-    <div class="detail-actions decide">
-      <button id="keep" title="Your own writing: recorded, and listed as kept in the disclosure report">Keep: my own writing</button>
-      <button id="declare" title="Written with an AI tool: recorded, and listed as AI-assisted in the disclosure report">Declare AI-assisted</button>
-      <button id="dismiss" title="Hide the underline for now; nothing is recorded">Dismiss</button></div>`;
-  S.cardShown = cardKey(s);
-  scheduleDetailPoll(hash);
+  if (focused) document.querySelector(`#items [data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });  // polling redraws keep focus
 }
 
-/** One poll for the open card: while its rewrites are being written, look again every 5 seconds. */
+// ------------------------------------------------------------------ the nav row (passage and phrase views)
+
+function renderNav() {
+  if (S.view === "passage" && S.current) {
+    const id = S.byHash.get(S.current)?.passage.id;
+    const list = navPassages();
+    $("pos").textContent = positionText(list, id);
+    $("next").textContent = "Next >";
+    $("next").disabled = !stepIn(list, id, 1);
+  } else if (S.view === "phrase" && S.hint != null) {
+    const gone = hintGone();
+    const ks = S.phrases.map((_, k) => k).filter((k) => !gone.has(k)).map((k) => ({ id: k }));
+    $("pos").textContent = positionText(ks, S.hint);
+    $("next").textContent = "Next hint >";
+    $("next").disabled = stepHint(S.phrases, S.hint, 1, gone) == null;
+  }
+}
+
+async function goNext() {
+  if (S.view === "passage") {
+    const next = stepIn(navPassages(), S.byHash.get(S.current)?.passage.id, 1);
+    if (next) await openPassage(firstMarked(next).hash, { select: true });
+  } else if (S.view === "phrase") {
+    const k = stepHint(S.phrases, S.hint, 1, hintGone());
+    if (k != null) await openHint(k, { select: true });
+  }
+}
+
+// ------------------------------------------------------------------ passage view
+
+async function openPassage(hash, { select = false } = {}) {
+  const entry = S.byHash.get(hash);
+  if (!entry) return;
+  S.current = hash;
+  S.hint = null;
+  S.lastOpened = entry.passage.id;
+  S.stale = false;
+  S.edited = false;
+  clearMessage("passage");
+  showView("passage", { focus: false });
+  renderNav();
+  renderPassage();
+  $("h-passage").focus({ preventScroll: true });
+  if (select) await selectParagraph(entry);
+  await refreshSuggestion(hash, true);
+  if (S.sugg.get(hash)?.state === "pending") {  // the paragraph the author is looking at goes to the front of the queue
+    try { await api("/prioritise", { scan_id: S.scan.scan_id, hash }); await refreshSuggestion(hash, true); } catch { /* the queue still gets to it */ }
+  }
+}
+
+function renderShowing() {
+  const entry = S.byHash.get(S.current);
+  const box = $("p-showing");
+  if (!entry) { box.innerHTML = ""; return; }
+  const { passage, para } = entry;
+  const i = passage.paragraphs.findIndex((x) => x.hash === para.hash);
+  const prev = passage.paragraphs[i - 1], next = passage.paragraphs[i + 1];
+  box.className = `showing${S.edited ? " edited" : S.stale ? " stale" : ""}`;
+  box.innerHTML = `<div class="label">Showing in Word</div>
+    <div class="where">${esc(showingWhere(passage, para.hash))}${para.replaced ? " · replaced" : para.key === false ? "" : " · marked"}</div>
+    <blockquote>"${esc(opening(para.text))}"</blockquote>
+    ${S.edited ? `<p class="note">${esc(COPY.editedParagraph)}</p>` : S.stale ? `<p class="note">${esc(COPY.leftParagraph)}</p>` : ""}
+    <div class="actions">
+      ${prev ? `<button data-go="${esc(prev.hash)}">&lt; Previous paragraph</button>` : ""}
+      ${next ? `<button data-go="${esc(next.hash)}">Next paragraph &gt;</button>` : ""}
+      <button class="link" data-show>Show it in Word</button></div>`;
+}
+
+function meterHtml(m) {
+  const at = Math.round(m.position * 100);
+  return `<div class="meter">
+    <div class="track" role="meter" aria-label="How much this passage reads like AI text" aria-valuemin="0" aria-valuemax="100"
+      aria-valuenow="${at}" aria-valuetext="${esc(m.valueText)}"><div class="line" title="The flag line"></div><div class="marker" style="left:${at}%"></div></div>
+    <div class="scale" aria-hidden="true"><span class="s">Strong</span><span class="m">Mild</span><span class="c">Clear</span></div>
+    ${m.label.includes(":") ? `<div class="zone">${esc(m.label)}</div>` : ""}</div>
+    ${m.changes ? `<p class="changes">${esc(m.changes)}</p>` : ""}`;
+}
+
+function rewritesHtml(entry, s) {
+  const { passage, para } = entry;
+  const n = passage.paragraphs.findIndex((x) => x.hash === para.hash) + 1;
+  if (passage.group === "cleared") return `<p>This passage is now clear. Lower on this detector only.</p>`;
+  if (passage.decision) return `<p class="muted">${esc(decisionText(passage.decision))} You can change your answer below.</p>`;
+  if (para.replaced) return `<p class="muted">You replaced this paragraph with a suggested rewrite.</p>`;
+  if (S.dismissed.has(para.hash)) return `<p class="muted">You dismissed this paragraph for now.</p>`;
+  if (!s || s.state === "unknown") return `<p class="muted">Loading rewrites…</p>`;
+  if (s.state === "on_request") {
+    const b = suggestButton(s);
+    return `<button id="suggest" class="primary">${esc(b.label)}</button><p class="muted">${esc(b.note)}</p>`;
+  }
+  if (s.state === "pending" || s.state === "running") return `<p class="waiting">${esc(waitingText(s))}</p>`;
+  if (s.state === "unavailable") return `<p class="error">${esc(s.reason)}</p><button id="retry">Try again</button>`;
+  if (!s.rewrites.length) return `<p class="muted">${esc(s.reason && s.reason.startsWith("Your other changes") ? s.reason : noRewriteText(passage, s.refused || []))}</p>`;
+  return s.rewrites.map((r, i) => `<details class="rewrite" data-i="${i}"${i === 0 ? " open" : ""}>
+    <summary>Rewrite ${i + 1} · ${esc(rewriteLabel(r))}</summary>
+    <div class="body"><div class="text" id="rw-text-${i}">${esc(r.text)}</div>
+      <div class="actions"><button class="primary" data-replace="${i}"${S.edited ? " disabled" : ""}>Replace paragraph ${n} with this</button>
+        <button class="link" data-compare="${i}" aria-pressed="false">Compare with original</button></div>
+      <div class="caveat">Lower on this detector only.</div></div></details>`).join("");
+}
+
+function renderPassage() {
+  const entry = S.byHash.get(S.current);
+  if (!entry) return;
+  const { passage, para } = entry;
+  const s = S.sugg.get(S.current);
+  const m = meterModel(passage, S.thresholds);
+  const n = passage.paragraphs.findIndex((x) => x.hash === para.hash) + 1;
+  const reason = (passage.reasons || [])[0];
+  const pin = passage.group !== "cleared" && !para.replaced ? pinpointText(para, passage) : "";
+  const phrases = phrasesIn(para);
+  renderShowing();
+  $("h-passage").textContent = m.label.split(":")[0];
+  const open = [...document.querySelectorAll("#p-card details[open]")].map((d) => d.dataset.keep).filter(Boolean);
+  $("p-card").innerHTML = `
+    ${ratioLine(passage) ? `<p class="ratio">${esc(ratioLine(passage))}</p>` : ""}
+    ${meterHtml(m)}
+    <details data-keep="details"><summary>Details</summary><table class="details-table">${detailsRows(passage, S.thresholds)
+      .map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</table></details>
+    ${reason ? `<p class="why">Why: ${esc(reason)}</p>` : ""}
+    <details class="info-tip" data-keep="about"><summary>(i) What this means</summary><p class="muted">${esc(ABOUT_PASSAGES)}</p>${pin ? `<p class="muted">${esc(pin)}</p>` : ""}</details>
+    ${phrases ? `<p class="muted">Phrasing common in AI text here: ${phrases}</p>` : ""}
+    <div class="section-label">Rewrites for this paragraph</div>
+    ${rewritesHtml(entry, s)}
+    ${passage.tip && !para.replaced ? `<p class="muted"><b>Edit it yourself:</b> ${esc(passage.tip)}</p>` : ""}
+    <div class="para-actions">${para.replaced || passage.decision ? "" : S.dismissed.has(para.hash)
+      ? `<button id="undo-dismiss">Undo dismiss</button>` : `<button id="dismiss">Dismiss paragraph ${n} for now</button>`}</div>
+    <div class="section-label">Your decision (whole passage)</div>
+    <div class="decide">
+      <button id="keep" title="Your own writing: recorded, and listed as kept in the disclosure report">Keep: my own writing</button>
+      <button id="declare" title="Written with an AI tool: recorded, and listed as AI-assisted in the disclosure report">Declare AI-assisted</button></div>`;
+  for (const k of open) { const d = document.querySelector(`#p-card details[data-keep="${k}"]`); if (d) d.open = true; }
+  S.cardShown = cardKey(s);
+  scheduleDetailPoll(S.current);
+}
+
+function phrasesIn(para) {
+  return S.phrases.filter((h) => h.word_index === para.word_index && h.hash === para.hash).map((h) => esc(phraseLine(h))).join("; ");
+}
+
+/** While the open paragraph's rewrites are being written, look again every 5 seconds. */
 function scheduleDetailPoll(hash) {
   clearTimeout(S.detailTimer);
   const s = S.sugg.get(hash);
   if (s && (s.state === "pending" || s.state === "running")) S.detailTimer = setTimeout(() => S.current === hash && refreshSuggestion(hash, true), 5000);
-}
-
-function detailMessage(text, kind = "error") {
-  const m = $("detail-msg");
-  if (m) { m.className = kind; m.textContent = text; m.scrollIntoView({ block: "nearest" }); }
 }
 
 async function refreshSuggestion(hash, rerender = false) {
@@ -415,34 +592,17 @@ async function refreshSuggestion(hash, rerender = false) {
   try {
     const s = await api(`/suggestions?scan_id=${encodeURIComponent(S.scan.scan_id)}&hash=${encodeURIComponent(hash)}`);
     S.sugg.set(hash, s);
-    if (s.state === "ready") S.fetched.add(hash);
+    S.sendsText = !!s.sends_text;
   } catch (e) {
-    if (e.status === 410) setStatus("The service restarted, so this scan expired; press Rescan.", "error");
+    if (e.status === 410) viewMessage(S.view === "phrase" ? "phrase" : "passage", COPY.expired, "error");
   }
-  if (rerender && S.current === hash) {
-    if (cardKey(S.sugg.get(hash)) !== S.cardShown) renderDetail(hash);  // unchanged: leave focus and messages alone
+  if (rerender && S.current === hash && S.view === "passage") {
+    if (cardKey(S.sugg.get(hash)) !== S.cardShown) renderPassage();  // unchanged: leave focus and messages alone
     else scheduleDetailPoll(hash);
   }
 }
 
-async function show(hash, select = false) {
-  if (!S.byHash.has(hash)) return;
-  if (select) {
-    await Word.run(async (ctx) => {
-      const p = await findParagraph(ctx, S.byHash.get(hash));
-      if (p) { p.select("Start"); await ctx.sync(); }
-    }).catch(() => {});
-  }
-  renderDetail(hash);
-  $("detail").scrollIntoView({ block: "start" });  // the card opens above the list: bring it into view
-  $("detail-title")?.focus({ preventScroll: true });
-  await refreshSuggestion(hash, true);
-  if (S.sugg.get(hash)?.state === "pending") {  // the paragraph the author is looking at goes to the front of the queue
-    try { await api("/prioritise", { scan_id: S.scan.scan_id, hash }); await refreshSuggestion(hash, true); } catch { /* the queue still gets to it */ }
-  }
-}
-
-// ------------------------------------------------------------------ replace
+// ------------------------------------------------------------------ replace, decide, dismiss
 
 async function countBlockers(ctx, p) {
   const n = {};
@@ -459,8 +619,48 @@ async function countBlockers(ctx, p) {
   return n;
 }
 
-async function afterReplace(hash, entry, res) {
-  const before = entry.passage.score;
+/** Grey out a view's buttons while one of them changes the document, and say what it is doing; returns the undo. */
+function busy(view, btn, text) {
+  const all = [...document.querySelectorAll(`#view-${view} button, #nav button`)].filter((b) => !b.disabled);
+  const was = btn?.textContent;
+  for (const b of all) b.disabled = true;
+  if (btn) btn.textContent = text;
+  S.busy = true;
+  return () => { S.busy = false; for (const b of all) b.disabled = false; if (btn) btn.textContent = was; };
+}
+
+function nextStepButton(passage, hash) {
+  const h = nextMarkedParagraph(passage, hash, S.dismissed);
+  if (h) return `<div class="next-step"><button class="primary" data-go="${esc(h)}">Next marked paragraph &gt;</button></div>`;
+  const next = stepIn(navPassages(), passage.id, 1);
+  return next ? `<div class="next-step"><button class="primary" data-next-passage>Next marked paragraph &gt;</button></div>` : "";
+}
+
+async function replace(hash, index, btn) {
+  const entry = S.byHash.get(hash);
+  if (!entry || !S.scan) return;
+  if (!Office.context.document.url) { updateSaveBanner(); viewMessage("passage", "Save the document first, so the review log knows which file the replacement belongs to.", "error"); return; }
+  const done = busy("passage", btn, "Replacing…");
+  viewMessage("passage", "Replacing, then rescoring the passage…", "waiting");
+  let res = null;
+  try {
+    await Word.run(async (ctx) => {
+      const p = await findParagraph(ctx, entry);
+      if (!p) throw new Error("This paragraph changed since the scan; Rescan.");
+      const current = wordText(p.text);
+      const check = replaceAllowed({ ...(await countBlockers(ctx, p)), currentHash: await paraHash(current), scannedHash: hash });
+      if (!check.ok) throw new Error(check.why);
+      res = await api("/replace", { scan_id: S.scan.scan_id, passage_id: entry.passage.id, hash, current_text: current, rewrite_index: index });
+      S.selfSelect = Date.now();
+      p.insertText(res.text, "Replace");
+      await ctx.sync();
+    });
+  } catch (e) {
+    done();
+    viewMessage("passage", plainError(e), "error");
+    return;
+  }
+  done();
   await removeMarks(entry.passage.paragraphs.map((x) => x.hash));
   entry.para.replaced = true;
   entry.passage.progress = res.progress;
@@ -470,70 +670,60 @@ async function afterReplace(hash, entry, res) {
   entry.passage.score = res.score;
   entry.passage.group = res.group || "cleared";
   S.byHash.set(res.new_hash, entry);
+  for (const x of entry.passage.paragraphs) S.sugg.delete(x.hash);  // the others are graded again against the new text
   S.sugg.delete(hash);
+  S.current = res.new_hash;
   if (res.group) await mark(entry.passage.paragraphs.map((x) => x.hash));
   renderAll();
-  renderDetail(res.new_hash);
-  detailMessage(replacedText(res, before), "muted");
+  renderNav();
+  renderPassage();
+  viewMessage("passage", replacedText(res), "muted", nextStepButton(entry.passage, res.new_hash));
 }
 
-// Grey out the panel's action buttons while one of them works, and say what it is doing; returns the undo.
-function busy(btn, text) {
-  const all = [...document.querySelectorAll("#detail .actions button")];
-  const was = btn?.textContent;
-  for (const b of all) b.disabled = true;
-  if (btn) btn.textContent = text;
-  return () => { for (const b of all) b.disabled = false; if (btn) btn.textContent = was; };
-}
-
-async function replace(hash, index, btn) {
+async function decide(hash, decision, btn) {
   const entry = S.byHash.get(hash);
   if (!entry || !S.scan) return;
-  if (!Office.context.document.url) { detailMessage("Save the document first, so the review log knows which file the replacement belongs to."); return; }
-  const done = busy(btn, "Replacing...");
-  detailMessage("Replacing, then rescoring the passage...", "waiting");
-  try {
-    await Word.run(async (ctx) => {
-      const p = await findParagraph(ctx, entry);
-      if (!p) { detailMessage("This paragraph changed since the scan; Rescan."); return; }
-      const current = wordText(p.text);
-      const check = replaceAllowed({ ...(await countBlockers(ctx, p)), currentHash: await paraHash(current), scannedHash: hash });
-      if (!check.ok) { detailMessage(check.why); return; }
-      const res = await api("/replace", {
-        scan_id: S.scan.scan_id, passage_id: entry.passage.id, hash, current_text: current, rewrite_index: index,
-      });
-      p.insertText(res.text, "Replace");
-      await ctx.sync();
-      await afterReplace(hash, entry, res);
-    });
-  } catch (e) {
-    detailMessage(e.message);
-  } finally {
-    done();  // a no-op on success: the detail was drawn again
-  }
-}
-
-async function decide(hash, decision) {
-  const entry = S.byHash.get(hash);
-  if (!entry || !S.scan) return;
-  if (!Office.context.document.url) { detailMessage("Save the document first, so the review log knows which file the answer belongs to."); return; }
+  if (!Office.context.document.url) { updateSaveBanner(); viewMessage("passage", "Save the document first, so the review log knows which file the answer belongs to.", "error"); return; }
+  const done = busy("passage", btn, "Recording…");
   try {
     const res = await api("/decide", { scan_id: S.scan.scan_id, passage_id: entry.passage.id, decision });
+    done();
     entry.passage.decision = res.status;
-    await removeMarks(entry.passage.paragraphs.map((x) => x.hash), false);
+    await removeMarks(entry.passage.paragraphs.map((x) => x.hash));
     renderAll();
-    detailMessage(decisionText(res.status), "muted");
+    renderPassage();
+    const next = stepIn(navPassages(), entry.passage.id, 1);
+    viewMessage("passage", decisionText(res.status), "muted", next ? `<div class="next-step"><button class="primary" data-next-passage>Next passage &gt;</button></div>` : "");
   } catch (e) {
-    detailMessage(e.message);
+    done();
+    viewMessage("passage", plainError(e), "error");
   }
 }
 
-// ------------------------------------------------------------------ phrase hints
-
-function phrasesIn(para) {
-  return S.phrases.filter((h) => h.word_index === para.word_index && h.hash === para.hash)
-    .map((h) => esc(phraseLine(h))).join("; ");
+async function dismiss(hash) {
+  S.dismissed.add(hash);
+  await removeMarks([hash]);
+  renderPassage();
+  renderAll();
+  viewMessage("passage", "Dismissed for now: its underline is hidden. Nothing is recorded.", "muted",
+    ` <button class="link" id="undo-dismiss-msg">Undo</button>${nextStepButton(S.byHash.get(hash).passage, hash)}`);
 }
+
+async function undoDismiss(hash) {
+  S.dismissed.delete(hash);
+  await mark([hash]);
+  renderPassage();
+  renderAll();
+  viewMessage("passage", "Underline back.");
+}
+
+async function askForRewrites() {
+  try { await api("/prioritise", { scan_id: S.scan.scan_id, hash: S.current }); } catch (e) { return viewMessage("passage", plainError(e), "error"); }
+  startPolling();  // the paragraph joins the queue: keep the timer and the list status moving
+  await refreshSuggestion(S.current, true);
+}
+
+// ------------------------------------------------------------------ phrase hints: underlines and Word ranges
 
 async function removePhraseMarks() {
   if (!S.annotations || !S.phraseAnn.size) return;
@@ -575,72 +765,14 @@ async function markPhrases() {
     for (const [i, ks] of byPara) {
       const critiques = ks.map((k) => ({
         colorScheme: "Blue", start: S.phrases[k].start, length: S.phrases[k].length,
-        popupOptions: { brandingTextResourceId: "Card.Brand", subtitleResourceId: "Card.PhraseSubtitle", titleResourceId: "Card.Phrase",
-          suggestions: (S.phrases[k].alternatives || []).map((a) => a.text) },  // a plain swap from the list: nothing to log
+        // no options on Word's card: a swap made there would never reach the pane, which would then show the wrong text
+        popupOptions: { brandingTextResourceId: "Card.Brand", subtitleResourceId: "Card.PhraseSubtitle", titleResourceId: "Card.Phrase", suggestions: [] },
       }));
       pending.push([ks, ps.items[i].insertAnnotations({ critiques })]);
     }
     await ctx.sync();
     for (const [ks, result] of pending) (result.value || []).forEach((id, j) => S.phraseAnn.set(id, ks[j]));
-  }).catch((e) => setStatus(`Phrase hints could not be underlined: ${e.message}`, "warning"));
-}
-
-async function showPhrase(k, select) {
-  const hit = S.phrases[k];
-  if (!hit) return;
-  S.current = null;
-  const el = $("detail");
-  el.hidden = false;
-  el.innerHTML = `
-    <h2>Phrasing common in AI text</h2>
-    <div class="number">${esc(phraseLine(hit))}</div>
-    <p class="goto" data-goto-phrase="${k}" title="Show it in the document">${phraseContext(hit)}</p>
-    <div id="phrase-msg"></div>
-    <div class="tip">A hint, not a finding: people use these too. Keep it if it is how you write; otherwise say it your own way.</div>
-    ${(hit.alternatives || []).length ? `<h3>Plainer options</h3>` + hit.alternatives.map((a, i) => `<div class="rewrite">
-      <div class="text">${esc(a.text.trim() ? a.text : JSON.stringify(a.text))}</div>
-      <div class="label">${esc(alternativeLine(a))}</div>
-      <div class="actions"><button class="primary" data-alt="${i}" data-phrase-k="${k}">Use</button></div></div>`).join("")
-      : `<p class="muted">No listed option for this one: it needs the sentence rewritten.</p>`}
-    <h3>In context</h3>
-    <div id="context"><button id="phrase-context" data-phrase-k="${k}" title="The rewriter writes this sentence three ways, in your style; a version you use is recorded in the review log">Suggest in context</button></div>
-    <div class="detail-actions"><button id="phrase-dismiss">Remove this mark</button></div>`;
-  $("phrase-dismiss").onclick = async () => {
-    const ids = [...S.phraseAnn].filter(([, v]) => v === k).map(([id]) => id);
-    await Word.run(async (ctx) => { for (const id of ids) ctx.document.getAnnotationById(id).delete(); await ctx.sync(); }).catch(() => {});
-    for (const id of ids) S.phraseAnn.delete(id);
-    S.phraseDismissed.add(k);
-    el.hidden = true;
-  };
-  if (select) await selectPhrase(k);
-}
-
-function phraseMessage(text, kind = "error") {
-  const m = $("phrase-msg");
-  if (m) { m.className = kind; m.textContent = text; } else setStatus(text, kind);
-}
-
-// Selecting text in Word from the panel must not make the panel jump to the passage holding it.
-async function selectInWord(pick) {
-  S.selfSelect = Date.now();
-  await Word.run(async (ctx) => {
-    const r = await pick(ctx);
-    if (!r) return;
-    r.select();
-    await ctx.sync();
-  }).catch(() => {});
-}
-
-const selectPhrase = (k) => selectInWord(async (ctx) => (await phraseOccurrence(ctx, S.phrases[k], k))?.range);
-
-async function selectSentence(k) {
-  const hit = S.phrases[k];
-  await selectInWord(async (ctx) => {
-    const found = await phraseRange(ctx, hit);
-    if (!found) return null;
-    const [s, e] = sentenceSpan(found.text, hit.start, hit.start + hit.length);
-    return rangeIn(ctx, found.p, found.text, s, e);
-  });
+  }).catch((e) => viewMessage("list", `Phrase hints could not be underlined: ${e.message}`, "warning"));
 }
 
 // The Word range of text[start:end] in paragraph p: the same occurrence as in the text. Word searches at most 255
@@ -679,6 +811,18 @@ async function phraseOccurrence(ctx, hit, k) {
   return range ? { range, text: found.text, needle } : null;
 }
 
+const selectPhrase = (k) => selectInWord(async (ctx) => (await phraseOccurrence(ctx, S.phrases[k], k))?.range);
+
+async function selectSentence(k) {
+  const hit = S.phrases[k];
+  await selectInWord(async (ctx) => {
+    const found = await phraseRange(ctx, hit);
+    if (!found) return null;
+    const [s, e] = sentenceSpan(found.text, hit.start, hit.start + hit.length);
+    return rangeIn(ctx, found.p, found.text, s, e);
+  });
+}
+
 async function dropPhraseMarks(ks) {
   const ids = [...S.phraseAnn].filter(([, v]) => ks.includes(v)).map(([id]) => id);
   await Word.run(async (ctx) => { for (const id of ids) ctx.document.getAnnotationById(id).delete(); await ctx.sync(); }).catch(() => {});
@@ -686,117 +830,146 @@ async function dropPhraseMarks(ks) {
   for (const k of ks) S.phraseDismissed.add(k);
 }
 
-// Swap a listed alternative in for the marked words. Not logged: a dictionary swap is not AI-written text.
 // Swap a listed option in for the marked words in Word, and move the other marks in that paragraph with the text.
+// Not logged: a dictionary swap is not AI-written text.
 async function swapAlternative(k, i, select = true) {
   const hit = S.phrases[k], alt = hit?.alternatives?.[i];
   if (!alt) throw new Error("No such option.");
   S.selfSelect = Date.now();
   await Word.run(async (ctx) => {
-      const found = await phraseOccurrence(ctx, hit, k);
-      if (!found) throw new Error("Could not find these words in the document: they changed since the scan. Rescan.");
-      await dropPhraseMarks([k]);  // the underline off first, so Word does not keep a card for words that are gone
-      const put = found.range.insertText(alt.text, "Replace");
-      if (select) put.select();  // show the change in the document
-      await ctx.sync();
-      const now = found.text.slice(0, hit.start) + alt.text + found.text.slice(hit.start + hit.length);
-      const delta = alt.text.length - hit.length, newHash = await paraHash(now);
-      for (const other of S.phrases) {  // the other marks in this paragraph move with the text
-        if (other === hit || other.word_index !== hit.word_index || other.hash !== hit.hash) continue;
-        if (other.start >= hit.start + hit.length) other.start += delta;
-        other.hash = newHash;
-      }
-      const oldHash = hit.hash;
-      S.paragraphs[hit.word_index] = now;
-      hit.hash = newHash;
-      moveHash(S, oldHash, newHash, now);  // the passage follows its new text, so Replace still accepts it
-      // the service follows too; if it cannot, Replace says the paragraph changed and a Rescan puts it right
-      await api("/phrase-swap", { scan_id: S.scan.scan_id, word_index: hit.word_index, hash: oldHash, start: hit.start,
-        length: hit.length, phrase: hit.phrase, text: alt.text }).catch(() => {});
+    const found = await phraseOccurrence(ctx, hit, k);
+    if (!found) throw new Error("Could not find these words in the document: they changed since the scan. Rescan.");
+    await dropPhraseMarks([k]);  // the underline off first, so Word does not keep a card for words that are gone
+    const put = found.range.insertText(alt.text, "Replace");
+    if (select) put.select();  // show the change in the document
+    await ctx.sync();
+    const now = found.text.slice(0, hit.start) + alt.text + found.text.slice(hit.start + hit.length);
+    const delta = alt.text.length - hit.length, newHash = await paraHash(now);
+    for (const other of S.phrases) {  // the other marks in this paragraph move with the text
+      if (other === hit || other.word_index !== hit.word_index || other.hash !== hit.hash) continue;
+      if (other.start >= hit.start + hit.length) other.start += delta;
+      other.hash = newHash;
+    }
+    const oldHash = hit.hash;
+    S.paragraphs[hit.word_index] = now;
+    hit.hash = newHash;
+    moveHash(S, oldHash, newHash, now);  // the passage follows its new text, so Replace still accepts it
+    // the service follows too; if it cannot, Replace says the paragraph changed and a Rescan puts it right
+    await api("/phrase-swap", { scan_id: S.scan.scan_id, word_index: hit.word_index, hash: oldHash, start: hit.start,
+      length: hit.length, phrase: hit.phrase, text: alt.text }).catch(() => {});
   });
   S.phraseDone.add(k);
   return alt;
 }
 
-const changedText = (alt) => `Changed to "${alt.text.trim() || alt.text}" (selected in the document). Rescan to see the passage's new score.`;
+// ------------------------------------------------------------------ phrase view
+
+async function openHint(k, { select = false } = {}) {
+  const hit = S.phrases[k];
+  if (!hit) return;
+  S.hint = k;
+  S.current = null;
+  S.stale = false;
+  S.lastOpened = `h${k}`;
+  clearMessage("phrase");
+  showView("phrase", { focus: false });
+  renderNav();
+  renderHint();
+  $("h-phrase").focus({ preventScroll: true });
+  if (select) await selectPhrase(k);
+  if (S.contextJobs.has(k)) pollVersions(k, S.contextJobs.get(k));
+}
+
+function renderHintShowing() {
+  const k = S.hint, hit = S.phrases[k];
+  const entry = [...S.byHash.values()].find((x) => x.para.word_index === hit.word_index);
+  const where = `${entry?.passage.section ? esc(entry.passage.section) + " · " : ""}the sentence holding the marked words`;
+  const box = $("h-showing");
+  box.className = `showing${S.stale ? " stale" : ""}`;
+  box.innerHTML = `<div class="label">Showing in Word</div><div class="where">${where}</div>
+    <blockquote>${phraseContext(hit)}</blockquote>
+    ${S.stale ? `<p class="note">Your cursor has left these words.</p>` : ""}
+    <div class="actions"><button class="link" data-goto-phrase="${k}">Show it in Word</button></div>`;
+}
+
+function renderHint() {
+  const k = S.hint, hit = S.phrases[k];
+  if (!hit) return;
+  renderHintShowing();
+  const alts = hit.alternatives || [];
+  const note = S.sendsText ? `<p class="muted">Sends this sentence and its paragraph to Anthropic; it leaves this PC.</p>` : "";
+  $("h-card").innerHTML = `
+    <p>${esc(phraseLine(hit))}</p>
+    <details class="info-tip"><summary>(i) About phrase hints</summary><p class="muted">${esc(COPY.phraseHint)}</p></details>
+    ${S.phraseDone.has(k) ? `<p class="muted">✓ Changed.</p>` : `
+    <h3>Plainer options</h3>
+    ${alts.length ? alts.map((a, i) => `<div class="option"><span class="text">${esc(a.text.trim() ? a.text : JSON.stringify(a.text))}</span>
+      <button class="primary" data-alt="${i}">Use "${esc(a.text.trim() || a.text)}"</button><span class="label">${esc(alternativeLine(a))}</span></div>`).join("")
+      : `<p class="muted">No listed option for this one: it needs the sentence rewritten.</p>`}
+    <h3>Versions of this sentence</h3>
+    <div id="context"><button id="phrase-context" title="The rewriter writes this sentence three ways, in your style; a version you use is recorded in the review log">Suggest versions of this sentence</button>${note}</div>
+    <div class="para-actions"><button id="phrase-dismiss">Remove this mark</button></div>`}`;
+}
+
+const nextHintButton = (k) => (stepHint(S.phrases, k, 1, hintGone()) != null
+  ? `<div class="next-step"><button class="primary" data-next-hint>Next hint &gt;</button></div>` : "");
 
 async function useAlternative(k, i, btn) {
-  const done = busy(btn, "Changing...");
+  const done = busy("phrase", btn, "Changing…");
   try {
     const alt = await swapAlternative(k, i);
-    $("detail").innerHTML = `<p class="muted">${esc(changedText(alt))}</p>`;
+    done();
+    renderHint();
+    renderNav();
     renderList();
+    viewMessage("phrase", `✓ Changed to "${alt.text.trim() || alt.text}" (selected in the document).`, "muted", nextHintButton(k));
   } catch (e) {
     done();
-    phraseMessage(e.message);
+    viewMessage("phrase", plainError(e), "error");
   }
 }
 
-// One change for the whole document: every em dash still marked gets the punctuation its sentence needs (its first option).
-async function fixAllDashes(btn) {
-  const ks = S.phrases.map((h, k) => k).filter((k) => S.phrases[k].phrase === "em_dash" && !S.phraseDismissed.has(k) && S.phrases[k].alternatives?.length);
-  if (btn) { btn.disabled = true; btn.textContent = `Changing ${ks.length} dashes...`; }
-  let changed = 0;
-  const missed = [];
-  for (const k of ks) {
-    try { await swapAlternative(k, 0, false); changed++; } catch { missed.push(k); }
-  }
+async function removeHint(k) {
+  await dropPhraseMarks([k]);
   renderList();
-  setStatus(`Changed ${changed} em dash${changed === 1 ? "" : "es"}, each to the punctuation its sentence needs.`
-    + (missed.length ? ` ${missed.length} could not be found (their paragraphs changed); Rescan.` : "") + " Use Undo in Word to reverse.");
+  renderNav();
+  $("h-card").innerHTML = `<p class="muted">Mark removed.</p>`;
+  viewMessage("phrase", "", "muted", nextHintButton(k));
 }
-
-// ------------------------------------------------------------------ rollover options for a phrase in the list
-
-let popTimer = null;
-function hidePopSoon() { clearTimeout(popTimer); popTimer = setTimeout(() => { $("pop").hidden = true; S.popFor = null; }, 300); }
-
-function showPop(item) {
-  clearTimeout(popTimer);
-  const k = Number(item.dataset.phrase), hit = S.phrases[k];
-  if (!hit || S.popFor === k) return;
-  S.popFor = k;
-  const pop = $("pop");
-  const alts = hit.alternatives || [];
-  pop.innerHTML = `<div class="muted">${esc(phraseLine(hit))}</div>`
-    + (S.phraseDone.has(k) ? `<p class="muted">Changed.</p>`
-      : alts.length ? alts.map((a, i) => `<div class="pop-alt"><span class="text">${esc(a.text.trim() ? a.text : JSON.stringify(a.text))}</span>
-          <button class="primary" data-pop-alt="${i}" data-phrase-k="${k}">Use</button><div class="label">${esc(alternativeLine(a))}</div></div>`).join("")
-        : `<p class="muted">No listed option: click it for versions written in context.</p>`)
-    + `<div class="muted">Click the item to see it in the document and get versions written in context.</div>`;
-  const r = item.getBoundingClientRect();
-  pop.style.top = `${r.bottom + window.scrollY + 2}px`;
-  pop.hidden = false;
-}
-
-// ------------------------------------------------------------------ in-context suggestions for a phrase hint
 
 async function suggestInContext(k) {
   const hit = S.phrases[k];
-  const box = $("context");
-  if (!hit || !box || !S.scan) return;
+  if (!hit || !$("context") || !S.scan) return;
   selectSentence(k);  // the sentence being rewritten, selected in the document
-  box.innerHTML = `<p class="waiting">Starting...</p>`;
-  let job;
+  $("context").innerHTML = `<p class="waiting">Starting…</p>`;
   try {
-    job = (await api("/phrase-suggest", { scan_id: S.scan.scan_id, word_index: hit.word_index, hash: hit.hash,
-      start: hit.start, length: hit.length, phrase: hit.phrase })).job;
-  } catch (e) { box.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
-  S.contextFor = k;
+    const { job } = await api("/phrase-suggest", { scan_id: S.scan.scan_id, word_index: hit.word_index, hash: hit.hash,
+      start: hit.start, length: hit.length, phrase: hit.phrase });
+    S.contextJobs.set(k, job);
+    pollVersions(k, job);
+  } catch (e) { $("context").innerHTML = `<p class="error">${esc(plainError(e))}</p>`; }
+}
+
+/** Show a versions job for hint k while that hint is open; it keeps going on the service if the author moves on. */
+function pollVersions(k, job) {
+  const here = () => S.view === "phrase" && S.hint === k && $("context");
   const tick = async () => {
-    if (S.contextFor !== k || !$("context")) return;  // the author moved on to something else
+    if (!here()) return;
     let r;
-    try { r = await api(`/phrase-suggest?job=${encodeURIComponent(job)}`); } catch (e) { $("context").innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
+    try { r = await api(`/phrase-suggest?job=${encodeURIComponent(job)}`); } catch (e) { if (here()) $("context").innerHTML = `<p class="error">${esc(plainError(e))}</p>`; return; }
+    if (!here()) return;
     if (r.state === "running") {
-      $("context").innerHTML = `<p class="waiting">${esc(contextWaitText(r))}. If paragraph rewrites are running, this waits for the current one.</p>`;
+      $("context").innerHTML = `<p class="waiting">${esc(contextWaitText(r))}. If paragraph rewrites are being written, this waits for the current one.</p>`;
       setTimeout(tick, 1000);
       return;
     }
     if (r.state !== "ready" || !r.versions.length) { $("context").innerHTML = `<p class="muted">${esc(r.reason || "No version came back.")}</p>`; return; }
-    $("context").innerHTML = r.versions.map((v, i) => `<div class="rewrite">
-      <div class="text goto" data-goto-sentence="${k}" title="Show the sentence in the document">${esc(v.text)}</div>
-      <div class="label">${esc(contextLabel(v))} <span class="caveat">Written by ${esc(r.rewriter)}; recorded in the review log if used.</span></div>
-      <div class="actions"><button class="primary" data-ctx="${i}" data-job="${esc(job)}" data-phrase-k="${k}">Use</button></div></div>`).join("");
+    $("context").innerHTML = r.versions.map((v, i) => `<details class="rewrite"${i === 0 ? " open" : ""}>
+      <summary>Version ${i + 1} · ${esc(contextLabel(v))}</summary>
+      <div class="body"><div class="text">${esc(v.text)}</div>
+        <div class="actions"><button class="primary" data-ctx="${i}" data-job="${esc(job)}">Use this version</button>
+          <button class="link" data-goto-sentence="${k}">Show the sentence in Word</button></div>
+        <div class="caveat">Written by ${esc(r.rewriter)}; recorded in the review log if used.</div></div></details>`).join("");
   };
   tick();
 }
@@ -804,8 +977,8 @@ async function suggestInContext(k) {
 async function useInContext(k, job, i, btn) {
   const hit = S.phrases[k];
   if (!hit || !S.scan) return;
-  if (!Office.context.document.url) { phraseMessage("Save the document first, so the review log knows which file the change belongs to."); return; }
-  const done = busy(btn, "Changing...");
+  if (!Office.context.document.url) { updateSaveBanner(); viewMessage("phrase", "Save the document first, so the review log knows which file the change belongs to.", "error"); return; }
+  const done = busy("phrase", btn, "Changing…");
   try {
     let res;
     await Word.run(async (ctx) => {
@@ -815,21 +988,20 @@ async function useInContext(k, job, i, btn) {
       const check = replaceAllowed({ ...(await countBlockers(ctx, found.p)), currentHash: await paraHash(current), scannedHash: hit.hash });
       if (!check.ok) throw new Error(check.why);
       res = await api("/phrase-replace", { scan_id: S.scan.scan_id, job, index: i, current_text: current });
+      S.selfSelect = Date.now();
       found.p.insertText(res.paragraph, "Replace");
       await ctx.sync();
     });
+    done();
     // every mark in this paragraph has moved: drop them rather than leave them in the wrong place
     const gone = S.phrases.map((h, j) => [h, j]).filter(([h]) => h.word_index === hit.word_index && h.hash === hit.hash).map(([, j]) => j);
-    const ids = [...S.phraseAnn].filter(([, v]) => gone.includes(v)).map(([id]) => id);
-    await Word.run(async (ctx) => { for (const id of ids) ctx.document.getAnnotationById(id).delete(); await ctx.sync(); }).catch(() => {});
-    for (const id of ids) S.phraseAnn.delete(id);
-    for (const j of gone) S.phraseDismissed.add(j);
+    await dropPhraseMarks(gone);
+    S.phraseDone.add(k);
     S.paragraphs[hit.word_index] = res.paragraph;
     let message = "Changed. Recorded in the review log.";
     const entry = [...S.byHash.values()].find((x) => x.para.word_index === hit.word_index);
     if (entry && res.passage_id) {
-      const before = entry.passage.score;
-      await removeMarks(entry.passage.paragraphs.map((x) => x.hash), false);
+      await removeMarks(entry.passage.paragraphs.map((x) => x.hash));
       S.byHash.delete(entry.para.hash);
       entry.para.hash = res.new_hash;
       entry.para.text = res.paragraph;
@@ -838,16 +1010,54 @@ async function useInContext(k, job, i, btn) {
       entry.passage.progress = res.progress;
       S.byHash.set(res.new_hash, entry);
       if (res.group) await mark(entry.passage.paragraphs.map((x) => x.hash));
-      renderAll();
-      message = replacedText(res, before);
+      message = replacedText(res).replace("Replaced.", "Changed.");
     }
-    $("detail").innerHTML = `<p class="muted">${esc(message)}</p>`;
+    renderAll();
+    renderNav();
+    renderHint();
+    viewMessage("phrase", message, "muted", nextHintButton(k));
   } catch (e) {
     done();
-    const box = $("context");
-    if (box) box.insertAdjacentHTML("beforeend", `<p class="error">${esc(e.message)}</p>`);
-    else setStatus(e.message, "error");
+    viewMessage("phrase", plainError(e), "error");
   }
+}
+
+// ------------------------------------------------------------------ em-dash preview
+
+function dashKeys() {
+  return S.phrases.map((_, k) => k).filter((k) => S.phrases[k].phrase === "em_dash" && !S.phraseDismissed.has(k) && S.phrases[k].alternatives?.length);
+}
+
+function dashPreview(k) {
+  const hit = S.phrases[k], alt = hit.alternatives[0];
+  const text = S.paragraphs[hit.word_index] || "";
+  const a = Math.max(0, hit.start - 30), b = Math.min(text.length, hit.start + hit.length + 30);
+  return `${a > 0 ? "…" : ""}${esc(text.slice(a, hit.start))}<del>${esc(text.slice(hit.start, hit.start + hit.length))}</del><ins>${esc(alt.text)}</ins>`
+    + `${esc(text.slice(hit.start + hit.length, b))}${b < text.length ? "…" : ""}`;
+}
+
+function openDashes() {
+  const ks = dashKeys();
+  clearMessage("dashes");
+  showView("dashes");
+  $("d-card").innerHTML = `<p>${esc(COPY.dashSummary(ks.length))}</p>
+    <details><summary>Show the ${ks.length} change${ks.length === 1 ? "" : "s"}</summary>
+      ${ks.map((k) => `<p><button class="link" data-goto-phrase="${k}" title="Show it in Word">${dashPreview(k)}</button></p>`).join("")}</details>
+    <div class="actions"><button class="primary" id="dashes-go">Change all ${ks.length}</button><button data-back>Cancel</button></div>`;
+}
+
+async function fixAllDashes(btn) {
+  const ks = dashKeys();
+  const done = busy("dashes", btn, `Changing ${ks.length}…`);
+  let changed = 0;
+  const missed = [];
+  for (const k of ks) {
+    try { await swapAlternative(k, 0, false); changed++; } catch { missed.push(k); }
+  }
+  done();
+  btn.disabled = true;
+  renderAll();
+  viewMessage("dashes", COPY.dashDone(changed, missed.length), missed.length ? "warning" : "muted");
 }
 
 // ------------------------------------------------------------------ background refresh
@@ -861,72 +1071,117 @@ function startPolling() {
       const p = await api("/progress");
       S.rw = { p, at: Date.now() };
       renderRewriteTimer();
-      // fetch rewrites as they become ready, a few at a time, so the panel has them when a passage is opened
-      const waiting = [...S.byHash.keys()].filter((h) => !S.fetched.has(h) && !S.dismissed.has(h) && S.byHash.get(h).passage.group !== "weak" && S.byHash.get(h).para.key !== false && !S.byHash.get(h).para.replaced
-        && !["unavailable"].includes(S.sugg.get(h)?.state) && !(S.sugg.get(h)?.state === "ready" && !S.sugg.get(h).rewrites.length));
-      for (const h of waiting.slice(0, 4)) await refreshSuggestion(h, S.current === h);
-      if (p.total && p.ready >= p.total && !waiting.length) { clearInterval(S.polling); clearInterval(S.ticker); }
-    } catch { /* the next tick tries again */ }
+      const st = await api(`/suggestion-states?scan_id=${encodeURIComponent(S.scan.scan_id)}`);
+      S.sendsText = !!st.sends_text;
+      const key = JSON.stringify(st.states);
+      if (key !== S.statesKey) {
+        const was = JSON.stringify(S.states[S.current]);
+        S.statesKey = key;
+        S.states = st.states;
+        renderAll();
+        if (S.view === "passage") {
+          renderNav();
+          if (S.current && was !== JSON.stringify(S.states[S.current])) refreshSuggestion(S.current, true);
+        }
+      }
+      const working = Object.values(S.states).some((s) => s.state === "pending" || s.state === "running");
+      if (!working && (!p.total || p.ready >= p.total)) { clearInterval(S.polling); clearInterval(S.ticker); }
+    } catch (e) {
+      if (e.status === 410) { clearInterval(S.polling); clearInterval(S.ticker); setSummary(COPY.expired, "error"); }
+    }
   };
   S.polling = setInterval(poll, 5000);
   S.ticker = setInterval(renderRewriteTimer, 1000);  // the clock moves every second between polls
   poll();
 }
 
-// ------------------------------------------------------------------ settings
+// ------------------------------------------------------------------ settings view
+
+function renderSettingsForm() {
+  const s = S.settings || {};
+  $("s-card").innerHTML = `
+    <fieldset><legend>Where rewrites are written</legend>
+      <div class="card"><label class="check"><input type="radio" name="where" value="local"${s.claude_opt_in ? "" : " checked"}>
+        <span class="title">${esc(REWRITER_CARDS.local.title)}</span></label><span class="note">${esc(REWRITER_CARDS.local.note)}</span>
+        <label class="model-label" for="local-model">Model</label><select id="local-model"></select>
+        <div id="models-msg" class="muted"></div></div>
+      <div class="card"><label class="check"><input type="radio" name="where" value="claude"${s.claude_opt_in ? " checked" : ""}>
+        <span class="title">${esc(REWRITER_CARDS.claude.title)}</span></label><span class="note">${esc(REWRITER_CARDS.claude.note)}</span>
+        <label class="model-label" for="claude-model">Model</label><select id="claude-model"></select>
+        <div id="claude-confirm" class="confirm" hidden>
+          <p class="warning" id="claude-notice"></p>
+          <label class="check"><input id="claude-excerpts" type="checkbox"> Also send my style excerpts (closer to my voice)</label>
+          <div id="key-entry"><label>Anthropic API key <input id="api-key" type="password" autocomplete="off" spellcheck="false"></label>
+            <div class="muted" id="key-note"></div></div>
+          <div id="key-saved" class="muted" hidden>Using your saved key ending <b id="key-hint"></b>. <button class="link" id="key-change">Change key</button></div>
+          <div class="actions"><button id="claude-yes" class="primary">I understand, use Claude</button><button id="claude-no">Cancel</button></div>
+        </div></div>
+    </fieldset>
+    <fieldset class="radios"><legend>How strict the scan is</legend>
+      <p class="muted">How many of your own passages may be flagged by mistake:</p>
+      ${[["strict", "About 1 in 100"], ["balanced", "About 3 in 100"], ["sensitive", "About 5 in 100"]].map(([v, t]) =>
+        `<label><input type="radio" name="sensitivity" value="${v}"${S.sensitivity === v ? " checked" : ""}> ${t}</label>`).join("")}
+      <p class="muted">Takes effect on the next scan.</p></fieldset>
+    <label class="check"><input id="include-undated" type="checkbox"${s.include_undated ? " checked" : ""}> Also use my undated long documents as style examples</label>
+    <p><button id="clear-marks-settings">Remove all underlines from the document</button></p>
+    <p class="muted" id="usage"></p>`;
+}
 
 async function openSettings() {
-  const panel = $("settings");
-  panel.hidden = !panel.hidden;
-  if (panel.hidden) return;
-  panel.scrollIntoView({ block: "start" });
-  $("rewriter").focus({ preventScroll: true });
+  if (S.view === "settings") return;
+  clearMessage("settings");
+  showView("settings");
   try {
-    const s = await api("/settings");
-    $("include-undated").checked = s.include_undated;
-    $("claude-notice").textContent = s.claude_notice;
-    S.settings = s;
-    await loadModels(s.claude_opt_in ? s.claude_model : s.local_rewriter);
-    settingsMessage(s);
-  } catch (e) { settingsMessage(null, e.message); }
+    S.settings = await api("/settings");
+    renderChip();
+  } catch (e) { viewMessage("settings", plainError(e), "error"); }
+  renderSettingsForm();
+  $("claude-notice").textContent = S.settings?.claude_notice || "";
+  settingsNote(S.settings);
+  await loadModels();
 }
 
-function settingsMessage(s, error = "", saved = false) {
-  const m = $("settings-msg");
-  m.className = error ? "error" : "muted";
-  m.textContent = error || `${saved ? "Saved. " : ""}Rewrites come from ${s.rewriter}.`
-    + (s.key_rejected ? " Anthropic refused your API key: choose a Claude model again to enter it." : "")
-    + (s.excerpts_ready ? "" : " Your style examples are still loading.")
-    + (usageLine(s.claude_usage) ? " " + usageLine(s.claude_usage) : "");
+function settingsNote(s) {
+  if (!s) return;
+  const bits = [];
+  if (s.key_rejected) bits.push("Anthropic refused your API key: choose Claude again to enter it.");
+  if (!s.excerpts_ready) bits.push("Your style examples are still loading.");
+  if (usageLine(s.claude_usage)) bits.push(usageLine(s.claude_usage));
+  $("usage").textContent = bits.join(" ");
 }
 
-// One list: the models installed in Ollama (nothing leaves the PC), then Claude (sends text to Anthropic).
-async function loadModels(current) {
-  const sel = $("rewriter");
+async function loadModels() {
+  const local = $("local-model"), claude = $("claude-model");
+  const s = S.settings || {};
   try {
     const m = await api("/models");
     S.models = m.models;
-    const opts = (kind) => m.models.filter((x) => x.kind === kind).map((x) => `<option value="${esc(x.name)}">${esc(x.label)}</option>`).join("");
-    const missing = m.models.some((x) => x.name === current) ? "" : `<option value="${esc(current)}">${esc(current)}${m.error ? "" : " (not installed in Ollama)"}</option>`;
-    sel.innerHTML = `<optgroup label="On this PC: nothing leaves it">${missing}${opts("local")}</optgroup>`
-      + `<optgroup label="Claude: sends text to Anthropic, paid per use">${opts("claude")}</optgroup>`;
-    sel.value = current;
-    S.rewriterNow = current;
-    $("models-msg").textContent = m.error || "";
-  } catch (e) { $("models-msg").textContent = e.message; }
+    const opts = (kind, current) => {
+      const list = m.models.filter((x) => x.kind === kind);
+      const missing = kind === "local" && current && !list.some((x) => x.name === current)
+        ? `<option value="${esc(current)}">${esc(current)}${m.error ? "" : ` (${COPY.notInstalled})`}</option>` : "";
+      return missing + list.map((x) => `<option value="${esc(x.name)}">${esc(x.label.replace(" · sends text to Anthropic", ""))}</option>`).join("");
+    };
+    local.innerHTML = opts("local", s.local_rewriter);
+    claude.innerHTML = opts("claude", s.claude_model);
+    local.value = s.local_rewriter || "";
+    claude.value = s.claude_model || "";
+    $("models-msg").innerHTML = m.error ? `${esc(COPY.modelsDown)} <button class="link" id="models-again">Check again</button>` : "";
+  } catch (e) { $("models-msg").textContent = plainError(e); }
 }
 
 async function saveSettings(body) {
   try {
     const s = await api("/settings", body);
     S.settings = s;
-    S.rewriterNow = s.claude_opt_in ? s.claude_model : s.local_rewriter;
+    renderChip();
     $("claude-confirm").hidden = true;
     $("api-key").value = "";
-    settingsMessage(s, "", true);
+    viewMessage("settings", `Saved. Rewrites are written ${s.claude_opt_in ? `by Claude (${s.claude_model}); text leaves this PC` : `on this PC (${s.local_rewriter})`}.`);
+    settingsNote(s);
     return true;
   } catch (e) {
-    settingsMessage(null, e.message);
+    viewMessage("settings", plainError(e), "error");
     return false;
   }
 }
@@ -942,118 +1197,209 @@ function showClaudeConfirm() {
   $("claude-excerpts").checked = !!s.send_excerpts_to_claude;
   $("api-key").value = "";
   $("claude-confirm").hidden = false;
+  $("claude-notice").scrollIntoView({ block: "nearest" });
 }
 
-async function onRewriterChange() {
-  const choice = S.models?.find((x) => x.name === $("rewriter").value);
-  if (choice?.kind === "claude") return showClaudeConfirm();  // nothing changes until the caveats are confirmed
+/** Put the radios and models back to what is in use: nothing changes until Claude's notice is confirmed. */
+function resetRewriterChoice() {
+  const s = S.settings || {};
   $("claude-confirm").hidden = true;
-  if (!(await saveSettings({ rewriter: $("rewriter").value }))) $("rewriter").value = S.rewriterNow;
+  for (const r of document.querySelectorAll('input[name="where"]')) r.checked = (r.value === "claude") === !!s.claude_opt_in;
+  $("local-model").value = s.local_rewriter || "";
+  $("claude-model").value = s.claude_model || "";
+}
+
+function leaveSettings() {
+  const to = S.backFrom || "list";
+  if (to === "list" || (to === "passage" && !S.current) || (to === "phrase" && S.hint == null)) return backToList();
+  showView(to);
+  if (to === "passage") { renderNav(); renderPassage(); }
+  if (to === "phrase") { renderNav(); renderHint(); }
+}
+
+function onSettingsChange(ev) {
+  const t = ev.target;
+  if (t.name === "where") {
+    if (t.value === "claude") return showClaudeConfirm();  // nothing changes until the notice is confirmed
+    $("claude-confirm").hidden = true;
+    return saveSettings({ rewriter: $("local-model").value });
+  }
+  if (t.id === "local-model") {
+    for (const r of document.querySelectorAll('input[name="where"]')) r.checked = r.value === "local";
+    $("claude-confirm").hidden = true;
+    return saveSettings({ rewriter: t.value });
+  }
+  if (t.id === "claude-model") {
+    for (const r of document.querySelectorAll('input[name="where"]')) r.checked = r.value === "claude";
+    return showClaudeConfirm();
+  }
+  if (t.name === "sensitivity") {
+    S.sensitivity = t.value;
+    return viewMessage("settings", "Saved. Takes effect on the next scan.");
+  }
+  if (t.id === "include-undated") return saveSettings({ include_undated: t.checked });
+}
+
+function onSettingsClick(ev) {
+  const t = ev.target.closest("button");
+  if (!t) return;
+  if (t.id === "claude-yes") {
+    return saveSettings({ rewriter: $("claude-model").value, acknowledged_notice: true,
+      send_excerpts_to_claude: $("claude-excerpts").checked, api_key: $("api-key").value.trim() });
+  }
+  if (t.id === "claude-no") return resetRewriterChoice();
+  if (t.id === "key-change") { $("key-saved").hidden = true; $("key-entry").hidden = false; return $("api-key").focus(); }
+  if (t.id === "models-again") return loadModels();
+  if (t.id === "clear-marks-settings") return clearAllMarks("settings");
 }
 
 // ------------------------------------------------------------------ wiring
 
+function onPassageClick(ev) {
+  const t = ev.target.closest("button");
+  if (!t || t.disabled) return;
+  if (t.dataset.replace !== undefined) return replace(S.current, Number(t.dataset.replace), t);
+  if (t.dataset.compare !== undefined) {
+    const i = Number(t.dataset.compare), r = S.sugg.get(S.current)?.rewrites?.[i], box = $(`rw-text-${i}`);
+    if (!r || !box) return;
+    const on = t.getAttribute("aria-pressed") !== "true";
+    t.setAttribute("aria-pressed", String(on));
+    t.textContent = on ? "Hide comparison" : "Compare with original";
+    box.innerHTML = on ? wordDiff(S.byHash.get(S.current).para.text, r.text)
+      .map((d) => (d.op === "same" ? esc(d.text) : `<${d.op === "del" ? "del" : "ins"}>${esc(d.text)}</${d.op === "del" ? "del" : "ins"}>`)).join("") : esc(r.text);
+    return;
+  }
+  if (t.dataset.go) return openPassage(t.dataset.go, { select: true });
+  if (t.dataset.nextPassage !== undefined) return goNext();
+  if (t.dataset.show !== undefined) { S.stale = false; renderShowing(); return selectParagraph(S.byHash.get(S.current)); }
+  if (t.id === "suggest" || t.id === "retry") return askForRewrites();
+  if (t.id === "keep" || t.id === "declare") return decide(S.current, t.id === "keep" ? "keep" : "disclose", t);
+  if (t.id === "dismiss") return dismiss(S.current);
+  if (t.id === "undo-dismiss" || t.id === "undo-dismiss-msg") return undoDismiss(S.current);
+}
+
+function onPhraseClick(ev) {
+  const t = ev.target.closest("button");
+  if (!t || t.disabled) return;
+  const k = S.hint;
+  if (t.dataset.alt !== undefined) return useAlternative(k, Number(t.dataset.alt), t);
+  if (t.id === "phrase-context") return suggestInContext(k);
+  if (t.dataset.ctx !== undefined) return useInContext(k, t.dataset.job, Number(t.dataset.ctx), t);
+  if (t.dataset.gotoPhrase !== undefined) { S.stale = false; renderHintShowing(); return selectPhrase(k); }
+  if (t.dataset.gotoSentence !== undefined) return selectSentence(k);
+  if (t.id === "phrase-dismiss") return removeHint(k);
+  if (t.dataset.nextHint !== undefined) return goNext();
+}
+
 function wire() {
   $("scan").onclick = scan;
-  $("clear").onclick = async () => { await removeMarks([...S.annIds.keys()]); await removePhraseMarks(); setStatus("Marks removed from the document. Choose a group above to show them again."); };
-  $("settings-toggle").onclick = openSettings;
-  $("rewriter").onchange = onRewriterChange;
-  $("include-undated").onchange = () => saveSettings({ include_undated: $("include-undated").checked });
-  $("key-change").onclick = () => { $("key-saved").hidden = true; $("key-entry").hidden = false; $("api-key").focus(); };
-  $("claude-yes").onclick = () => saveSettings({ rewriter: $("rewriter").value, acknowledged_notice: true,
-    send_excerpts_to_claude: $("claude-excerpts").checked, api_key: $("api-key").value.trim() });
-  $("claude-no").onclick = () => { $("claude-confirm").hidden = true; $("rewriter").value = S.rewriterNow; };
-  $("groups").onclick = (ev) => {
-    const b = ev.target.closest(".group");
+  $("try-again").onclick = checkService;
+  $("gear").onclick = openSettings;
+  $("chip").onclick = openSettings;
+  $("back").onclick = backToList;
+  $("next").onclick = goNext;
+  $("settings-back").onclick = leaveSettings;
+  $("s-card").addEventListener("change", onSettingsChange);
+  $("s-card").addEventListener("click", onSettingsClick);
+  $("tabs").onclick = (ev) => {
+    const b = ev.target.closest(".tab");
     if (!b || !S.scan) return;
     S.filter = b.dataset.group;
     renderAll();
     remark();
   };
-  $("list").onmouseover = (ev) => { const item = ev.target.closest(".item.phrases"); if (item) showPop(item); };
-  $("list").onmouseout = (ev) => { if (ev.target.closest(".item.phrases") && !ev.relatedTarget?.closest?.("#pop, .item.phrases")) hidePopSoon(); };
-  $("pop").onmouseenter = () => clearTimeout(popTimer);
-  $("pop").onmouseleave = hidePopSoon;
-  $("pop").onclick = async (ev) => {
-    const t = ev.target;
-    if (t.dataset.popAlt === undefined || t.disabled) return;
-    const k = Number(t.dataset.phraseK);
-    t.disabled = true; t.textContent = "Changing...";
-    try { const alt = await swapAlternative(k, Number(t.dataset.popAlt)); $("pop").innerHTML = `<p class="muted">${esc(changedText(alt))}</p>`; renderList(); }
-    catch (e) { t.disabled = false; t.textContent = "Use"; $("pop").insertAdjacentHTML("beforeend", `<p class="error">${esc(e.message)}</p>`); }
+  $("ready-only").onchange = (ev) => { S.readyOnly = ev.target.checked; renderAll(); };
+  $("view-list").onclick = (ev) => {
+    const t = ev.target.closest("button");
+    if (!t) return;
+    if (t.id === "fix-dashes") return openDashes();
+    if (t.id === "clear-marks") return clearAllMarks("list");
+    if (t.dataset.phrase !== undefined) return openHint(Number(t.dataset.phrase), { select: true });
+    if (t.dataset.hash) return openPassage(t.dataset.hash, { select: true });
   };
-  $("list").onkeydown = (ev) => {  // list items open with Enter or Space, as buttons do
-    const item = ev.target.closest?.(".item");
-    if (item && ev.target === item && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); item.click(); }
+  $("view-passage").onclick = onPassageClick;
+  $("view-phrase").onclick = onPhraseClick;
+  $("view-dashes").onclick = (ev) => {
+    const t = ev.target.closest("button");
+    if (!t || t.disabled) return;
+    if (t.dataset.back !== undefined) return backToList();
+    if (t.id === "dashes-go") return fixAllDashes(t);
+    if (t.dataset.gotoPhrase !== undefined) return selectPhrase(Number(t.dataset.gotoPhrase));
   };
-  $("list").onclick = (ev) => {
-    if (ev.target.id === "fix-dashes") return fixAllDashes(ev.target);
-    const item = ev.target.closest(".item");
-    if (item?.dataset.phrase !== undefined) return showPhrase(Number(item.dataset.phrase), true);
-    if (item?.dataset.hash) show(item.dataset.hash, true);
-  };
-  $("detail").onclick = async (ev) => {
-    const t = ev.target;
-    if (t.disabled) return;
-    if (t.dataset.alt !== undefined) return useAlternative(Number(t.dataset.phraseK), Number(t.dataset.alt), t);
-    if (t.id === "phrase-context") return suggestInContext(Number(t.dataset.phraseK));
-    if (t.dataset.ctx !== undefined) return useInContext(Number(t.dataset.phraseK), t.dataset.job, Number(t.dataset.ctx), t);
-    if (t.dataset.replace !== undefined) return replace(S.current, Number(t.dataset.replace), t);
-    const go = t.closest("[data-goto-phrase], [data-goto-sentence]");
-    if (go?.dataset.gotoPhrase !== undefined) return selectPhrase(Number(go.dataset.gotoPhrase));
-    if (go?.dataset.gotoSentence !== undefined) return selectSentence(Number(go.dataset.gotoSentence));
-    if (t.dataset.go) return show(t.dataset.go, true);
-    if (t.id === "suggest" || t.id === "retry") {
-      try { await api("/prioritise", { scan_id: S.scan.scan_id, hash: S.current }); } catch (e) { return detailMessage(e.message); }
-      startPolling();  // a Weak paragraph joins the queue: keep its timer running
-      return refreshSuggestion(S.current, true);
-    }
-    if (t.id === "keep" || t.id === "declare") return decide(S.current, t.id === "keep" ? "keep" : "disclose");
-    if (t.id === "dismiss") {
-      const h = S.current;
-      S.dismissed.add(h);
-      await removeMarks([h]);
-      $("detail").hidden = true;
-      S.current = null;
-    }
-  };
+  // one rewrite (or version) open at a time; "toggle" does not bubble, so listen on the way down
+  for (const id of ["p-card", "h-card"]) {
+    $(id).addEventListener("toggle", (ev) => {
+      const d = ev.target;
+      if (!d.classList?.contains("rewrite") || !d.open) return;
+      for (const o of d.parentElement.querySelectorAll(":scope > details.rewrite[open]")) if (o !== d) o.open = false;
+    }, true);
+  }
 }
 
+// ------------------------------------------------------------------ following Word
+
 async function onSelectionChanged() {
-  if (!S.scan) return;
-  if (Date.now() - (S.selfSelect || 0) < 2000) return;  // the panel selected it: stay on what the author is looking at
+  if (!S.scan || S.busy) return;
+  if (Date.now() - S.selfSelect < 2000) return;  // the pane selected it: stay on what the author is looking at
+  let text;
   try {
-    const text = await Word.run(async (ctx) => {
+    text = await Word.run(async (ctx) => {
       const p = ctx.document.getSelection().paragraphs.getFirst();
       p.load("text");
       await ctx.sync();
       return p.text;
     });
-    const h = await paraHash(text);
-    if (h !== S.current && S.byHash.has(h) && !S.dismissed.has(h)) await show(h, false);  // updates the panel only
-  } catch { /* selection in a place Word cannot report */ }
+  } catch { return; }  // a place Word cannot report
+  const h = await paraHash(text);
+  if (S.byHash.has(h) && !S.dismissed.has(h)) {
+    if (S.view === "passage" && h === S.current) {
+      if (S.stale || S.edited) { S.stale = S.edited = false; renderPassage(); }
+      return;
+    }
+    if (shouldFollow({ view: S.view, busy: S.busy, cause: "cursor" })) await openPassage(h);
+    return;
+  }
+  if (S.view === "passage" && S.current) {
+    const edited = editedVersionOf(S.byHash.get(S.current)?.para.text, wordText(text));
+    if (edited !== S.edited || S.stale !== !edited) { S.edited = edited; S.stale = !edited; renderPassage(); }
+  } else if (S.view === "phrase" && S.hint != null) {
+    const stale = h !== S.phrases[S.hint]?.hash;
+    if (stale !== S.stale) { S.stale = stale; renderHintShowing(); }
+  }
 }
 
 async function listenForAnnotations() {
   await Word.run(async (ctx) => {
     ctx.document.onAnnotationClicked.add(async (args) => {
-      if (S.phraseAnn.has(args.id)) return showPhrase(S.phraseAnn.get(args.id), false);
+      if (!shouldFollow({ view: S.view, busy: S.busy, cause: "click" })) return;
+      if (S.phraseAnn.has(args.id)) return openHint(S.phraseAnn.get(args.id));
       const h = S.hashByAnn.get(args.id);
-      if (h) await show(h, false);
+      if (h) await openPassage(h);
     });
     await ctx.sync();
   });
 }
 
+async function checkService() {
+  $("try-again").hidden = true;
+  try {
+    const st = await api("/status");
+    if (!st.ready) setSummary(COPY.testMode, "warning");
+    else if (!S.scan) setSummary("Ready. Press Scan.");
+  } catch {
+    setSummary(COPY.serviceDown, "error");
+    $("try-again").hidden = false;
+    return;
+  }
+  try { S.settings = await api("/settings"); renderChip(); } catch { /* the chip keeps its default */ }
+}
+
 Office.onReady(async () => {
   wire();
+  applyTheme();
+  updateSaveBanner();
   S.annotations = Office.context.requirements.isSetSupported("WordApi", "1.7");
   if (S.annotations) await listenForAnnotations().catch(() => { S.annotations = false; });
   Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, onSelectionChanged);
-  try {
-    const st = await api("/status");
-    setStatus(st.ready ? "Ready. Press Scan." : "The service is running without the detector (test mode). Restart it with: uv run provenance serve", st.ready ? "muted" : "warning");
-  } catch {
-    setStatus("The local service is not running. Start it with: uv run provenance serve", "error");
-  }
+  await checkService();
 });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   pageOrder, visiblePassages, stepIn, positionText, nextMarkedParagraph, stepHint, shouldFollow,
   colourFor, groupCounts, joinSlices, normalise, paraHash, replaceAllowed, rewriteLabel, replacedText, meterPosition, meterModel, ratioLine, detailsRows, METER,
-  readyToReplace, badgeFor, wordDiff, opening, showingWhere, rewriterChip, REWRITER_CARDS, COPY, toBase64, wordText,
+  readyToReplace, badgeFor, wordDiff, opening, showingWhere, rewriterChip, REWRITER_CARDS, COPY, isDarkColour, editedVersionOf, statusLine, toBase64, wordText,
 } from "../../src/provenance/addin/static/logic.mjs";
 
 test("normalise and hash match the Python side", async () => {
@@ -444,4 +444,27 @@ test("plain copy: no commands, counts read naturally", () => {
   assert.equal(COPY.dashDone(31, 0), "Changed 31. Use Undo in Word to reverse.");
   assert.equal(COPY.dashDone(29, 2), "Changed 29. 2 could not be found (their paragraphs changed); Rescan. Use Undo in Word to reverse.");
   for (const v of Object.values(COPY)) if (typeof v === "string") assert.ok(!/uv run|ollama pull|sources\.yaml|cut-off/.test(v), v);
+});
+
+test("Word's theme colour decides dark mode; an unreadable colour leaves it to the system", () => {
+  assert.equal(isDarkColour("#262626"), true);
+  assert.equal(isDarkColour("#FFFFFF"), false);
+  assert.equal(isDarkColour("ffffff"), false);
+  assert.equal(isDarkColour(""), null);
+  assert.equal(isDarkColour(undefined), null);
+});
+
+test("a paragraph typed into since the scan is told apart from a different paragraph", () => {
+  const was = "The shift came faster than most of us expected, and the old plans no longer fit.";
+  assert.equal(editedVersionOf(was, was), false);
+  assert.equal(editedVersionOf(was, was.replace("faster", "sooner")), true);   // same opening
+  assert.equal(editedVersionOf(was, "Then " + was.slice(4)), true);            // same ending
+  assert.equal(editedVersionOf(was, "A completely different paragraph about something else."), false);
+  assert.equal(editedVersionOf(was, ""), false);
+});
+
+test("the pinned status is one short line", () => {
+  assert.equal(statusLine(3, 3, "3:03 PM"), "3 passages · 3 phrase hints · scanned 3:03 PM");
+  assert.equal(statusLine(1, 0, "9:00 AM"), "1 passage · scanned 9:00 AM");
+  assert.equal(statusLine(0, 0, "9:00 AM"), "Nothing flagged · scanned 9:00 AM");
 });
