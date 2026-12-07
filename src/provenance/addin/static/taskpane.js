@@ -1,6 +1,6 @@
 // The task pane: scan the open document, underline passages, show suggestions, and swap in a chosen rewrite.
 import {
-  CARD_TITLE, GROUP_TITLE, alternativeLine, scoreChange, sentenceSpan, usageLine, contextLabel, contextWaitText, decisionText, noRewriteText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteProgress, scanStep, scanSummary, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
+  CARD_TITLE, GROUP_TITLE, alternativeLine, scoreChange, sentenceSpan, usageLine, contextLabel, contextWaitText, decisionText, noRewriteText, cardKey, suggestButton, waitingText, phraseLine, replacedText, pinpointSummary, pinpointText, rewriteProgress, scanStep, scanSummary, MAX_UPLOAD_BYTES, colourFor, groupCounts, joinSlices, nearestIndex, numberLine, paraHash,
   replaceAllowed, rewriteEstimate, rewriteLabel, scanEstimate, moveHash, toBase64, underlined, uploadTooLarge, wordText, clockText,
 } from "./logic.mjs";
 
@@ -275,7 +275,7 @@ async function scan() {
     await markPhrases();
     S.scanCount = (S.scanCount || 0) + 1;
     const when = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    setStatus(scanSummary(out.passages, (Date.now() - began) / 1000, S.scanCount) + ` Finished at ${when}.`
+    setStatus(scanSummary(out.passages, (Date.now() - began) / 1000, S.scanCount, out.rewrites_on_request) + ` Finished at ${when}.`
       + (S.annotations ? "" : " (Underlines need a newer Word; use the list below.)"));
     startPolling();
   } catch (e) {
@@ -300,7 +300,10 @@ function renderAll() {
   }
   $("count-phrases").textContent = S.phrases.length;
   $("tables").textContent = c.tables ? `Tables (untested): ${c.tables} passage(s) listed in the service only; not marked.` : "";
-  for (const b of document.querySelectorAll(".group")) b.classList.toggle("active", b.dataset.group === S.filter);
+  for (const b of document.querySelectorAll(".group")) {
+    b.classList.toggle("active", b.dataset.group === S.filter);
+    b.setAttribute("aria-pressed", String(b.dataset.group === S.filter));
+  }
   renderList();
   const um = out.unmatched || [];
   $("unmatched").hidden = !um.length;
@@ -318,7 +321,7 @@ function renderList() {
   if (S.filter === "phrases") {
     const dashes = S.phrases.filter((h, k) => h.phrase === "em_dash" && !S.phraseDismissed.has(k)).length;
     $("list").innerHTML = (dashes ? `<button id="fix-dashes" title="Each dash gets the first option shown for it; Undo in Word reverses it">Fix all ${dashes} em dash${dashes === 1 ? "" : "es"} at once</button>` : "")
-      + S.phrases.map((hit, i) => `<div class="item phrases${S.phraseDone.has(i) ? " done" : ""}" data-phrase="${i}">
+      + S.phrases.map((hit, i) => `<div class="item phrases${S.phraseDone.has(i) ? " done" : ""}" data-phrase="${i}" role="button" tabindex="0">
       <span class="meta">${esc(phraseLine(hit))}</span><span class="excerpt">${phraseContext(hit)}</span></div>`).join("")
       || `<p class="muted">${S.scan.phrases_ready === false ? "Phrase hints need your own writing samples (calibration/sources.yaml) and the AI samples; they load when the service starts." : "No stock AI phrasing found."}</p>`;
     return;
@@ -328,7 +331,7 @@ function renderList() {
     const first = p.paragraphs.find((x) => x.key !== false) || p.paragraphs[0];
     const excerpt = first ? first.text.slice(0, 140) + (first.text.length > 140 ? "..." : "") : "(could not be found in Word)";
     const cleared = p.group === "cleared";
-    return `<div class="item ${esc(p.group)}" data-hash="${esc(first?.hash || "")}">
+    return `<div class="item ${esc(p.group)}" data-hash="${esc(first?.hash || "")}" role="button" tabindex="0">
       <span class="meta">${p.decision === "kept" ? "Kept · " : p.decision === "disclosed" ? "Declared AI-assisted · " : ""}${cleared ? "Cleared after your replacement" : esc(GROUP_TITLE[p.group])} · ${esc(numberLine(p))}${p.section ? " · " + esc(p.section) : ""}${pinpointSummary(p) ? " · " + esc(pinpointSummary(p)) : ""}${scoreChange(p) ? `<span class="change">${esc(scoreChange(p))}</span>` : ""}</span>
       <span class="excerpt">${esc(excerpt)}</span></div>`;
   }).join("") || `<p class="muted">Nothing in this group.</p>`;
@@ -362,13 +365,14 @@ function renderDetail(hash) {
   } else if (!s || s.state === "unknown") {
     body = `<p class="muted">Loading suggestions...</p>`;
   } else if (s.state === "on_request") {
-    body = `<button id="suggest">Suggest rewrites</button>`;
+    const b = suggestButton(s);
+    body = `<button id="suggest" class="primary">${esc(b.label)}</button><p class="muted">${esc(b.note)}</p>`;
   } else if (s.state === "pending" || s.state === "running") {
-    body = `<p class="waiting">${s.state === "running" ? "Writing suggestions for this paragraph now" : `Writing suggestions in your style${s.ahead ? `; ${s.ahead} paragraph(s) ahead of this one` : "; this paragraph is next"}`}. On this PC that takes a few minutes per paragraph; they appear here when ready.</p>`;
+    body = `<p class="waiting">${esc(waitingText(s))}</p>`;
   } else if (s.state === "unavailable") {
-    body = `<p class="error">${esc(s.reason)}</p>`;
+    body = `<p class="error">${esc(s.reason)}</p><button id="retry">Try again</button>`;
   } else if (!s.rewrites.length) {
-    body = `<p class="muted">${esc(noRewriteText(passage))}</p>`;
+    body = `<p class="muted">${esc(noRewriteText(passage, s.refused || []))}</p>`;
   } else {
     body = s.rewrites.map((r, i) => `<div class="rewrite">
       <div class="text">${esc(r.text)}</div>
@@ -377,21 +381,29 @@ function renderDetail(hash) {
   }
   el.hidden = false;
   el.innerHTML = `
-    <h2>${esc(passage.group === "cleared" ? "Cleared" : GROUP_TITLE[passage.group] + " resemblance to AI text")}</h2>
+    <h2 id="detail-title" tabindex="-1">${esc(passage.group === "cleared" ? "Cleared" : GROUP_TITLE[passage.group] + " resemblance to AI text")}</h2>
     <div class="number">${esc(numberLine(passage))}</div>
     ${reason ? `<div class="reason">Why: ${esc(reason)}</div>` : ""}
     ${scoreChange(passage) ? `<div class="change">${esc(scoreChange(passage))}</div>` : ""}
     ${passage.group !== "cleared" && !entry.para.replaced && pinpointText(entry.para, passage) ? `<div class="reason">${esc(pinpointText(entry.para, passage))}</div>` : ""}
     ${paragraphNav(passage, hash)}
     ${body}
-    <div id="detail-msg"></div>
+    <div id="detail-msg" aria-live="polite"></div>
     ${passage.tip ? `<div class="tip"><b>Edit it yourself:</b> ${esc(passage.tip)}</div>` : ""}
     ${phrasesIn(entry.para) ? `<div class="reason">Phrasing common in AI text here: ${phrasesIn(entry.para)}</div>` : ""}
-    <div class="detail-actions">
+    <div class="detail-actions decide">
       <button id="keep" title="Your own writing: recorded, and listed as kept in the disclosure report">Keep: my own writing</button>
       <button id="declare" title="Written with an AI tool: recorded, and listed as AI-assisted in the disclosure report">Declare AI-assisted</button>
       <button id="dismiss" title="Hide the underline for now; nothing is recorded">Dismiss</button></div>`;
-  if (s && (s.state === "pending" || s.state === "running")) setTimeout(() => S.current === hash && refreshSuggestion(hash, true), 5000);
+  S.cardShown = cardKey(s);
+  scheduleDetailPoll(hash);
+}
+
+/** One poll for the open card: while its rewrites are being written, look again every 5 seconds. */
+function scheduleDetailPoll(hash) {
+  clearTimeout(S.detailTimer);
+  const s = S.sugg.get(hash);
+  if (s && (s.state === "pending" || s.state === "running")) S.detailTimer = setTimeout(() => S.current === hash && refreshSuggestion(hash, true), 5000);
 }
 
 function detailMessage(text, kind = "error") {
@@ -408,7 +420,10 @@ async function refreshSuggestion(hash, rerender = false) {
   } catch (e) {
     if (e.status === 410) setStatus("The service restarted, so this scan expired; press Rescan.", "error");
   }
-  if (rerender && S.current === hash) renderDetail(hash);
+  if (rerender && S.current === hash) {
+    if (cardKey(S.sugg.get(hash)) !== S.cardShown) renderDetail(hash);  // unchanged: leave focus and messages alone
+    else scheduleDetailPoll(hash);
+  }
 }
 
 async function show(hash, select = false) {
@@ -420,6 +435,8 @@ async function show(hash, select = false) {
     }).catch(() => {});
   }
   renderDetail(hash);
+  $("detail").scrollIntoView({ block: "start" });  // the card opens above the list: bring it into view
+  $("detail-title")?.focus({ preventScroll: true });
   await refreshSuggestion(hash, true);
   if (S.sugg.get(hash)?.state === "pending") {  // the paragraph the author is looking at goes to the front of the queue
     try { await api("/prioritise", { scan_id: S.scan.scan_id, hash }); await refreshSuggestion(hash, true); } catch { /* the queue still gets to it */ }
@@ -863,6 +880,8 @@ async function openSettings() {
   const panel = $("settings");
   panel.hidden = !panel.hidden;
   if (panel.hidden) return;
+  panel.scrollIntoView({ block: "start" });
+  $("rewriter").focus({ preventScroll: true });
   try {
     const s = await api("/settings");
     $("include-undated").checked = s.include_undated;
@@ -937,7 +956,7 @@ async function onRewriterChange() {
 
 function wire() {
   $("scan").onclick = scan;
-  $("clear").onclick = async () => { await removeMarks([...S.annIds.keys()]); await removePhraseMarks(); setStatus("Marks cleared. Rescan to bring them back."); };
+  $("clear").onclick = async () => { await removeMarks([...S.annIds.keys()]); await removePhraseMarks(); setStatus("Marks removed from the document. Choose a group above to show them again."); };
   $("settings-toggle").onclick = openSettings;
   $("rewriter").onchange = onRewriterChange;
   $("include-undated").onchange = () => saveSettings({ include_undated: $("include-undated").checked });
@@ -964,6 +983,10 @@ function wire() {
     try { const alt = await swapAlternative(k, Number(t.dataset.popAlt)); $("pop").innerHTML = `<p class="muted">${esc(changedText(alt))}</p>`; renderList(); }
     catch (e) { t.disabled = false; t.textContent = "Use"; $("pop").insertAdjacentHTML("beforeend", `<p class="error">${esc(e.message)}</p>`); }
   };
+  $("list").onkeydown = (ev) => {  // list items open with Enter or Space, as buttons do
+    const item = ev.target.closest?.(".item");
+    if (item && ev.target === item && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); item.click(); }
+  };
   $("list").onclick = (ev) => {
     if (ev.target.id === "fix-dashes") return fixAllDashes(ev.target);
     const item = ev.target.closest(".item");
@@ -981,7 +1004,7 @@ function wire() {
     if (go?.dataset.gotoPhrase !== undefined) return selectPhrase(Number(go.dataset.gotoPhrase));
     if (go?.dataset.gotoSentence !== undefined) return selectSentence(Number(go.dataset.gotoSentence));
     if (t.dataset.go) return show(t.dataset.go, true);
-    if (t.id === "suggest") {
+    if (t.id === "suggest" || t.id === "retry") {
       try { await api("/prioritise", { scan_id: S.scan.scan_id, hash: S.current }); } catch (e) { return detailMessage(e.message); }
       startPolling();  // a Weak paragraph joins the queue: keep its timer running
       return refreshSuggestion(S.current, true);
