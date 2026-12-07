@@ -412,3 +412,98 @@ export function detailsRows(p, T) {
     ["Paragraphs driving it", pinpointSummary(p) || "all of them"]);
   return rows;
 }
+
+// ------------------------------------------------------------------ the status on each list item
+
+/** What a list item says about its rewrites, from the one-request states (GET /suggestion-states). */
+export function badgeFor(passage, states = {}, dismissed = new Set(), sendsText = false) {
+  if (passage.decision === "kept") return { text: "Kept", kind: "done" };
+  if (passage.decision === "disclosed") return { text: "Declared AI-assisted", kind: "done" };
+  if (passage.group === "cleared" || ((passage.first_group === "strong" || passage.first_group === "mild") && passage.group === "weak")) {
+    return { text: "Clear", kind: "done" };
+  }
+  const keyed = passage.paragraphs.filter((x) => x.key !== false);
+  const marked = keyed.length ? keyed : passage.paragraphs;
+  if (marked.length && marked.every((x) => dismissed.has(x.hash))) return { text: "Dismissed", kind: "off" };
+  const liveOnes = marked.filter((x) => !x.replaced && !dismissed.has(x.hash));
+  const st = liveOnes.map((x) => states[x.hash]).filter(Boolean);
+  const ready = st.filter((s) => s.state === "ready").reduce((n, s) => n + (s.count || 0), 0);
+  if (ready) return { text: `${ready} rewrite${ready === 1 ? "" : "s"} ready`, kind: "ready" };
+  if (st.some((s) => s.state === "running")) return { text: "Writing…", kind: "busy" };
+  const queued = st.filter((s) => s.state === "pending");
+  if (queued.length) return { text: `In queue (#${Math.min(...queued.map((s) => s.ahead || 0)) + 1})`, kind: "queue" };
+  if (st.some((s) => s.state === "on_request")) return { text: sendsText ? "Ask Claude" : "Ask for rewrites", kind: "ask" };
+  if (st.some((s) => s.state === "unavailable")) return { text: "Rewriter unavailable", kind: "none" };
+  if (marked.some((x) => x.replaced)) return { text: "Replaced", kind: "done" };
+  if (liveOnes.length && st.length === liveOnes.length && st.every((s) => s.state === "ready")) return { text: "No rewrite: see why", kind: "none" };
+  return { text: "", kind: "" };
+}
+
+// ------------------------------------------------------------------ compare with original
+
+/** Word-level differences between the original and a rewrite (longest common subsequence over words and spaces). */
+export function wordDiff(before, after) {
+  const a = String(before).split(/(\s+)/).filter(Boolean), b = String(after).split(/(\s+)/).filter(Boolean);
+  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  }
+  const out = [];
+  const push = (op, text) => { const last = out[out.length - 1]; if (last?.op === op) last.text += text; else out.push({ op, text }); };
+  let i = 0, j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { push("same", a[i]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) push("del", a[i++]);
+    else push("add", b[j++]);
+  }
+  while (i < a.length) push("del", a[i++]);
+  while (j < b.length) push("add", b[j++]);
+  return out;
+}
+
+// ------------------------------------------------------------------ the Showing-in-Word box
+
+/** The first words of a paragraph, cut at a word boundary. */
+export function opening(text, n = 90) {
+  const t = String(text ?? "");
+  if (t.length <= n) return t;
+  let cut = t.slice(0, n);
+  if (!/\s/.test(t[n])) cut = cut.slice(0, Math.max(cut.lastIndexOf(" "), 1));
+  return cut.trimEnd() + "…";
+}
+
+/** Where the paragraph the pane shows sits: its section and its place in the passage. */
+export function showingWhere(passage, hash) {
+  const n = passage.paragraphs.length, i = passage.paragraphs.findIndex((x) => x.hash === hash);
+  const where = n === 1 ? "this passage's only paragraph" : `paragraph ${i + 1} of ${n} in this passage`;
+  return passage.section ? `${passage.section} · ${where}` : where;
+}
+
+// ------------------------------------------------------------------ where rewrites are written
+
+export function rewriterChip(settings) {
+  return settings?.claude_opt_in ? "Rewrites: Claude, text leaves this PC" : "Rewrites: on this PC";
+}
+
+export const REWRITER_CARDS = {
+  local: { title: "On this PC", note: "Private, slow: minutes per paragraph" },
+  claude: { title: "Claude", note: "Fast; text leaves this PC; paid per use" },
+};
+
+// ------------------------------------------------------------------ plain words for the author
+
+export const COPY = {
+  serviceDown: "The review service on this PC isn't running. Start it the way the setup guide shows, then press Try again.",
+  testMode: "The review service is running without its detector, so it cannot scan. Restart it the way the setup guide shows.",
+  modelsDown: "The program that writes rewrites on this PC isn't running. Start it, then press Check again.",
+  notInstalled: "not installed on this PC",
+  phrasesNotReady: "Phrase hints need your own writing samples and the AI samples; they appear once the service has loaded them.",
+  expired: "The service restarted, so this scan expired; press Rescan.",
+  leftParagraph: "Your cursor has left this paragraph.",
+  editedParagraph: "You've changed this paragraph since the scan; these rewrites are for the old text. Rescan to check it.",
+  saveFirst: "Save the document first: Keep and Replace are recorded against the file.",
+  phraseHint: "A hint, not a finding: people use these too. Keep it if it is how you write; otherwise say it your own way.",
+  tables: (n) => `${n} passage${n === 1 ? " in tables was not checked closely and is" : "s in tables were not checked closely and are"} not underlined.`,
+  dashSummary: (n) => (n === 1 ? "1 change, to the punctuation its sentence needs." : `${n} changes, each to the punctuation its sentence needs.`),
+  dashDone: (changed, missed) => `Changed ${changed}.${missed ? ` ${missed} could not be found (their paragraphs changed); Rescan.` : ""} Use Undo in Word to reverse.`,
+};

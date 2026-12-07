@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   pageOrder, visiblePassages, stepIn, positionText, nextMarkedParagraph, stepHint, shouldFollow,
-  colourFor, groupCounts, joinSlices, normalise, paraHash, replaceAllowed, rewriteLabel, replacedText, meterPosition, meterModel, ratioLine, detailsRows, METER, toBase64, wordText,
+  colourFor, groupCounts, joinSlices, normalise, paraHash, replaceAllowed, rewriteLabel, replacedText, meterPosition, meterModel, ratioLine, detailsRows, METER,
+  readyToReplace, badgeFor, wordDiff, opening, showingWhere, rewriterChip, REWRITER_CARDS, COPY, toBase64, wordText,
 } from "../../src/provenance/addin/static/logic.mjs";
 
 test("normalise and hash match the Python side", async () => {
@@ -376,4 +377,71 @@ test("the ratio shows once, in words; Details holds the decimals", () => {
   assert.deepEqual(rows[0], ["Score now", "0.95"]);
   assert.deepEqual(rows[5], ["Paragraphs driving it", "all of them"]);
   assert.equal(detailsRows({ id: "P-1", score: 0.95, first_score: 0.95, paragraphs: [] }, T).length, 5);
+});
+
+// ------------------------------------------------------------------ list badges, compare, showing box, copy
+
+test("ready to replace means a live marked paragraph has rewrites waiting", () => {
+  const p = P("a", "strong", [1, 2]);
+  assert.equal(readyToReplace(p, { "a-0": { state: "ready", count: 1 } }, new Set()), true);
+  assert.equal(readyToReplace(p, { "a-0": { state: "ready", count: 1 } }, new Set(["a-0"])), false);
+  assert.equal(readyToReplace(p, { "a-0": { state: "ready", count: 0 } }, new Set()), false);
+});
+
+test("each list item says where its rewrites stand", () => {
+  const p = P("a", "strong", [1, 2]);
+  assert.deepEqual(badgeFor(p, { "a-0": { state: "ready", count: 2 }, "a-1": { state: "pending", ahead: 2 } }, new Set(), false),
+    { text: "2 rewrites ready", kind: "ready" });
+  assert.equal(badgeFor(p, { "a-0": { state: "ready", count: 1 } }, new Set(), false).text, "1 rewrite ready");
+  assert.equal(badgeFor(p, { "a-0": { state: "pending", ahead: 2 }, "a-1": { state: "pending", ahead: 5 } }, new Set(), false).text, "In queue (#3)");
+  assert.equal(badgeFor(p, { "a-0": { state: "running" } }, new Set(), false).text, "Writing…");
+  assert.equal(badgeFor(p, { "a-0": { state: "on_request" }, "a-1": { state: "on_request" } }, new Set(), true).text, "Ask Claude");
+  assert.equal(badgeFor(p, { "a-0": { state: "on_request" }, "a-1": { state: "on_request" } }, new Set(), false).text, "Ask for rewrites");
+  assert.equal(badgeFor(p, { "a-0": { state: "unavailable" } }, new Set(), false).text, "Rewriter unavailable");
+  assert.equal(badgeFor(p, { "a-0": { state: "ready", count: 0 }, "a-1": { state: "ready", count: 0 } }, new Set(), false).text, "No rewrite: see why");
+  assert.equal(badgeFor(p, {}, new Set(["a-0", "a-1"]), false).text, "Dismissed");
+  assert.equal(badgeFor({ ...p, decision: "kept" }, {}, new Set(), false).text, "Kept");
+  assert.equal(badgeFor({ ...p, decision: "disclosed" }, {}, new Set(), false).text, "Declared AI-assisted");
+  assert.equal(badgeFor({ ...p, group: "cleared" }, {}, new Set(), false).text, "Clear");
+  const replaced = { ...p, paragraphs: [{ ...p.paragraphs[0], replaced: true }, { ...p.paragraphs[1], key: false }] };
+  assert.equal(badgeFor(replaced, {}, new Set(), false).text, "Replaced");
+  assert.deepEqual(badgeFor(p, {}, new Set(), false), { text: "", kind: "" });
+});
+
+test("a passage whose paragraphs are all unmarked still gets an ask state from its paragraphs", () => {
+  const p = { ...P("a", "weak", [1]), paragraphs: [{ hash: "a-0", key: false, word_index: 1 }] };
+  assert.equal(badgeFor(p, { "a-0": { state: "on_request" } }, new Set(), false).text, "Ask for rewrites");
+});
+
+test("compare with original marks the words that changed", () => {
+  assert.deepEqual(wordDiff("the shift came fast", "the shift arrived fast"),
+    [{ op: "same", text: "the shift " }, { op: "del", text: "came" }, { op: "add", text: "arrived" }, { op: "same", text: " fast" }]);
+  assert.deepEqual(wordDiff("same", "same"), [{ op: "same", text: "same" }]);
+  assert.deepEqual(wordDiff("", "new words"), [{ op: "add", text: "new words" }]);
+});
+
+test("the showing box names the paragraph and quotes its opening", () => {
+  const p = { section: "Chapter 3", paragraphs: [{ hash: "x" }, { hash: "y" }, { hash: "z" }, { hash: "w" }] };
+  assert.equal(showingWhere(p, "y"), "Chapter 3 · paragraph 2 of 4 in this passage");
+  assert.equal(showingWhere({ paragraphs: [{ hash: "x" }, { hash: "y" }] }, "x"), "paragraph 1 of 2 in this passage");
+  assert.equal(showingWhere({ paragraphs: [{ hash: "x" }] }, "x"), "this passage's only paragraph");
+  assert.equal(opening("one two three", 7), "one two…");
+  assert.equal(opening("short"), "short");
+});
+
+test("the chip and the two cards say where rewrites are written", () => {
+  assert.equal(rewriterChip({ claude_opt_in: false }), "Rewrites: on this PC");
+  assert.equal(rewriterChip({ claude_opt_in: true }), "Rewrites: Claude, text leaves this PC");
+  assert.deepEqual(REWRITER_CARDS.local, { title: "On this PC", note: "Private, slow: minutes per paragraph" });
+  assert.deepEqual(REWRITER_CARDS.claude, { title: "Claude", note: "Fast; text leaves this PC; paid per use" });
+});
+
+test("plain copy: no commands, counts read naturally", () => {
+  assert.equal(COPY.tables(1), "1 passage in tables was not checked closely and is not underlined.");
+  assert.equal(COPY.tables(3), "3 passages in tables were not checked closely and are not underlined.");
+  assert.equal(COPY.dashSummary(31), "31 changes, each to the punctuation its sentence needs.");
+  assert.equal(COPY.dashSummary(1), "1 change, to the punctuation its sentence needs.");
+  assert.equal(COPY.dashDone(31, 0), "Changed 31. Use Undo in Word to reverse.");
+  assert.equal(COPY.dashDone(29, 2), "Changed 29. 2 could not be found (their paragraphs changed); Rescan. Use Undo in Word to reverse.");
+  for (const v of Object.values(COPY)) if (typeof v === "string") assert.ok(!/uv run|ollama pull|sources\.yaml|cut-off/.test(v), v);
 });
