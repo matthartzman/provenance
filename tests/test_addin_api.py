@@ -87,6 +87,34 @@ def _with_a_qualifying_rewrite(service, book_docx):
     return base, out, p, para, home
 
 
+def test_suggestion_states_answers_for_every_paragraph_in_one_request(service, book_docx):
+    base, api, eng, queue, _ = service
+    status, out = _scan(base, book_docx)
+    hashes = {para["hash"] for p in out["passages"] for para in p["paragraphs"]}
+    status, res = call(f"{base}/suggestion-states?scan_id={out['scan_id']}")
+    assert status == 200 and set(res["states"]) == hashes and res["sends_text"] is False
+    one = next(iter(res["states"].values()))
+    assert set(one) == {"state", "ahead", "count", "refused"} and "rewrites" not in one
+
+
+def test_suggestion_states_counts_ready_rewrites(service, book_docx):
+    base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
+    status, res = call(f"{base}/suggestion-states?scan_id={out['scan_id']}")
+    assert res["states"][para["hash"]]["state"] == "ready" and res["states"][para["hash"]]["count"] == 1
+
+
+def test_suggestion_states_for_an_expired_scan_is_gone(service):
+    status, out = call(f"{service[0]}/suggestion-states?scan_id=nope")
+    assert status == 410
+
+
+def test_scan_returns_the_thresholds_the_groups_are_cut_at(service, book_docx):
+    base, api, eng, queue, _ = service
+    status, out = _scan(base, book_docx)
+    assert out["thresholds"] == {"strong": eng.threshold("strict"), "flag": eng.threshold("balanced"),
+                                 "weak": 0.5 * eng.threshold("balanced")}
+
+
 def test_replace_refuses_stale_paragraph(service, book_docx):
     base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
     before = ledger_path("C:/books/draft.docx", home).read_text(encoding="utf-8")

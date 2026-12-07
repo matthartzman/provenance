@@ -115,6 +115,7 @@ class Api:
         routes = {
             ("POST", "/scan"): self.scan,
             ("GET", "/suggestions"): self.suggestions,
+            ("GET", "/suggestion-states"): self.suggestion_states,
             ("GET", "/progress"): self.progress,
             ("GET", "/scan-progress"): lambda q: (200, self.engine.scan_progress()),
             ("POST", "/prioritise"): self.prioritise,
@@ -184,6 +185,8 @@ class Api:
         out["suggestions"] = self.queue.counts()
         out["rewriter"] = self.queue.rewriter
         out["excerpts_ready"] = self.samples is not None
+        flag = self.engine.threshold(sensitivity)
+        out["thresholds"] = {"strong": self.engine.threshold("strict"), "flag": flag, "weak": 0.5 * flag}  # where the groups are cut, for the meter
         return 200, out
 
     def _passage_for(self, stored: dict, h: str):
@@ -205,6 +208,14 @@ class Api:
                      "ratio_floored": p["ratio_floored"], "reasons": p["reasons"], "tip": p["tip"],
                      "cutoff": self.engine.threshold(stored["sensitivity"]), "rewriter": self.queue.rewriter,
                      "sends_text": self.queue.on_request_only}
+
+    def suggestion_states(self, q: dict):
+        """Every paragraph of the scan in one answer, for the status on each list item."""
+        stored = self.engine.scans.get(q.get("scan_id", ""))
+        if stored is None:
+            return EXPIRED
+        hashes = [para["hash"] for p in stored["passages"].values() for para in p["paragraphs"]]
+        return 200, {"states": self.queue.states(hashes), "sends_text": self.queue.on_request_only}
 
     def progress(self, q: dict):
         return 200, {**self.queue.counts(), **self.queue.timing(), "rewriter": self.queue.rewriter}
