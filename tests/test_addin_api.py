@@ -488,3 +488,31 @@ def test_claude_token_use_is_counted_per_request_without_any_text(service, monke
     u = call(base + "/settings")[1]["claude_usage"]
     assert u["requests"] == 2 and u["input_tokens"] == 2400 and u["output_tokens"] == 600
     assert u["by_model"]["claude-haiku-5-5"] == {"requests": 2, "input_tokens": 2400, "output_tokens": 600}
+
+
+def test_a_claude_rewrite_leaves_room_to_think_and_still_write(service, monkeypatch):
+    # Claude 5.5 models think before answering and the thinking counts toward max_tokens: at 900 Haiku spent it all
+    # thinking and wrote nothing, so a rewrite asks for little thinking and leaves room for the text
+    import io
+    import provenance.aigen as aigen
+    base, api, eng, queue, home = service
+    sent, real = [], urllib.request.urlopen
+
+    def fake(req, *a, **k):
+        if "anthropic.com" in getattr(req, "full_url", str(req)):
+            sent.append(json.loads(req.data))
+            return io.BytesIO(json.dumps({"content": [{"type": "text", "text": "A plain rewrite."}], "usage": {}}).encode())
+        return real(req, *a, **k)
+    monkeypatch.setattr(aigen.urllib.request, "urlopen", fake)
+    api.api_key = "sk-ant-test-not-real-0000"
+    api._claude_factory("claude-haiku-5-5")(0.7)("Rewrite this.")
+    assert sent[0]["max_tokens"] >= 4000 and sent[0]["output_config"] == {"effort": "low"}
+
+
+def test_a_reply_that_ran_out_of_room_says_so_instead_of_coming_back_empty(monkeypatch):
+    import io
+    import provenance.aigen as aigen
+    reply = {"content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens", "usage": {"output_tokens": 900}}
+    monkeypatch.setattr(aigen.urllib.request, "urlopen", lambda req, *a, **k: io.BytesIO(json.dumps(reply).encode()))
+    with pytest.raises(RuntimeError, match="ran out of room"):
+        aigen.claude_http_completer("claude-haiku-5-5", "sk-ant-test-not-real-0000")("Rewrite this.")

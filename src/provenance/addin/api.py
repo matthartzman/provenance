@@ -69,7 +69,8 @@ def claude_factory(model: str, key: str, on_refused=None, on_usage=None):
     from ..aigen import ClaudeKeyError, claude_http_completer
 
     def make(t):
-        complete = claude_http_completer(model, key, on_usage=on_usage)
+        # a rewrite needs little reasoning; the thinking counts toward the cap, so leave room for the text itself
+        complete = claude_http_completer(model, key, on_usage=on_usage, max_tokens=4000, effort="low")
 
         def run(prompt):
             try:

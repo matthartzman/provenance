@@ -136,11 +136,17 @@ class ClaudeKeyError(RuntimeError):
     """Anthropic refused the API key."""
 
 
-def claude_http_completer(model: str, api_key: str, timeout: float = 300, on_usage=None, max_tokens: int = 900) -> Callable[[str], str]:
+def claude_http_completer(model: str, api_key: str, timeout: float = 300, on_usage=None, max_tokens: int = 900,
+                          effort: Optional[str] = None) -> Callable[[str], str]:
     """A ``complete`` function that calls the Anthropic Messages API directly (no extra package to install).
-    SENDS the prompt to Anthropic. ``on_usage(model, usage)`` gets each reply's token counts (never any text)."""
+    SENDS the prompt to Anthropic. ``on_usage(model, usage)`` gets each reply's token counts (never any text).
+    Current Claude models think before answering and the thinking counts toward ``max_tokens``; ``effort`` ("low",
+    "medium", "high") sets how much they think."""
     def complete(prompt: str) -> str:
-        body = json.dumps({"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]}).encode()
+        payload = {"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]}
+        if effort:
+            payload["output_config"] = {"effort": effort}
+        body = json.dumps(payload).encode()
         req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body, method="POST", headers={
             "x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
         try:
@@ -152,7 +158,10 @@ def claude_http_completer(model: str, api_key: str, timeout: float = 300, on_usa
             raise RuntimeError(f"Anthropic answered {exc.code}: {exc.read()[:200].decode('utf-8', 'replace')}") from exc
         if on_usage:
             on_usage(model, out.get("usage") or {})
-        return "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")
+        text = "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")
+        if not text.strip() and out.get("stop_reason") == "max_tokens":
+            raise RuntimeError(f"{model} ran out of room: its reasoning used the whole token limit before it wrote anything")
+        return text
 
     return complete
 
