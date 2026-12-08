@@ -553,8 +553,8 @@ class RewriteQueue:
 
     def counts(self) -> dict:
         with self.lock:
-            active = [j for j in self.jobs.values()
-                      if j["priority"] or j.get("ran") or (j.get("auto", True) and not self.on_request_only)]
+            active = [j for j in self.jobs.values()  # one waiting to be asked for is not being written: not counted
+                      if j["state"] != "on_request" and (j["priority"] or j.get("ran") or (j.get("auto", True) and not self.on_request_only))]
             size = lambda j: len(j["paras"]) if j.get("kind") == "passage" else 1
             return {"ready": sum(size(j) for j in active if j["state"] in ("ready", "unavailable")),
                     "total": sum(size(j) for j in active)}

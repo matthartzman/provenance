@@ -590,6 +590,15 @@ def test_stop_returns_waiting_paragraphs_and_finishes_the_one_in_hand(tmp_path):
     assert ended == [] and awake == [True, False]
 
 
+def test_paragraphs_put_back_by_stop_are_no_longer_counted_as_being_written(tmp_path):
+    q, _ = _queue(tmp_path)
+    q.enqueue([_passage("strong", "s1", "strong one", 1), _passage("strong", "s2", "strong two", 2)], cutoff=0.3)
+    q.start_run(["s1", "s2"], "d")
+    q.stop_run()
+    assert q.get("s2")["state"] == "on_request"
+    assert q.counts() == {"ready": 0, "total": 0}  # else the pane would wait for them for good
+
+
 def test_a_dead_rewriter_pauses_the_run_once_and_lets_the_pc_sleep(tmp_path):
     def down(prompt):
         raise OllamaError("cannot reach Ollama at x")
