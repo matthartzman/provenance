@@ -313,3 +313,23 @@ def test_a_cleared_passage_writes_nothing_until_asked(tmp_path):
     q.prioritise("h1")
     q.run_pending()
     assert q.get("h1")["state"] == "ready"
+
+
+# ---------------------------------------------------------------- the drafts kept for combining
+
+
+def test_a_paragraph_keeps_its_vetted_drafts_even_when_none_qualifies_alone(tmp_path):
+    longer = "a long reply that does not lower anything at all here " + "and goes on " * 4  # past the 0.9 the passage has
+    longer = longer.strip()
+    q, _ = _queue(tmp_path, reply=lambda prompt: longer)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    assert q.drafts("h1") == []  # nothing written yet
+    q.run_pending()
+    assert q.get("h1")["rewrites"] == [] and q.drafts("h1") == [longer]  # both temperatures gave the same text
+    q.drafts("h1").append("x")
+    assert q.drafts("h1") == [longer] and q.drafts("nope") == []
+    refuses, _ = _queue(tmp_path / "b")
+    refuses.vet = lambda *a: "dropped everything"
+    refuses.enqueue([_passage("strong", "h2")], cutoff=0.3)
+    refuses.run_pending()
+    assert refuses.drafts("h2") == []
