@@ -183,7 +183,7 @@ function watchScan() {
 }
 
 function renderRewriteTimer() {
-  renderRun();
+  const runSpoke = renderRun();
   if (!S.rw) return;
   const { p, at } = S.rw;
   const done = p.ready >= p.total;
@@ -197,7 +197,8 @@ function renderRewriteTimer() {
   el.className = r.done ? "muted" : "progress-msg";
   el.innerHTML = r.done ? esc(r.detail) : `<b>${esc(r.head)}</b> <span class="muted">${esc(r.detail)}</span>`;
   const head = r.done ? r.detail : r.head;
-  if (head !== S.rwHead) { S.rwHead = head; announce(head); }  // once each, so it does not talk over the run's line
+  // once each, and never over the run's line in the same pass: a screen reader would hear only the last of the two
+  if (head !== S.rwHead) { S.rwHead = head; if (!runSpoke) announce(head); }
   setBar("rewrite-bar", done ? null : rewriteEstimate(now).percent);
 }
 
@@ -1458,7 +1459,8 @@ async function refreshRun() {
   renderRewriteTimer();  // which draws the run too
 }
 
-/** The list header's run: its line, bar and Stop while it goes; otherwise the button to start or resume one. */
+/** The list header's run: its line, bar and Stop while it goes; otherwise the button to start or resume one. Returns
+ * whether it announced something new. */
 function renderRun() {
   const a = S.all;
   $("all-run").hidden = !a;
@@ -1470,7 +1472,8 @@ function renderRun() {
   const el = $("all-line");
   el.hidden = !line;
   if (line) el.innerHTML = `<b>${esc(line.head)}</b> <span class="muted">${esc(line.detail)}</span>`;
-  if (line && line.head !== S.runHead) announce(line.head);
+  const spoke = !!line && line.head !== S.runHead;
+  if (spoke) announce(line.head);
   S.runHead = line?.head || "";
   setBar("all-bar", line?.action === "stop" && run.total ? (100 * run.done) / run.total : null);
   $("all-stop").hidden = line?.action !== "stop";
@@ -1482,6 +1485,7 @@ function renderRun() {
     button.textContent = (line ? resumeLabel : createAllLabel)(a.to_write, a.seconds_per_paragraph);
   }
   $("all-confirm").hidden = !offer || !S.confirmAll;
+  return spoke;
 }
 
 function askCreateAll() {
