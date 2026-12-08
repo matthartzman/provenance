@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import datetime as dt
 import ipaddress
+import os
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -136,4 +138,44 @@ def untrust_certificate() -> bool:
     if sys.platform != "win32":
         return False
     r = subprocess.run(["certutil", "-user", "-delstore", "Root", "Provenance add-in local CA"], capture_output=True, text=True)
+    return r.returncode == 0
+
+
+# ---------------------------------------------------------------- the "Provenance check" desktop icon
+
+_SHORTCUT = "(Join-Path ([Environment]::GetFolderPath('Desktop')) 'Provenance check.lnk')"
+# paths go in through environment variables, so nothing in a folder's name is read as part of the script
+_MAKE_SHORTCUT = f"""$ErrorActionPreference = 'Stop'
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut({_SHORTCUT})
+$s.TargetPath = $env:PV_TARGET
+$s.Arguments = '-m provenance.addin.launch'
+$s.WorkingDirectory = $env:PV_ROOT
+$s.IconLocation = $env:PV_ICON
+$s.Description = 'Check a web page before posting it'
+$s.Save()"""
+_DROP_SHORTCUT = f"$ErrorActionPreference = 'Stop'; $p = {_SHORTCUT}; if (Test-Path -LiteralPath $p) {{ Remove-Item -LiteralPath $p }}"
+
+
+def write_ico(out: Path) -> Path:
+    """A Windows icon holding the add-in's PNGs (Windows reads PNG pictures inside an .ico)."""
+    pictures = [(size, (STATIC / f"icon-{size}.png").read_bytes()) for size in (16, 32, 64, 80)]
+    entries, at = b"", 6 + 16 * len(pictures)
+    for size, png in pictures:
+        entries += struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32, len(png), at)
+        at += len(png)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(struct.pack("<HHH", 0, 1, len(pictures)) + entries + b"".join(png for _, png in pictures))
+    return out
+
+
+def create_check_shortcut(root: Path, home: Path = ADDIN_HOME, run=subprocess.run) -> bool:
+    """Put "Provenance check" on the desktop; it starts in ``root``, where the calibration is."""
+    env = {**os.environ, "PV_TARGET": str(Path(sys.executable).with_name("pythonw.exe")), "PV_ROOT": str(root),
+           "PV_ICON": str(write_ico(Path(home) / "check.ico"))}
+    r = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _MAKE_SHORTCUT], env=env, capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def remove_check_shortcut(run=subprocess.run) -> bool:
+    r = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _DROP_SHORTCUT], capture_output=True, text=True)
     return r.returncode == 0
