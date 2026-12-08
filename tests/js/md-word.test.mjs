@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHost } from "../../src/provenance/addin/static/md-word.mjs";
+import { createHost, oneAtATime } from "../../src/provenance/addin/static/md-word.mjs";
 import { paraHash, joinSlices } from "../../src/provenance/addin/static/logic.mjs";
 
 const PARAS = ["Opening hours", "We open at nine. We close at five.", "Ask at the desk for the key."];
@@ -233,4 +233,41 @@ test("the page is told when something to draw changed", async () => {
   assert.equal(at(), ++n);
   await underline(h, 1, 0, 2);
   assert.ok(at() > n);
+});
+
+test("a slow look at the file never undoes what a write just showed", async () => {
+  const { file, api } = fake();
+  let release;
+  let hold = false;
+  const slow = async (path, body) => {
+    const answer = await api(path, body);  // what the service saw when it was asked
+    if (hold && path.startsWith("/md/read")) { hold = false; await new Promise((r) => { release = r; }); }
+    return answer;
+  };
+  const h = createHost({ docId: "d", api: slow, onChange: () => {} });
+  await h.refresh();
+  hold = true;
+  const poll = h.refresh();
+  await new Promise((r) => setImmediate(r));
+  await h.Word.run(async (ctx) => { (await paragraphs(ctx))[2].insertText("New words.", "Replace"); await ctx.sync(); });
+  release();
+  await poll;
+  assert.equal(h.view().paragraphs[2], "New words.");
+  assert.equal(file.writes.length, 1);
+});
+
+test("a question still waiting is not asked a second time", async () => {
+  const asked = [], waiting = [];
+  const fetch = (url, options) => new Promise((resolve) => { asked.push([url, options?.method || "GET"]); waiting.push(resolve); });
+  const once = oneAtATime(fetch);
+  const a = once("/api/suggestion-states?scan_id=1"), b = once("/api/suggestion-states?scan_id=1");
+  once("/api/suggestion-states?scan_id=2");
+  once("/api/replace", { method: "POST" });
+  once("/api/replace", { method: "POST" });
+  assert.deepEqual(asked.map(([u]) => u), ["/api/suggestion-states?scan_id=1", "/api/suggestion-states?scan_id=2", "/api/replace", "/api/replace"]);
+  const answer = { copies: 0, clone() { this.copies++; return { n: this.copies }; } };
+  waiting[0](answer);
+  assert.deepEqual([(await a).n, (await b).n].sort(), [1, 2]);  // each caller reads its own copy
+  once("/api/suggestion-states?scan_id=1");
+  assert.equal(asked.length, 5);  // answered: the next question is asked again
 });
