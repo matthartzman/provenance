@@ -4,6 +4,8 @@ import {
   pageOrder, visiblePassages, stepIn, positionText, nextMarkedParagraph, stepHint, shouldFollow,
   colourFor, groupCounts, joinSlices, normalise, paraHash, replaceAllowed, rewriteLabel, replacedText, meterPosition, meterModel, ratioLine, detailsRows, METER,
   readyToReplace, badgeFor, wordDiff, opening, showingWhere, rewriterChip, REWRITER_CARDS, COPY, isDarkColour, editedVersionOf, statusLine, toBase64, wordText,
+  passageNowIndexes, rescanText, replaceHints, offerLine, offerDetail, replaceSetLabel, passageAsk, wholeAsk, noComboText, passageWait,
+  createAllLabel, resumeLabel, runLine,
 } from "../../src/provenance/addin/static/logic.mjs";
 
 test("normalise and hash match the Python side", async () => {
@@ -246,7 +248,7 @@ test("moveHash carries a paragraph's panel state to its new text after a word sw
   assert.equal(moveHash(S, "missing", "x", "c"), null);  // a paragraph outside every passage: nothing to carry
 });
 
-import { cardKey, suggestButton, waitingText } from "../../src/provenance/addin/static/logic.mjs";
+import { cardKey, suggestButton, waitingProgress } from "../../src/provenance/addin/static/logic.mjs";
 
 test("drafts set aside say why and what a rewrite must keep", () => {
   const passage = { score: 0.95, paragraphs: [{}, {}] };
@@ -256,11 +258,45 @@ test("drafts set aside say why and what a rewrite must keep", () => {
 });
 
 test("waiting text and the ask button say where the text goes", () => {
-  assert.match(waitingText({ state: "running", sends_text: false }), /On this PC that takes a few minutes/);
-  assert.match(waitingText({ state: "pending", ahead: 2, sends_text: true }), /2 paragraph\(s\) ahead.*Claude usually takes under a minute/);
   assert.deepEqual(suggestButton({ sends_text: true }),
     { label: "Ask Claude to rewrite this paragraph", note: "Sends this paragraph to Anthropic; it leaves this PC." });
   assert.deepEqual(suggestButton({ sends_text: false }), { label: "Suggest rewrites", note: "Written on this PC; takes a few minutes." });
+  assert.equal(suggestButton({ sends_text: false, seconds_per_paragraph: 160 }).note, "Written on this PC; takes about 3 min.");
+});
+
+test("a paragraph being written shows its clock, a bar and the time left, ticking between polls", () => {
+  const s = { state: "running", sends_text: false, running_for: 40, left: 120, seconds_per_paragraph: 160 };
+  const w = waitingProgress(s);
+  assert.equal(w.head, "Writing suggestions for this paragraph");
+  assert.equal(w.detail, "0:40 elapsed · about 2 min left");
+  assert.equal(w.percent, 25);
+  assert.match(w.hint, /appear here when ready.*No need to wait/);
+  const later = waitingProgress(s, 20);  // 20 s since the service last answered
+  assert.equal(later.detail, "1:00 elapsed · about 2 min left");
+  assert.equal(later.percent, 38);
+});
+
+test("a paragraph running past the usual time says so instead of 0 min left", () => {
+  const w = waitingProgress({ state: "running", sends_text: false, running_for: 150, left: 10, seconds_per_paragraph: 160 }, 30);
+  assert.equal(w.detail, "3:00 elapsed · longer than usual (about 3 min); still writing");
+  assert.equal(w.percent, 95);
+});
+
+test("with nothing timed yet the clock still runs and the time left waits for a first paragraph", () => {
+  const w = waitingProgress({ state: "running", sends_text: false, running_for: 70, left: null, seconds_per_paragraph: null });
+  assert.equal(w.detail, "1:10 elapsed · usually a few minutes on this PC; time left shows once a paragraph has been timed");
+  assert.equal(w.percent, null);
+  assert.match(waitingProgress({ state: "running", sends_text: true, running_for: 5, left: null }).detail, /Claude usually takes under a minute/);
+});
+
+test("a paragraph waiting its turn says how many are ahead and about when it will be ready", () => {
+  assert.deepEqual(
+    [waitingProgress({ state: "pending", ahead: 2, left: 400, seconds_per_paragraph: 160 }, 40)].map((w) => [w.head, w.detail, w.percent])[0],
+    ["Waiting its turn: 2 paragraphs ahead of this one", "about 6 min until ready", null]);
+  assert.equal(waitingProgress({ state: "pending", ahead: 1, left: 300 }).head, "Waiting its turn: 1 paragraph ahead of this one");
+  assert.equal(waitingProgress({ state: "pending", ahead: 0, left: 50 }).head, "Next in line");
+  assert.equal(waitingProgress({ state: "pending", ahead: 0, left: 50 }).detail, "under a minute until ready");
+  assert.match(waitingProgress({ state: "pending", ahead: 0, left: null, sends_text: false }).detail, /usually a few minutes a paragraph on this PC/);
 });
 
 test("the card is redrawn only when what it shows changes", () => {
@@ -526,4 +562,155 @@ test("with nothing to filter, the list goes back to All so it can say Nothing fl
   assert.equal(listFilter("strong", 0, 0), "all");
   assert.equal(listFilter("phrases", 0, 2), "phrases");
   assert.equal(listFilter("mild", 3, 0), "mild");
+});
+
+// ---------------------------------------------------------------- the passage as it is in Word now
+
+test("the passage now is found by the paragraphs left unchanged, and not when one was added or removed inside it", () => {
+  const passage = { paragraphs: [{ hash: "a", text: "one two three four", word_index: 0, pos: 0 },
+    { hash: "b", text: "five six seven eight", word_index: 1, pos: 1 }, { hash: "c", text: "nine ten eleven twelve", word_index: 2, pos: 2 }] };
+  const t = (...h) => h.map(() => "x");
+  assert.deepEqual(passageNowIndexes(passage, ["z", "a", "B", "c"], t(1, 2, 3, 4)), { 0: 1, 1: 2, 2: 3 });  // b edited, one added above
+  assert.equal(passageNowIndexes(passage, ["a", "b", "new", "c"], t(1, 2, 3, 4)), null);                  // one added inside
+});
+
+test("an edited paragraph at the passage's edge, or in a passage with none unchanged, must still look like itself", () => {
+  const passage = { paragraphs: [{ hash: "a", text: "The gate was rusted shut when we arrived that spring.", word_index: 3, pos: 0 },
+    { hash: "b", text: "Nobody had the key, so we climbed over it in the rain.", word_index: 4, pos: 2 }] };
+  const edited = "Nobody had the key, so we climbed over it, soaked.";
+  assert.deepEqual(passageNowIndexes(passage, ["x", "y", "z", "a", "B"], ["", "", "", passage.paragraphs[0].text, edited]), { 0: 3, 2: 4 });
+  // b was removed: what now follows a is something else, so nothing is guessed
+  assert.equal(passageNowIndexes(passage, ["x", "y", "z", "a", "h"], ["", "", "", passage.paragraphs[0].text, "Chapter Two"]), null);
+  const both = [passage.paragraphs[0].text.replace("spring", "April"), edited];
+  assert.deepEqual(passageNowIndexes(passage, ["x", "y", "z", "A", "B"], ["", "", "", ...both]), { 0: 3, 2: 4 });
+  assert.equal(passageNowIndexes(passage, ["x", "y"], ["Something else entirely.", "And more of it."]), null);
+});
+
+test("after a passage is scanned again, the pane says which zone it is in now", () => {
+  assert.equal(rescanText("Mild"), "Scanned this passage again: it is now Mild.");
+});
+
+test("a passage's phrase hints are replaced, and the others keep their marks, dismissals and jobs", () => {
+  const S = { phrases: [{ word_index: 0, start: 0, id: "a" }, { word_index: 2, start: 4, id: "old1" }, { word_index: 2, start: 9, id: "old2" },
+    { word_index: 5, start: 1, id: "z" }], phraseDismissed: new Set([1, 3]), phraseDone: new Set([3]), contextJobs: new Map([[2, "gone"], [3, "kept"]]) };
+  replaceHints(S, new Set([2]), [{ word_index: 2, start: 2, id: "new" }]);
+  assert.deepEqual(S.phrases.map((h) => h.id), ["a", "new", "z"]);
+  assert.deepEqual([...S.phraseDismissed], [2]);
+  assert.deepEqual([...S.phraseDone], [2]);
+  assert.deepEqual([...S.contextJobs], [[2, "kept"]]);
+});
+
+test("a first or last paragraph rewritten by hand is still found when the text around the passage has not moved", () => {
+  const paras = [{ hash: "a", text: "one two three four", word_index: 1, pos: 0 }, { hash: "b", text: "five six seven eight", word_index: 2, pos: 1 }];
+  const scanned = ["A title", paras[0].text, paras[1].text, "A closing line"];
+  const mine = "Entirely different words of my own";
+  const passage = { paragraphs: paras };
+  assert.deepEqual(passageNowIndexes(passage, ["t", "x", "b", "c"], ["A title", mine, paras[1].text, "A closing line"], scanned), { 0: 1, 1: 2 });
+  assert.deepEqual(passageNowIndexes(passage, ["t", "a", "x", "c"], ["A title", paras[0].text, mine, "A closing line"], scanned), { 0: 1, 1: 2 });
+  // a one-paragraph passage, rewritten: both of its neighbours are where they were
+  const one = { paragraphs: [paras[0]] };
+  assert.deepEqual(passageNowIndexes(one, ["t", "x", "c"], ["A title", mine, "A closing line"], ["A title", paras[0].text, "A closing line"]), { 0: 1 });
+  // at the end of the document there is no paragraph after
+  assert.deepEqual(passageNowIndexes(passage, ["t", "a", "x"], ["A title", paras[0].text, mine], scanned.slice(0, 3)), { 0: 1, 1: 2 });
+  // never when the neighbour changed too, or when what is now there is only a blank line left by a deleted paragraph
+  assert.equal(passageNowIndexes(passage, ["z", "x", "b", "c"], ["Another title", mine, paras[1].text, "A closing line"], scanned), null);
+  const gap = { paragraphs: paras.map((x) => ({ ...x, word_index: x.word_index + 1 })) };
+  assert.equal(passageNowIndexes(gap, ["i", "", "b", "c"], ["Intro", "", paras[1].text, "A closing line"], ["Intro", "", paras[0].text, paras[1].text, "A closing line"]), null);
+  // a blank line beside it proves nothing by itself: deleting the last paragraph with its blank line must not
+  // take the next one for it
+  const spaced = ["A title", paras[0].text, paras[1].text, "", "The next section", "", "Its text"];
+  const after = ["A title", paras[0].text, "The next section", "", "Its text"];
+  assert.equal(passageNowIndexes(passage, ["t", "a", "n", "", "m"], after, spaced), null);
+  // with the same text beyond the blank line, a rewrite is still found
+  const kept = ["A title", paras[0].text, mine, "", "The next section", "", "Its text"];
+  assert.deepEqual(passageNowIndexes(passage, ["t", "a", "x", "", "n", "", "m"], kept, spaced), { 0: 1, 1: 2 });
+});
+
+test("a card is redrawn when the rewriter changes, so its button says where the text goes", () => {
+  const s = { state: "on_request", rewrites: [], sends_text: false };
+  assert.notEqual(cardKey(s), cardKey({ ...s, sends_text: true }));
+});
+
+// ---------------------------------------------------------------- rewrites for this passage
+
+const OFFER = { paragraphs: [{ pos: 1 }, { pos: 3 }, { pos: 4 }], score: 0.41, reaches: "line", toward: 1 };
+
+test("a passage offer says how many paragraphs it replaces and where that takes the passage", () => {
+  assert.equal(offerLine(OFFER, 6), "Replace 3 of 6 paragraphs → under the line");
+  assert.equal(offerLine({ ...OFFER, reaches: "clear" }, 6), "Replace 3 of 6 paragraphs → Clear");
+  const all = { paragraphs: [{}, {}, {}, {}, {}, {}], reaches: null, toward: 0.58 };
+  assert.equal(offerLine(all, 6), "Replace 6 of 6 paragraphs → 58% of the way to clear");
+  assert.equal(offerLine(all, 6, true), "Replace all 6 paragraphs → 58% of the way to clear");
+  assert.equal(offerLine({ ...all, toward: null }, 6), "Replace 6 of 6 paragraphs → a lower score");
+  assert.equal(offerDetail(OFFER, 0.67), "¶2, ¶4, ¶5 · 0.67 → 0.41");
+  assert.equal(offerDetail(OFFER, 0.67, (pos) => pos), "¶1, ¶3, ¶4 · 0.67 → 0.41");
+  assert.equal(replaceSetLabel(3), "Replace these 3");
+  assert.equal(replaceSetLabel(1), "Replace this paragraph");
+});
+
+test("asking for a passage names the paragraphs still to write, the time, and what would leave this PC", () => {
+  const pr = { written: 0, total: 6, to_write: ["a", "b", "c", "d", "e", "f"], seconds_per_paragraph: 160, whole_seconds: 960, sends_text: false, combo: null };
+  assert.deepEqual(passageAsk(pr), { label: "Suggest rewrites for this passage", note: "6 paragraphs · about 16 min on this PC" });
+  assert.deepEqual(passageAsk({ ...pr, written: 3, to_write: ["d", "e", "f"] }), { label: "Write the other 3 paragraphs too", note: "about 8 min on this PC" });
+  assert.deepEqual(passageAsk({ ...pr, seconds_per_paragraph: null }), { label: "Suggest rewrites for this passage", note: "6 paragraphs · a few minutes each on this PC" });
+  assert.deepEqual(passageAsk({ ...pr, sends_text: true }), { label: "Ask Claude to rewrite these 6 paragraphs", note: "Sends these 6 paragraphs to Anthropic; they leave this PC." });
+  assert.deepEqual(passageAsk({ ...pr, sends_text: true, to_write: ["a"] }), { label: "Ask Claude to rewrite this paragraph", note: "Sends this paragraph to Anthropic; it leaves this PC." });
+  assert.deepEqual(passageAsk({ ...pr, written: 5, to_write: ["f"] }), { label: "Write the other paragraph too", note: "about 3 min on this PC" });
+  assert.equal(passageAsk({ ...pr, written: 5, to_write: ["f"], seconds_per_paragraph: null }).note, "a few minutes on this PC");
+  assert.deepEqual(wholeAsk(pr, 6), { label: "Rewrite the whole passage in one go", note: "about 16 min on this PC", primary: false });
+  assert.equal(wholeAsk({ ...pr, whole_seconds: null }, 6).note, "a few minutes a paragraph on this PC");
+  assert.equal(wholeAsk({ ...pr, sends_text: true }, 6).note, "Sends these 6 paragraphs to Anthropic; they leave this PC.");
+  assert.equal(wholeAsk({ ...pr, written: 6, to_write: [] }, 6).primary, true);
+  assert.equal(wholeAsk({ ...pr, written: 6, to_write: [], combo: OFFER }, 6).primary, false);
+  assert.equal(noComboText(), "Even together, the drafts for these paragraphs do not lower the passage enough. Rewriting the whole passage in one go may.");
+});
+
+test("the passage's wait shows paragraphs written, time elapsed and time left", () => {
+  const busy = { state: "running", ahead: 0, running_for: 10, left: 400, elapsed: 95 };
+  assert.deepEqual(passageWait(busy, 3, 6, 5), { head: "Writing rewrites for this passage", detail: "3 of 6 paragraphs written so far · 1:40 elapsed · about 7 min left", percent: 50 });
+  assert.equal(passageWait({ ...busy, state: "pending", ahead: 2 }, 0, 6).head, "Waiting its turn: 2 paragraphs ahead");
+  assert.equal(passageWait({ ...busy, state: "pending", elapsed: null, left: null }, 0, 6).detail, "0 of 6 paragraphs written so far · usually a few minutes a paragraph on this PC");
+  assert.equal(passageWait({ ...busy, elapsed: null, left: null }, 0, 6, 0, true).detail, "0 of 6 paragraphs written so far · Claude usually takes under a minute a paragraph");
+  assert.equal(waitingProgress({ state: "running", running_for: 5, left: 100, seconds_per_paragraph: 50 }, 0, "Rewriting the whole passage in one go").head, "Rewriting the whole passage in one go");
+});
+
+test("a paragraph with no rewrite of its own points to the passage's section", () => {
+  const passage = { score: 0.67, paragraphs: [{}, {}, {}] };
+  assert.ok(noRewriteText(passage, [], true).endsWith("so changing it alone moves the score little. See Rewrites for this passage above."));
+  assert.ok(noRewriteText(passage).endsWith("so changing it alone moves the score little."));
+  assert.ok(!noRewriteText({ score: 0.67, paragraphs: [{}] }, [], true).includes("above"));
+});
+
+// ---------------------------------------------------------------- Create rewrites for all
+
+test("the list header offers to create rewrites for all with the count and the time", () => {
+  assert.equal(createAllLabel(212, 160), "Create rewrites for all: 212 paragraphs, about 9 h 25 min on this PC");
+  assert.equal(createAllLabel(212, null), "Create rewrites for all: 212 paragraphs, a few minutes each on this PC");
+  assert.equal(createAllLabel(1, 160), "Create rewrites for all: 1 paragraph, about 3 min on this PC");
+  assert.equal(resumeLabel(175, 160), "Resume: 175 paragraphs, about 7 h 47 min on this PC");
+});
+
+test("a run says where it is, and offers Stop or Resume", () => {
+  const run = { state: "running", done: 37, total: 212, reason: "", elapsed: 3700, left: 28000 };
+  assert.deepEqual(runLine(run), { head: "Creating rewrites for all – 37 of 212 paragraphs", detail: "about 7 h 47 min left · 1:01:40 elapsed", action: "stop" });
+  assert.equal(runLine({ ...run, left: null }).detail, "time left shows once a paragraph has been timed · 1:01:40 elapsed");
+  assert.deepEqual(runLine({ ...run, state: "paused", reason: "It isn't running." }), { head: "Rewriting stopped after 37 of 212 paragraphs", detail: "It isn't running.", action: "resume" });
+  assert.deepEqual(runLine({ ...run, state: "stopped" }), { head: "Rewriting stopped after 37 of 212 paragraphs", detail: "You stopped it.", action: "resume" });
+  assert.equal(runLine({ ...run, state: "idle" }), null);
+  assert.equal(runLine({ ...run, state: "done" }), null);
+});
+
+test("a passage rewrite shows on the list and counts under Ready to replace", () => {
+  const p = { id: "P1", group: "mild", first_group: "mild", paragraphs: [{ hash: "a", word_index: 0 }, { hash: "b", word_index: 1 }] };
+  const states = { a: { state: "ready", count: 0 }, b: { state: "ready", count: 0 } };
+  const ready = { P1: "ready" };
+  assert.deepEqual(badgeFor(p, states), { text: "No rewrite: see why", kind: "none" });
+  assert.deepEqual(badgeFor(p, states, new Set(), false, ready), { text: "Rewrite for the passage ready", kind: "ready" });
+  assert.equal(badgeFor(p, { ...states, a: { state: "ready", count: 2 } }, new Set(), false, ready).text, "2 rewrites ready");
+  assert.equal(badgeFor(p, { ...states, a: { state: "running" } }, new Set(), false, ready).text, "Rewrite for the passage ready");
+  assert.equal(badgeFor({ ...p, decision: "kept" }, states, new Set(), false, ready).text, "Kept");
+  assert.equal(readyToReplace(p, states, new Set()), false);
+  assert.equal(readyToReplace(p, states, new Set(), ready), true);
+  assert.equal(visiblePassages([p], { readyOnly: true }, states, new Set(), ready).length, 1);
+  assert.equal(navList([p], { readyOnly: true }, states, new Set(), null, ready).length, 1);
 });

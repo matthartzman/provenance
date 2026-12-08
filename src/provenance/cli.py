@@ -1008,6 +1008,12 @@ def serve(
             srv.server_close()
             raise typer.Exit(1)
     srv.api = api
+    if api is not None:  # Create rewrites for all: keep the PC awake, and say when it is over
+        from .addin.notify import keep_awake, notify, run_end_message
+
+        queue = api.queue
+        queue.keep_awake = keep_awake
+        queue.on_run_end = lambda state, done, total, doc: notify(*run_end_message(state, done, total, doc, queue.run_status()["reason"]))
     console.print(f"[green]Ready[/green] on https://localhost:{port} (this PC only). Open the add-in in Word. Ctrl+C to stop.")
     try:
         srv.serve_forever()

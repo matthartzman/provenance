@@ -147,6 +147,35 @@ def test_the_queue_times_each_paragraph_and_remembers_the_average(tmp_path):
     assert q2.timing()["seconds_per_paragraph"] == 40
 
 
+def test_a_paragraph_says_how_long_it_has_run_and_about_how_long_is_left(tmp_path):
+    (tmp_path / "timing.json").write_text('{"gemma4:latest": 100}', encoding="utf-8")  # 100 s a paragraph, learned before
+    clock = [0.0]
+    q, _ = _queue(tmp_path)
+    q.clock = lambda: clock[0]
+    q.enqueue([_passage("strong", "a"), _passage("strong", "b", window=2), _passage("strong", "c", window=3)], cutoff=0.3)
+    assert q.get("a")["left"] == 100 and q.get("c")["left"] == 300  # nothing in hand: the ones ahead, then its own
+    q._take()  # "a" starts
+    clock[0] = 30
+    a, b, c = q.get("a"), q.get("b"), q.get("c")
+    assert (a["running_for"], a["left"], a["seconds_per_paragraph"]) == (30, 70, 100)
+    assert (b["running_for"], b["left"]) == (None, 170)  # the rest of "a", then its own
+    assert c["left"] == 270
+    clock[0] = 130  # "a" runs past the usual time: never a negative wait
+    assert q.get("a")["left"] == 0 and q.get("b")["left"] == 100
+
+
+def test_with_no_paragraph_timed_yet_no_time_left_is_guessed(tmp_path):
+    clock = [0.0]
+    q, _ = _queue(tmp_path)
+    q.clock = lambda: clock[0]
+    q.enqueue([_passage("strong", "a")], cutoff=0.3)
+    q._take()
+    clock[0] = 12
+    s = q.get("a")
+    assert (s["running_for"], s["left"], s["seconds_per_paragraph"]) == (12, None, None)
+    assert q.get("nope")["left"] is None
+
+
 def test_paragraphs_that_do_not_drive_the_flag_wait_to_be_asked_for(tmp_path):
     q, _ = _queue(tmp_path)
     p = _passage("strong", "h1")
@@ -261,3 +290,375 @@ def test_a_paragraph_already_being_written_finishes_with_the_rewriter_it_started
     q.set_rewriter(lambda t: (lambda prompt: calls.append("claude") or "short one"), "claude-x", on_request_only=True)
     q._do(job)
     assert calls == ["local", "local"]
+
+
+# ---------------------------------------------------------------- a passage scanned again
+
+
+def test_a_ready_job_with_rewrites_keeps_what_they_were_graded_against(tmp_path):
+    q, _ = _queue(tmp_path)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q.run_pending()
+    old = list(q.jobs["h1"]["texts"])
+    again = _passage("strong", "h1", others=("an edited neighbour",))
+    q.enqueue([again], cutoff=0.3)
+    assert q.jobs["h1"]["texts"] == old and q.get("h1")["state"] == "ready"  # the service sees the change and regrades
+
+
+def test_a_cleared_passage_writes_nothing_until_asked(tmp_path):
+    q, seen = _queue(tmp_path)
+    q.enqueue([_passage("cleared", "h1")], cutoff=0.3)
+    q.run_pending()
+    assert seen == [] and q.get("h1")["state"] == "on_request"
+    q.prioritise("h1")
+    q.run_pending()
+    assert q.get("h1")["state"] == "ready"
+
+
+# ---------------------------------------------------------------- the drafts kept for combining
+
+
+def test_a_paragraph_keeps_its_vetted_drafts_even_when_none_qualifies_alone(tmp_path):
+    longer = "a long reply that does not lower anything at all here " + "and goes on " * 4  # past the 0.9 the passage has
+    longer = longer.strip()
+    q, _ = _queue(tmp_path, reply=lambda prompt: longer)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    assert q.drafts("h1") == []  # nothing written yet
+    q.run_pending()
+    assert q.get("h1")["rewrites"] == [] and q.drafts("h1") == [longer]  # both temperatures gave the same text
+    q.drafts("h1").append("x")
+    assert q.drafts("h1") == [longer] and q.drafts("nope") == []
+    refuses, _ = _queue(tmp_path / "b")
+    refuses.vet = lambda *a: "dropped everything"
+    refuses.enqueue([_passage("strong", "h2")], cutoff=0.3)
+    refuses.run_pending()
+    assert refuses.drafts("h2") == []
+
+
+# ---------------------------------------------------------------- combining a passage's drafts
+
+
+from provenance.addin.rewrite import combine, target_for
+
+
+class Words:
+    """A passage's score is its word count over ``per``."""
+
+    def __init__(self, per=20):
+        self.per = per
+
+    def passage_score(self, texts):
+        return min(0.99, sum(len(t.split()) for t in texts) / self.per)
+
+
+def _w(n, tag="w"):
+    return " ".join(f"{tag}{i}" for i in range(n))
+
+
+def _options(*drafts):
+    return [(pos, f"h{pos}", list(d)) for pos, d in enumerate(drafts)]
+
+
+def test_the_target_is_the_line_for_a_flagged_passage_and_clear_for_one_under_it():
+    assert target_for(0.9, 0.6) == ("line", 0.6) and target_for(0.6, 0.6) == ("clear", 0.3)
+
+
+def test_combine_offers_the_smallest_set_that_gets_a_flagged_passage_under_the_line():
+    texts = [_w(8), _w(7), _w(4)]  # 19 words, 0.95; the line (0.5) is 10 words
+    offer = combine(Words(), texts, _options([_w(3, "b")], [_w(2, "c"), _w(5, "d")], [_w(3, "e")]), cutoff=0.5)
+    assert [(p["pos"], p["hash"], p["text"]) for p in offer["paragraphs"]] == [(0, "h0", _w(3, "b")), (1, "h1", _w(2, "c"))]
+    assert offer["reaches"] == "line" and offer["target"] == "line" and offer["score"] == 0.45 and offer["toward"] == 1.0
+
+
+def test_combine_aims_a_weak_passage_at_clear_not_the_line():
+    texts = [_w(6), _w(5)]  # 0.55, already under the line (0.6); Clear is below 0.3
+    offer = combine(Words(), texts, _options([_w(3, "a")], [_w(1, "b")]), cutoff=0.6)
+    assert offer["target"] == "clear" and offer["reaches"] == "clear" and [p["pos"] for p in offer["paragraphs"]] == [0, 1]
+    # exactly half the line is still Weak, not Clear
+    at_half = combine(Words(), texts, _options([_w(1, "a")], []), cutoff=0.6)
+    assert at_half["score"] == 0.3 and at_half["reaches"] is None
+
+
+def test_combine_leaves_out_drafts_that_do_not_help():
+    texts = [_w(10), _w(5), _w(4)]
+    offer = combine(Words(), texts, _options([_w(2, "a")], [_w(9, "b")], []), cutoff=0.6)
+    assert [p["pos"] for p in offer["paragraphs"]] == [0]
+
+
+def test_combine_offers_nothing_below_the_minimum_gain():
+    texts = [_w(30), _w(12)]  # 0.42 on a 100-word scale: a word is 0.01
+    assert combine(Words(100), texts, _options([_w(28, "a")], [_w(10, "b")]), cutoff=0.1) is None
+    # crossing the line does not excuse a set from the minimum gain
+    assert combine(Words(100), texts, _options([_w(27, "a")], []), cutoff=0.4) is None
+    both = combine(Words(100), texts, _options([_w(27, "a")], [_w(9, "b")]), cutoff=0.4)
+    assert both["reaches"] == "line" and len(both["paragraphs"]) == 2
+
+
+def test_combine_offers_the_full_helpful_set_when_nothing_reaches_the_target():
+    texts = [_w(9), _w(8), _w(2)]
+    offer = combine(Words(), texts, _options([_w(7, "a")], [_w(6, "b")], [_w(5, "c")]), cutoff=0.2)
+    assert offer["reaches"] is None and [p["pos"] for p in offer["paragraphs"]] == [0, 1]
+    assert 0 < offer["toward"] < 1
+
+
+# ---------------------------------------------------------------- drafts already on disk
+
+
+def test_drafts_already_on_disk_are_shown_without_writing_even_for_paragraphs_that_wait_to_be_asked(tmp_path):
+    q, _ = _queue(tmp_path)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q.run_pending()
+    for on_request in (False, True):
+        q2, seen = _queue(tmp_path, lambda p: (_ for _ in ()).throw(AssertionError("should not be asked")))
+        q2.on_request_only = on_request
+        q2.enqueue([_passage("weak", "h1"), _passage("weak", "h9", window=2)], cutoff=0.3)
+        q2.run_pending()
+        assert q2.get("h1")["state"] == "ready" and q2.get("h9")["state"] == "on_request" and not seen
+
+
+def test_a_job_waiting_on_the_disk_never_writes_if_the_drafts_are_gone(tmp_path):
+    q, _ = _queue(tmp_path)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q.run_pending()
+    q2, seen = _queue(tmp_path)
+    q2.on_request_only = True
+    q2.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    for f in tmp_path.glob("h1-*.json"):
+        f.unlink()
+    q2.run_pending()
+    assert seen == [] and q2.get("h1")["state"] == "on_request"
+
+
+def test_prioritise_many_queues_in_the_order_given_ahead_of_the_rest(tmp_path):
+    q, seen = _queue(tmp_path)
+    q.enqueue([_passage("strong", "s", "strong text here", 1), _passage("weak", "w1", "weak one", 2),
+               _passage("weak", "w2", "weak two", 3)], cutoff=0.3)
+    assert q.prioritise_many(["w1", "w2", "nope"]) == 2
+    done = []
+    q.on_ready = done.append
+    q.run_pending()
+    assert [text for _, text in seen][::2] == ["weak one", "weak two", "strong text here"] and done == ["w1", "w2", "s"]
+    assert q.prioritise_many(["w1"]) == 0  # already written
+
+
+# ---------------------------------------------------------------- rewriting a whole passage in one go
+
+
+from provenance.addin.rewrite import split_paragraphs, whole_prompt
+
+TWO = ["The first paragraph mentions 1997 and goes on for a while.", "The second one is here too."]
+
+
+def _paras(texts=TWO):
+    return [{"hash": f"h{i}", "pos": i, "text": t} for i, t in enumerate(texts)]
+
+
+def test_whole_prompt_asks_for_the_same_number_of_paragraphs():
+    p = whole_prompt(TWO, ["Excerpt one."])
+    assert "Return exactly 2 paragraphs, separated by blank lines" in p and "Excerpt one." in p and "do not copy" in p
+    assert p.endswith("PASSAGE:\n" + "\n\n".join(TWO))
+
+
+def test_split_paragraphs_refuses_a_different_count():
+    assert split_paragraphs("one\n\ntwo\n\nthree", 3) == ["one", "two", "three"]
+    assert split_paragraphs("Here is the rewrite:\n\n one \n \n\ntwo\n", 2) == ["one", "two"]
+    assert split_paragraphs("one\n\ntwo", 3) is None
+
+
+def _ask(q, texts=TWO):
+    key = q.passage_key([p["hash"] for p in _paras(texts)])
+    q.ask_passage(key, _paras(texts), list(texts), 0.9, 0.3)
+    return key
+
+
+def test_a_passage_job_writes_once_and_is_cached(tmp_path):
+    q, seen = _queue(tmp_path, reply=lambda prompt: "In 1997, first.\n\nSecond.")
+    key = _ask(q)
+    assert key.startswith("P-") and q.get(key)["state"] == "pending" and q.get(key)["whole"] is None
+    assert q.counts() == {"ready": 0, "total": 2}  # two paragraphs' worth of writing
+    q.run_pending()
+    got = q.get(key)
+    assert got["state"] == "ready" and got["whole"] == ["In 1997, first.", "Second."] and got["reason"] == ""
+    assert len(seen) == 1 and list(tmp_path.glob("P-*.json"))
+    q2, seen2 = _queue(tmp_path, lambda p: (_ for _ in ()).throw(AssertionError("should not be asked")))
+    _ask(q2)
+    q2.run_pending()
+    assert q2.get(key)["whole"] == ["In 1997, first.", "Second."] and not seen2
+
+
+def test_a_whole_passage_draft_that_cannot_be_used_says_why_and_can_be_written_again(tmp_path):
+    replies = iter(["First without the year.\n\nSecond.", "Only one paragraph, 1997.", "In 1997, first.\n\nSecond."])
+    q, _ = _queue(tmp_path, reply=lambda prompt: next(replies))
+    key = _ask(q)
+    q.run_pending()
+    got = q.get(key)
+    assert got["whole"] is None and got["reason"] == "No usable rewrite of the passage (paragraph 1 dropped 1997); try again."
+    _ask(q)
+    q.run_pending()
+    assert q.get(key)["reason"] == "The rewrite came back as 1 paragraphs instead of 2, so it can't be placed; try again."
+    _ask(q)
+    q.run_pending()
+    assert q.get(key)["whole"] == ["In 1997, first.", "Second."]
+
+
+def test_whole_passage_timings_have_their_own_average(tmp_path):
+    (tmp_path / "timing.json").write_text('{"gemma4:latest": 100}', encoding="utf-8")
+    clock = [0.0]
+
+    def reply(prompt):
+        clock[0] += 120
+        return "In 1997, first.\n\nSecond."
+
+    q, _ = _queue(tmp_path, reply)
+    q.clock = lambda: clock[0]
+    assert q.whole_seconds(2) == 200  # none timed yet: the paragraph average times two
+    key = _ask(q)
+    assert q.get(key)["left"] == 200
+    q.run_pending()
+    assert q.whole_seconds(2) == 120 and q.timing()["seconds_per_paragraph"] == 100  # the paragraph figure is untouched
+
+
+def test_the_whole_passage_call_gets_longer_to_answer(tmp_path):
+    from provenance.addin.api import ollama_factory
+
+    assert callable(ollama_factory("some-model").long)
+    used = []
+
+    def factory(t):
+        return lambda prompt: used.append("short") or "In 1997, first.\n\nSecond."
+
+    factory.long = lambda t: (lambda prompt: used.append("long") or "In 1997, first.\n\nSecond.")
+    q = RewriteQueue(FakeEngine(), factory, [], tmp_path, "m")
+    _ask(q)
+    q.run_pending()
+    assert used == ["long"]
+
+
+# ---------------------------------------------------------------- Create rewrites for all
+
+
+def _run_queue(tmp_path, reply=lambda prompt: "short one"):
+    """Three Weak paragraphs and a Strong one registered, with the run's hooks recorded."""
+    q, seen = _queue(tmp_path, reply)
+    q.enqueue([_passage("weak", "w1", "weak one", 1), _passage("weak", "w2", "weak two", 2),
+               _passage("weak", "w3", "weak three", 3)], cutoff=0.3)
+    awake, ended = [], []
+    q.keep_awake = awake.append
+    q.on_run_end = lambda *a: ended.append(a)
+    return q, seen, awake, ended
+
+
+def _asked(seen):
+    return [text for _, text in seen][::2]
+
+
+def test_a_run_queues_every_unwritten_paragraph_behind_author_requests(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    assert q.run_status()["state"] == "idle"
+    assert q.start_run(["w1", "w2", "nope"], "C:/books/draft.docx") == 2
+    status = q.run_status()
+    assert (status["state"], status["done"], status["total"], status["doc"]) == ("running", 0, 2, "C:/books/draft.docx")
+    assert q.get("w3")["state"] == "on_request" and q.counts() == {"ready": 0, "total": 2}
+    q.prioritise("w3")  # asked for while the run goes: it goes first
+    q.run_pending()
+    assert _asked(seen) == ["weak three", "weak one", "weak two"]
+
+
+def test_a_finished_run_calls_the_end_hook_once_and_single_requests_never_do(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.prioritise("w3")
+    q.run_pending()
+    assert ended == [] and awake == []
+    q.start_run(["w1", "w2", "w3"], "d")
+    q.run_pending()
+    q.run_pending()
+    assert ended == [("done", 2, 2, "d")] and awake == [True, False]
+    assert q.run_status()["state"] == "done" and q.counts() == {"ready": 3, "total": 3}
+
+
+def test_stop_returns_waiting_paragraphs_and_finishes_the_one_in_hand(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.start_run(["w1", "w2", "w3"], "d")
+    job = q._take()
+    q._wake(job)
+    q.stop_run()
+    assert [q.get(h)["state"] for h in ("w1", "w2", "w3")] == ["running", "on_request", "on_request"]
+    q._do(job)
+    q.run_pending()
+    assert q.get("w1")["state"] == "ready" and _asked(seen) == ["weak one"]
+    assert (q.run_status()["state"], q.run_status()["done"], q.run_status()["total"]) == ("stopped", 1, 3)
+    assert ended == [] and awake == [True, False]
+
+
+def test_a_run_is_never_started_with_a_rewriter_that_sends_text_away(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.set_rewriter(q.factory, "claude-sonnet-5-5", on_request_only=True)
+    assert q.start_run(["w1", "w2", "w3"], "d") == 0
+    q.run_pending()
+    assert seen == [] and q.run_status()["state"] == "idle" and q.get("w1")["state"] == "on_request"
+
+
+def test_paragraphs_put_back_by_stop_are_no_longer_counted_as_being_written(tmp_path):
+    q, _ = _queue(tmp_path)
+    q.enqueue([_passage("strong", "s1", "strong one", 1), _passage("strong", "s2", "strong two", 2)], cutoff=0.3)
+    q.start_run(["s1", "s2"], "d")
+    q.stop_run()
+    assert q.get("s2")["state"] == "on_request"
+    assert q.counts() == {"ready": 0, "total": 0}  # else the pane would wait for them for good
+
+
+def test_a_dead_rewriter_pauses_the_run_once_and_lets_the_pc_sleep(tmp_path):
+    def down(prompt):
+        raise OllamaError("cannot reach Ollama at x")
+
+    q, _, awake, ended = _run_queue(tmp_path, down)
+    q.start_run(["w1", "w2", "w3"], "d")
+    q.run_pending()
+    status = q.run_status()
+    assert status["state"] == "paused" and "isn't running" in status["reason"]
+    assert ended == [("paused", 0, 3, "d")] and awake == [True, False]
+    assert [q.get(h)["state"] for h in ("w1", "w2", "w3")] == ["unavailable", "on_request", "on_request"]
+
+
+def test_one_paragraph_failing_for_its_own_reason_does_not_pause_the_run(tmp_path):
+    def odd(prompt):
+        if "weak one" in prompt:
+            raise ValueError("that paragraph upsets the model")
+        return "short one"
+
+    q, _, awake, ended = _run_queue(tmp_path, odd)
+    q.start_run(["w1", "w2"], "d")
+    q.run_pending()
+    assert ended == [("done", 2, 2, "d")] and q.get("w2")["state"] == "ready"
+
+
+def test_switching_to_claude_stops_the_run_without_the_end_hook(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.start_run(["w1", "w2"], "d")
+    q.set_rewriter(q.factory, "claude-x", on_request_only=True)
+    q.run_pending()
+    status = q.run_status()
+    assert (status["state"], status["reason"]) == ("stopped", "Rewriting switched to Claude, so the run stopped.")
+    assert seen == [] and ended == [] and q.get("w1")["state"] == "on_request"
+
+
+def test_a_rescan_withdraws_waiting_paragraphs_that_are_gone(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.start_run(["w1", "w2", "w3"], "d")
+    assert q.withdraw_missing({"w1"}, "another document") == 0
+    assert q.withdraw_missing({"w1", "w3"}, "d") == 1
+    assert q.get("w2")["state"] == "on_request" and q.run_status()["total"] == 2
+    q.run_pending()
+    assert ended == [("done", 2, 2, "d")]
+
+
+def test_a_run_says_about_how_long_is_left(tmp_path):
+    (tmp_path / "timing.json").write_text('{"gemma4:latest": 100}', encoding="utf-8")
+    clock = [0.0]
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.clock = lambda: clock[0]
+    q.start_run(["w1", "w2", "w3"], "d")
+    assert q.run_status()["left"] == 300
+    q._take()
+    clock[0] = 40
+    assert (q.run_status()["left"], q.run_status()["elapsed"]) == (260, 40)

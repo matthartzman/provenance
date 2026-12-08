@@ -96,6 +96,46 @@ export function nearestIndex(hashes, want, start) {
   return best;
 }
 
+/**
+ * Where each paragraph of a passage is in Word now: {pos: word index}, or null when paragraphs were added or removed
+ * inside it. ``hashes`` and ``texts`` are the document's paragraphs now. Paragraphs still unchanged show how far the
+ * passage has moved, and they must all agree. An edited one between two unchanged ones is in its place; any other is
+ * taken if what is there still reads like it, or if it is bounded by unchanged text on both sides: ``scanned`` (the
+ * document's paragraphs at the scan) says what stood just outside the passage. So another paragraph is never taken
+ * for it.
+ */
+export function passageNowIndexes(passage, hashes, texts, scanned = null) {
+  const paras = passage.paragraphs;
+  const found = paras.map((x) => nearestIndex(hashes, x.hash, x.word_index));
+  const shifts = new Set(paras.map((x, i) => (found[i] < 0 ? null : found[i] - x.word_index)).filter((s) => s !== null));
+  if (shifts.size > 1) return null;
+  const shift = shifts.size ? [...shifts][0] : 0;
+  const anchored = found.map((i, k) => (i >= 0 ? k : -1)).filter((k) => k >= 0);
+  // the text just outside the passage is where it was, read out to the first line that is not blank, or the
+  // document still ends there
+  const held = (x, side) => {
+    if (!scanned) return false;
+    for (let was = x.word_index + side; ; was += side) {
+      const now = was + shift;
+      if (was < 0 || was >= scanned.length) return now < 0 || now >= texts.length;
+      if (now < 0 || now >= texts.length || normalise(texts[now]) !== normalise(scanned[was])) return false;
+      if (normalise(scanned[was]) !== "") return true;
+    }
+  };
+  const out = {};
+  for (const [k, x] of paras.entries()) {
+    const at = x.word_index + shift;
+    if (found[k] < 0) {
+      const before = anchored.length && k > anchored[0], after = anchored.length && k < anchored[anchored.length - 1];
+      const bounded = (before || held(paras[0], -1)) && (after || held(paras[paras.length - 1], 1));
+      const inPlace = (before && after) || editedVersionOf(x.text, texts[at]) || (bounded && normalise(texts[at]) !== "");
+      if (!(at >= 0 && at < hashes.length && inPlace)) return null;
+    }
+    out[x.pos] = at;
+  }
+  return out;
+}
+
 export const MAX_UPLOAD_BYTES = 75 * 1024 * 1024;  // the service takes 100 MB of request; base64 adds a third
 
 export function uploadTooLarge(bytes) {
@@ -202,31 +242,122 @@ export function scanSummary(passages, seconds, count, onRequest = false) {
   return `${lead}: ${flagged}. Rewrites are written for their ${marked} marked paragraph${marked === 1 ? "" : "s"} in Strong and Mild passages; Weak ones on request.`;
 }
 
-export function noRewriteText(passage, refused = []) {
+export function noRewriteText(passage, refused = [], hasSection = false) {
   const n = passage.paragraphs.length;
   const base = refused.length
     ? `No draft for this paragraph could be used: ${refused.map((r) => "one " + r).join("; ")}. A rewrite has to keep every number and name and add no stock phrasing.`
     : `The drafts written for this paragraph did not lower the passage's score (${Number(passage.score).toFixed(2)}), so none is shown.`;
-  return n > 1 ? `${base} This paragraph is one of ${n} in the passage, so changing it alone moves the score little.` : base;
+  const alone = `${base} This paragraph is one of ${n} in the passage, so changing it alone moves the score little.`;
+  if (n < 2) return base;
+  return hasSection ? `${alone} See Rewrites for this passage above.` : alone;
 }
 
-export function waitingText(s) {
-  const where = s.sends_text ? "Claude usually takes under a minute per paragraph" : "On this PC that takes a few minutes per paragraph";
-  const now = s.state === "running" ? "Writing suggestions for this paragraph now"
-    : `Writing suggestions in your style${s.ahead ? `; ${s.ahead} paragraph(s) ahead of this one` : "; this paragraph is next"}`;
-  return `${now}. ${where}; they appear here when ready.`;
+export function aboutText(seconds) {
+  if (seconds < 60) return "under a minute";
+  const mins = Math.round(seconds / 60);
+  return mins < 60 ? `about ${mins} min` : `about ${Math.floor(mins / 60)} h ${mins % 60} min`;
+}
+
+// The open paragraph while its rewrites are written: a clock, a bar and the time left, from the average this PC has
+// taken per paragraph. ``dt`` is the seconds since the service last answered, so the clock moves between polls.
+export function waitingProgress(s, dt = 0, heading = "Writing suggestions for this paragraph") {
+  const per = s.seconds_per_paragraph;
+  const left = s.left == null ? null : Math.max(0, s.left - dt);
+  const usual = s.sends_text ? "Claude usually takes under a minute" : "usually a few minutes on this PC";
+  const hint = "They appear here when ready. No need to wait: edit the paragraph yourself, or open another passage.";
+  if (s.state === "running") {
+    const ran = (s.running_for || 0) + dt;
+    if (!per || left == null) return { head: heading, detail: `${clockText(ran)} elapsed · ${usual}; time left shows once a paragraph has been timed`, percent: null, hint };
+    const detail = left > 0 ? `${clockText(ran)} elapsed · ${leftText(left)}` : `${clockText(ran)} elapsed · longer than usual (${aboutText(per)}); still writing`;
+    return { head: heading, detail, percent: Math.min(95, Math.round((100 * ran) / per)), hint };
+  }
+  const n = s.ahead || 0;
+  const head = n ? `Waiting its turn: ${n} paragraph${n === 1 ? "" : "s"} ahead of this one` : "Next in line";
+  const detail = left == null ? (s.sends_text ? `${usual} a paragraph` : "usually a few minutes a paragraph on this PC") : `${aboutText(left)} until ready`;
+  return { head, detail, percent: null, hint };
 }
 
 export function suggestButton(s) {
   return s.sends_text
     ? { label: "Ask Claude to rewrite this paragraph", note: "Sends this paragraph to Anthropic; it leaves this PC." }
-    : { label: "Suggest rewrites", note: "Written on this PC; takes a few minutes." };
+    : { label: "Suggest rewrites", note: `Written on this PC; takes ${s.seconds_per_paragraph ? aboutText(s.seconds_per_paragraph) : "a few minutes"}.` };
 }
 
 /** What the open card shows from a suggestion: redraw only when this changes, so focus and messages survive polling. */
 export function cardKey(s) {
   if (!s) return "none";
-  return JSON.stringify([s.state, s.ahead || 0, s.reason || "", s.refused || [], (s.rewrites || []).map((r) => [r.text, r.score])]);
+  return JSON.stringify([s.state, s.ahead || 0, !!s.sends_text, s.reason || "", s.refused || [], (s.rewrites || []).map((r) => [r.text, r.score])]);
+}
+
+// ------------------------------------------------------------------ rewrites for this passage
+
+/** What an offer (a set of paragraph rewrites, or the whole passage) would do. ``n`` is the passage's paragraph count. */
+export function offerLine(offer, n, whole = false) {
+  const count = offer.paragraphs.length;
+  const head = whole && count === n ? `Replace all ${n} paragraphs` : `Replace ${count} of ${n} paragraphs`;
+  if (offer.reaches === "clear") return `${head} → Clear`;
+  if (offer.reaches === "line") return `${head} → under the line`;
+  return `${head} → ${offer.toward != null ? `${pct(offer.toward)} of the way to clear` : "a lower score"}`;
+}
+
+export function offerDetail(offer, before, numberOf = (pos) => pos + 1) {
+  const which = offer.paragraphs.map((x) => `¶${numberOf(x.pos)}`).join(", ");
+  return `${which} · ${Number(before).toFixed(2)} → ${Number(offer.score).toFixed(2)}`;
+}
+
+export const replaceSetLabel = (n) => (n === 1 ? "Replace this paragraph" : `Replace these ${n}`);
+
+// What would leave this PC, said on the button's own screen (Claude only).
+const sendsNote = (n) => (n === 1
+  ? "Sends this paragraph to Anthropic; it leaves this PC."
+  : `Sends these ${n} paragraphs to Anthropic; they leave this PC.`);
+
+export function passageAsk(pr) {
+  const n = pr.to_write.length, per = pr.seconds_per_paragraph;
+  if (pr.sends_text) {
+    return { label: n === 1 ? "Ask Claude to rewrite this paragraph" : `Ask Claude to rewrite these ${n} paragraphs`, note: sendsNote(n) };
+  }
+  const time = `${per ? aboutText(n * per) : n === 1 ? "a few minutes" : "a few minutes each"} on this PC`;
+  if (n === pr.total) return { label: "Suggest rewrites for this passage", note: `${n} paragraphs · ${time}` };
+  return { label: n === 1 ? "Write the other paragraph too" : `Write the other ${n} paragraphs too`, note: time };
+}
+
+export function wholeAsk(pr, n) {
+  let note = "a few minutes a paragraph on this PC";
+  if (pr.sends_text) note = sendsNote(n);
+  else if (pr.whole_seconds) note = `${aboutText(pr.whole_seconds)} on this PC`;
+  // first choice only once every paragraph is written and no set of them is enough
+  return { label: "Rewrite the whole passage in one go", note, primary: pr.total > 0 && pr.written === pr.total && !pr.combo };
+}
+
+export const noComboText = () => "Even together, the drafts for these paragraphs do not lower the passage enough. Rewriting the whole passage in one go may.";
+
+/** The passage's paragraphs being written: how many so far, the clock and the time left. */
+export function passageWait(busy, written, total, dt = 0, sendsText = false) {
+  const ahead = busy.ahead || 0;
+  let head = "Writing rewrites for this passage";
+  if (busy.state !== "running") head = ahead ? `Waiting its turn: ${ahead} paragraph${ahead === 1 ? "" : "s"} ahead` : "Next in line";
+  const bits = [`${written} of ${total} paragraphs written so far`];
+  if (busy.elapsed != null) bits.push(`${clockText(busy.elapsed + dt)} elapsed`);
+  if (busy.left != null) bits.push(leftText(Math.max(0, busy.left - dt)));
+  else bits.push(sendsText ? "Claude usually takes under a minute a paragraph" : "usually a few minutes a paragraph on this PC");
+  return { head, detail: bits.join(" · "), percent: total ? Math.round((100 * written) / total) : null };
+}
+
+// ------------------------------------------------------------------ Create rewrites for all
+
+const runSize = (n, per) => `${n} paragraph${n === 1 ? "" : "s"}, ${per ? aboutText(n * per) : "a few minutes each"} on this PC`;
+export const createAllLabel = (n, per) => `Create rewrites for all: ${runSize(n, per)}`;
+export const resumeLabel = (n, per) => `Resume: ${runSize(n, per)}`;
+
+/** The run's line in the list header, from /all-status; null when there is nothing to show. */
+export function runLine(run) {
+  if (run.state === "running") {
+    const left = run.left != null ? leftText(run.left) : "time left shows once a paragraph has been timed";
+    return { head: `Creating rewrites for all – ${run.done} of ${run.total} paragraphs`, detail: `${left} · ${clockText(run.elapsed)} elapsed`, action: "stop" };
+  }
+  if (run.state !== "paused" && run.state !== "stopped") return null;
+  return { head: `Rewriting stopped after ${run.done} of ${run.total} paragraphs`, detail: run.reason || (run.state === "stopped" ? "You stopped it." : ""), action: "resume" };
 }
 
 // ------------------------------------------------------------------ phrase hints
@@ -309,6 +440,22 @@ export function moveHash(S, old, neu, text) {
   return entry;
 }
 
+export const rescanText = (zone) => `Scanned this passage again: it is now ${zone}.`;
+
+/** A passage scanned again: the hints in its paragraphs (``indexes``, Word paragraph numbers) give way to ``hits``, in
+ * page order; the other hints keep their dismissals, their done marks and their versions jobs. */
+export function replaceHints(S, indexes, hits) {
+  const kept = S.phrases.map((h, k) => ({ h, k })).filter(({ h }) => !indexes.has(h.word_index));
+  const all = [...kept, ...hits.map((h) => ({ h, k: null }))]
+    .sort((a, b) => (a.h.word_index - b.h.word_index) || (a.h.start - b.h.start));
+  const to = new Map(all.map(({ k }, i) => [k, i]).filter(([k]) => k !== null));
+  for (const name of ["phraseDismissed", "phraseDone"]) {
+    S[name] = new Set([...S[name]].filter((k) => to.has(k)).map((k) => to.get(k)));
+  }
+  S.contextJobs = new Map([...S.contextJobs].filter(([k]) => to.has(k)).map(([k, v]) => [to.get(k), v]));
+  S.phrases = all.map(({ h }) => h);
+}
+
 // ------------------------------------------------------------------ page order and navigation
 
 const firstIndex = (p) => {
@@ -325,20 +472,21 @@ export function pageOrder(passages) {
 const live = (para, dismissed) => para.key !== false && !para.replaced && !dismissed.has(para.hash);
 
 /** Some paragraph of this passage has rewrites ready to put in. */
-export function readyToReplace(passage, states, dismissed) {
+export function readyToReplace(passage, states, dismissed, passageStates = {}) {
+  if (passageStates[passage.id] === "ready") return true;  // a rewrite of the passage as a whole
   return passage.paragraphs.some((x) => live(x, dismissed) && states[x.hash]?.state === "ready" && (states[x.hash].count || 0) > 0);
 }
 
 /** What a tab (and the Ready-to-replace tick) shows, in page order. */
-export function visiblePassages(passages, { filter = "all", readyOnly = false } = {}, states = {}, dismissed = new Set()) {
+export function visiblePassages(passages, { filter = "all", readyOnly = false } = {}, states = {}, dismissed = new Set(), passageStates = {}) {
   return pageOrder(passages).filter((p) => (filter === "all" || p.group === filter || p.first_group === filter)
-    && (!readyOnly || readyToReplace(p, states, dismissed)));
+    && (!readyOnly || readyToReplace(p, states, dismissed, passageStates)));
 }
 
 /** The Next / n-of-N order: what the filter shows, plus the passage on screen at its page position even when the
  * filter no longer lists it (its last ready rewrite went in, or Word opened it from another tab). */
-export function navList(passages, opts, states, dismissed, currentId) {
-  const shown = new Set(visiblePassages(passages, opts, states, dismissed).map((p) => p.id));
+export function navList(passages, opts, states, dismissed, currentId, passageStates = {}) {
+  const shown = new Set(visiblePassages(passages, opts, states, dismissed, passageStates).map((p) => p.id));
   return pageOrder(passages).filter((p) => shown.has(p.id) || (currentId != null && p.id === currentId));
 }
 
@@ -450,7 +598,7 @@ export function detailsRows(p, T) {
 // ------------------------------------------------------------------ the status on each list item
 
 /** What a list item says about its rewrites, from the one-request states (GET /suggestion-states). */
-export function badgeFor(passage, states = {}, dismissed = new Set(), sendsText = false) {
+export function badgeFor(passage, states = {}, dismissed = new Set(), sendsText = false, passageStates = {}) {
   if (passage.decision === "kept") return { text: "Kept", kind: "done" };
   if (passage.decision === "disclosed") return { text: "Declared AI-assisted", kind: "done" };
   if (passage.group === "cleared" || ((passage.first_group === "strong" || passage.first_group === "mild") && passage.group === "weak")) {
@@ -463,6 +611,7 @@ export function badgeFor(passage, states = {}, dismissed = new Set(), sendsText 
   const st = liveOnes.map((x) => states[x.hash]).filter(Boolean);
   const ready = st.filter((s) => s.state === "ready").reduce((n, s) => n + (s.count || 0), 0);
   if (ready) return { text: `${ready} rewrite${ready === 1 ? "" : "s"} ready`, kind: "ready" };
+  if (passageStates[passage.id] === "ready") return { text: "Rewrite for the passage ready", kind: "ready" };
   if (st.some((s) => s.state === "running")) return { text: "Writing…", kind: "busy" };
   const queued = st.filter((s) => s.state === "pending");
   if (queued.length) return { text: `In queue (#${Math.min(...queued.map((s) => s.ahead || 0)) + 1})`, kind: "queue" };
@@ -534,10 +683,11 @@ export const COPY = {
   phrasesNotReady: "Phrase hints need your own writing samples and the AI samples; they appear once the service has loaded them.",
   expired: "The service restarted, so this scan expired; press Rescan.",
   leftParagraph: "Your cursor has left this paragraph.",
-  editedParagraph: "You've changed this paragraph since the scan; these rewrites are for the old text. Rescan to check it.",
+  editedParagraph: "You've changed this paragraph since the scan; these rewrites are for the old text.",
   saveFirst: "Save the document first: Keep and Replace are recorded against the file.",
   phraseHint: "A hint, not a finding: people use these too. Keep it if it is how you write; otherwise say it your own way.",
   tables: (n) => `${n} passage${n === 1 ? " in tables was not checked closely and is" : "s in tables were not checked closely and are"} not underlined.`,
+  paragraphsMoved: "Paragraphs were added or removed in this passage. Scan the whole document again.",
   dashSummary: (n) => (n === 1 ? "1 change, to the punctuation its sentence needs." : `${n} changes, each to the punctuation its sentence needs.`),
   dashDone: (changed, missed) => `Changed ${changed}.${missed ? ` ${missed} could not be found (their paragraphs changed); Rescan.` : ""} Use Undo in Word to reverse.`,
 };
