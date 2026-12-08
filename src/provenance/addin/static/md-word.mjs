@@ -186,6 +186,8 @@ export function createHost({ docId, api, onChange }) {
     },
     /** The author clicked an underline on the page. */
     async clickAnnotation(id) {
+      const a = annotations.get(id);
+      if (a) { selected = a.index; onChange(); }
       for (const fn of onClick) await fn({ id });
     },
     /** A new click in the pane: what it writes is undone together. */

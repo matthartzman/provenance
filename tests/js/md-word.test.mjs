@@ -146,6 +146,7 @@ test("underlines are listed, clicked and removed", async () => {
   await h.Word.run(async (ctx) => { ctx.document.onAnnotationClicked.add((a) => clicked.push(a.id)); await ctx.sync(); });
   await h.clickAnnotation(id);
   assert.deepEqual(clicked, [id]);
+  assert.equal(h.selected(), 1);  // the paragraph clicked in is the one shown as selected
   await h.Word.run(async (ctx) => {
     const r = ctx.document.getAnnotationById(id).critiqueAnnotation.range;
     r.load("text");
