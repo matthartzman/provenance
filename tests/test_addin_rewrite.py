@@ -147,6 +147,35 @@ def test_the_queue_times_each_paragraph_and_remembers_the_average(tmp_path):
     assert q2.timing()["seconds_per_paragraph"] == 40
 
 
+def test_a_paragraph_says_how_long_it_has_run_and_about_how_long_is_left(tmp_path):
+    (tmp_path / "timing.json").write_text('{"gemma4:latest": 100}', encoding="utf-8")  # 100 s a paragraph, learned before
+    clock = [0.0]
+    q, _ = _queue(tmp_path)
+    q.clock = lambda: clock[0]
+    q.enqueue([_passage("strong", "a"), _passage("strong", "b", window=2), _passage("strong", "c", window=3)], cutoff=0.3)
+    assert q.get("a")["left"] == 100 and q.get("c")["left"] == 300  # nothing in hand: the ones ahead, then its own
+    q._take()  # "a" starts
+    clock[0] = 30
+    a, b, c = q.get("a"), q.get("b"), q.get("c")
+    assert (a["running_for"], a["left"], a["seconds_per_paragraph"]) == (30, 70, 100)
+    assert (b["running_for"], b["left"]) == (None, 170)  # the rest of "a", then its own
+    assert c["left"] == 270
+    clock[0] = 130  # "a" runs past the usual time: never a negative wait
+    assert q.get("a")["left"] == 0 and q.get("b")["left"] == 100
+
+
+def test_with_no_paragraph_timed_yet_no_time_left_is_guessed(tmp_path):
+    clock = [0.0]
+    q, _ = _queue(tmp_path)
+    q.clock = lambda: clock[0]
+    q.enqueue([_passage("strong", "a")], cutoff=0.3)
+    q._take()
+    clock[0] = 12
+    s = q.get("a")
+    assert (s["running_for"], s["left"], s["seconds_per_paragraph"]) == (12, None, None)
+    assert q.get("nope")["left"] is None
+
+
 def test_paragraphs_that_do_not_drive_the_flag_wait_to_be_asked_for(tmp_path):
     q, _ = _queue(tmp_path)
     p = _passage("strong", "h1")
