@@ -159,6 +159,30 @@ uv run provenance serve                # leave this running while you use the pa
 - The underlines are not saved in your file. Windows Word desktop (Microsoft 365) only. `addin-uninstall` removes it.
 - The add-in's certificate, settings, cache and review logs live in `%USERPROFILE%\.provenance\addin`.
 
+## Check a web page (Markdown) before posting it
+
+Word opens a `.md` file as plain text and does not run the add-in on it, so Markdown pages are checked in your browser
+instead: your page on the left, the same panel on the right.
+
+```powershell
+uv run provenance check-install        # once, in the folder that holds calibration/: puts an icon on your desktop
+```
+
+Double-click **Provenance check** and choose a page (or drag a file onto the icon). It starts the service if it is not
+already running, in a minimised window; closing that window stops it.
+
+- **Checked:** only what is posted. The body's paragraphs and list items, and the sentences in the settings block or a
+  `.yaml` file that appear on the site. Headings are shown but not scored; quotations, code, tables, HTML, sources lists
+  and short or hidden settings (title for search engines, description and the like) are left out.
+- A page needs about 150 words of text to be scored; a shorter one says so rather than reading as clear.
+- **Replace saves to the file at once.** Only the changed words change: links, bold and italics, line endings and the
+  rest of the file stay as they were. A rewrite that would lose a link or formatting is not offered, and a paragraph
+  holding inline HTML, an image or a footnote is left for you to edit.
+- **Undo last change** puts the file back exactly as it was before that click. A copy of each file as first opened is
+  kept in `%USERPROFILE%\.provenance\addin\backups`. Edits you make in your editor are never written over.
+- Keep, Declare AI-assisted and Replace are logged as in Word: `uv run provenance disclose <the file> --addin`.
+- `.md`, `.markdown`, `.yaml` and `.yml`. `uv run provenance check-uninstall` removes the icon.
+
 ## Commands
 
 | Command | Purpose | Milestone |
@@ -182,6 +206,7 @@ uv run provenance serve                # leave this running while you use the pa
 | `check-ready` | Fail while any flag is unresolved or any edited flagged passage has not been re-scored | 5 (done) |
 | `addin-install` / `addin-uninstall` | Set up (or remove) the Word add-in: local certificate and add-in entry | add-in |
 | `serve` | Run the local service the Word add-in talks to (`--no-detector` serves the panel files only) | add-in |
+| `check-install` / `check-uninstall` | Put (or remove) the **Provenance check** desktop icon, for Markdown web pages | add-in |
 
 ## Layout
 
