@@ -18,6 +18,7 @@ _AUTOLINK = re.compile(r"<((?:https?://|mailto:)[^\s<>]+|[\w.+-]+@[\w-]+(?:\.[\w
 _TAG = re.compile(r"<(?:/?[A-Za-z][^<>]*|!--.*?--)>", re.S)
 _ENTITY = re.compile(r"&(?:#\d+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);")
 _FOOTNOTE = re.compile(r"\[\^[^\]\s]+\]")
+_ATTRIBUTES = re.compile(r"\{:?\s*[.#][^{}]*\}")  # {: .lead }: styling the site applies, not words it posts
 _BLOCK_START = re.compile(r"^(?:#{1,6}(?=\s|$)|[-+*](?=\s)|>|\||```|~~~|(?:-{3,}|={3,}|_{3,}|\*{3,})\s*$)")
 _NUMBERED_START = re.compile(r"^(\d+)([.)])(?=\s)")
 
@@ -173,6 +174,16 @@ class _Reader:
                 self.lock("a template tag")
                 self.add(src[i:i + 2])
                 i += 2
+            elif c == "{" and _ATTRIBUTES.match(src, i, end):
+                self.lock("a style note in braces")
+                if self.out and self.out[-1] == " ":
+                    self.out.pop()
+                    self.length -= 1
+                i = _ATTRIBUTES.match(src, i, end).end()
+            elif c == "-" and src.startswith("--", i):  # the site posts -- and --- as dashes
+                run = len(src[i:end]) - len(src[i:end].lstrip("-"))
+                self.add("–" if run == 2 else "—" if run == 3 else "-" * run)
+                i += run
             elif c in "*_~":
                 i = self.emphasis(i, end)
             else:
@@ -200,6 +211,11 @@ class _Reader:
                 return close + n
         self.add(src[i:run])
         return run
+
+
+def posted_dashes(text: str) -> str:
+    """-- and --- as the dashes the site posts."""
+    return re.sub(r"(?<!-)--(-?)(?!-)", lambda m: "—" if m.group(1) else "–", text)
 
 
 def parse_inline(source: str) -> Inline:
