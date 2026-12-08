@@ -138,6 +138,61 @@ def qualify(engine, passage_texts: list[str], index: int, candidate: str, origin
     return {"text": candidate, "score": score, "clears": score <= cutoff}
 
 
+def target_for(score: float, cutoff: float) -> tuple[str, float]:
+    """The next zone down the meter: under the line for a flagged passage, Clear (below half the line) for one under it."""
+    return ("line", cutoff) if score > cutoff else ("clear", 0.5 * cutoff)
+
+
+def _score_and_raw(engine, texts: list[str]) -> tuple[float, float]:
+    if hasattr(engine, "passage_both"):
+        score, raw = engine.passage_both(texts)
+        return float(score), float(raw)
+    score = float(engine.passage_score(texts))
+    return score, score
+
+
+def grade_set(engine, texts: list[str], changes: list[dict], cutoff: float) -> Optional[dict]:
+    """The passage with several paragraphs replaced at once (``changes``: pos, hash, text), as an offer; None unless
+    together they lower the raw score by ``MIN_RAW_GAIN``, the same gate one rewrite has to pass."""
+    score0, raw0 = _score_and_raw(engine, texts)
+    new = list(texts)
+    for c in changes:
+        new[c["pos"]] = c["text"]
+    score, raw = _score_and_raw(engine, new)
+    if not changes or raw > raw0 - MIN_RAW_GAIN:
+        return None
+    target, target_p = target_for(round(score0, 3), cutoff)
+    score = round(score, 3)  # as the passage will show it, so the offer and the meter agree
+    reached = score <= target_p if target == "line" else score < target_p
+    target_raw = engine.logit_at(target_p) if hasattr(engine, "logit_at") else target_p
+    toward = None if raw0 <= target_raw else round(min(1.0, (raw0 - raw) / (raw0 - target_raw)), 2)
+    return {"paragraphs": sorted(changes, key=lambda c: c["pos"]), "score": score, "reaches": target if reached else None,
+            "toward": toward, "target": target}
+
+
+def combine(engine, texts: list[str], options: list[tuple[int, str, list[str]]], cutoff: float) -> Optional[dict]:
+    """From each paragraph's drafts (``options``: pos, hash, drafts), the smallest set that together takes the passage
+    to its target: each paragraph's best helpful draft, added largest gain first until the target is reached. If nothing
+    reaches it, every helpful draft together, as long as they pass the gate."""
+    raw0 = _score_and_raw(engine, texts)[1]
+    best = []
+    for pos, h, drafts in options:
+        top = None
+        for draft in drafts:
+            gain = raw0 - _score_and_raw(engine, texts[:pos] + [draft] + texts[pos + 1 :])[1]
+            if gain > 0 and (top is None or gain > top[0]):
+                top = (gain, {"pos": pos, "hash": h, "text": draft})
+        if top:
+            best.append(top)
+    chosen, offer = [], None
+    for _, change in sorted(best, key=lambda b: (-b[0], b[1]["pos"])):
+        chosen.append(change)
+        offer = grade_set(engine, texts, chosen, cutoff)
+        if offer and offer["reaches"]:
+            return offer
+    return offer
+
+
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _NAME = re.compile(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*")
 _OPENS = re.compile(r"(?:^|[.!?:;][\"'”’)]*\s+|[\"“‘(—–-]\s*)$")  # a capital here starts a sentence

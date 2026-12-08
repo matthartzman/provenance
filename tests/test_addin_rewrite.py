@@ -333,3 +333,69 @@ def test_a_paragraph_keeps_its_vetted_drafts_even_when_none_qualifies_alone(tmp_
     refuses.enqueue([_passage("strong", "h2")], cutoff=0.3)
     refuses.run_pending()
     assert refuses.drafts("h2") == []
+
+
+# ---------------------------------------------------------------- combining a passage's drafts
+
+
+from provenance.addin.rewrite import combine, target_for
+
+
+class Words:
+    """A passage's score is its word count over ``per``."""
+
+    def __init__(self, per=20):
+        self.per = per
+
+    def passage_score(self, texts):
+        return min(0.99, sum(len(t.split()) for t in texts) / self.per)
+
+
+def _w(n, tag="w"):
+    return " ".join(f"{tag}{i}" for i in range(n))
+
+
+def _options(*drafts):
+    return [(pos, f"h{pos}", list(d)) for pos, d in enumerate(drafts)]
+
+
+def test_the_target_is_the_line_for_a_flagged_passage_and_clear_for_one_under_it():
+    assert target_for(0.9, 0.6) == ("line", 0.6) and target_for(0.6, 0.6) == ("clear", 0.3)
+
+
+def test_combine_offers_the_smallest_set_that_gets_a_flagged_passage_under_the_line():
+    texts = [_w(8), _w(7), _w(4)]  # 19 words, 0.95; the line (0.5) is 10 words
+    offer = combine(Words(), texts, _options([_w(3, "b")], [_w(2, "c"), _w(5, "d")], [_w(3, "e")]), cutoff=0.5)
+    assert [(p["pos"], p["hash"], p["text"]) for p in offer["paragraphs"]] == [(0, "h0", _w(3, "b")), (1, "h1", _w(2, "c"))]
+    assert offer["reaches"] == "line" and offer["target"] == "line" and offer["score"] == 0.45 and offer["toward"] == 1.0
+
+
+def test_combine_aims_a_weak_passage_at_clear_not_the_line():
+    texts = [_w(6), _w(5)]  # 0.55, already under the line (0.6); Clear is below 0.3
+    offer = combine(Words(), texts, _options([_w(3, "a")], [_w(1, "b")]), cutoff=0.6)
+    assert offer["target"] == "clear" and offer["reaches"] == "clear" and [p["pos"] for p in offer["paragraphs"]] == [0, 1]
+    # exactly half the line is still Weak, not Clear
+    at_half = combine(Words(), texts, _options([_w(1, "a")], []), cutoff=0.6)
+    assert at_half["score"] == 0.3 and at_half["reaches"] is None
+
+
+def test_combine_leaves_out_drafts_that_do_not_help():
+    texts = [_w(10), _w(5), _w(4)]
+    offer = combine(Words(), texts, _options([_w(2, "a")], [_w(9, "b")], []), cutoff=0.6)
+    assert [p["pos"] for p in offer["paragraphs"]] == [0]
+
+
+def test_combine_offers_nothing_below_the_minimum_gain():
+    texts = [_w(30), _w(12)]  # 0.42 on a 100-word scale: a word is 0.01
+    assert combine(Words(100), texts, _options([_w(28, "a")], [_w(10, "b")]), cutoff=0.1) is None
+    # crossing the line does not excuse a set from the minimum gain
+    assert combine(Words(100), texts, _options([_w(27, "a")], []), cutoff=0.4) is None
+    both = combine(Words(100), texts, _options([_w(27, "a")], [_w(9, "b")]), cutoff=0.4)
+    assert both["reaches"] == "line" and len(both["paragraphs"]) == 2
+
+
+def test_combine_offers_the_full_helpful_set_when_nothing_reaches_the_target():
+    texts = [_w(9), _w(8), _w(2)]
+    offer = combine(Words(), texts, _options([_w(7, "a")], [_w(6, "b")], [_w(5, "c")]), cutoff=0.2)
+    assert offer["reaches"] is None and [p["pos"] for p in offer["paragraphs"]] == [0, 1]
+    assert 0 < offer["toward"] < 1
