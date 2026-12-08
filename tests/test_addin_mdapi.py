@@ -367,3 +367,12 @@ def test_a_change_made_elsewhere_waits_for_a_write_in_progress(tmp_path):
     file._only_changed = meanwhile
     file.write(0, "First words here.", "Second words here.")
     assert seen == [True]
+
+
+@pytest.mark.parametrize("name,source", [("empty.md", ""), ("settings.md", "---\ntitle: Hours\n---\n"),
+                                         ("empty.yaml", ""), ("code.md", "```\nx = 1\n```\n")])
+def test_a_file_with_nothing_to_check_scans_to_nothing(service, tmp_path, name, source):
+    path = tmp_path / name
+    path.write_text(source, encoding="utf-8")
+    status, out = _scan(service, _open(service, path))
+    assert status == 200 and out["words_scored"] == 0 and not out["passages"], out

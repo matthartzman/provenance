@@ -6,6 +6,7 @@ encoding, byte-order mark, line endings and every other character stay as they w
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import io
 import os
@@ -21,7 +22,7 @@ import docx
 
 from ..segment import normalise
 from .mdblock import Block, Refused
-from .mdinline import Inline, _whole_words, parse_inline, place_spans, render_inline
+from .mdinline import Inline, _whole_words, parse_inline, place_spans, posted_dashes, render_inline
 from .mdvalues import replace_value, value_blocks
 
 STALE = "This paragraph changed since the scan; Rescan."
@@ -253,6 +254,8 @@ class MarkdownFile:
             data = self.path.read_bytes()
         except OSError as exc:
             raise Refused(f"{self.path.name} could not be read: {exc.strerror or exc}") from exc
+        if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            raise Refused(f"{self.path.name} is saved as UTF-16; save it as UTF-8 and open it again.")
         self.version = hashlib.sha1(data).hexdigest()
         self._bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
         try:
@@ -320,6 +323,10 @@ class MarkdownFile:
         rendered = render_inline(new_text, spans, escaping=block.kind != "value")
         if rendered is None:
             raise Refused("This rewrite cannot be written as Markdown without changing the formatting, so it was not used.")
+        old = self.source[block.start:block.end]
+        for dash, typed in (("—", "---"), ("–", "--")):  # a dash typed as hyphens stays typed that way
+            if dash not in old and re.search(rf"(?<!-){typed}(?!-)", old):
+                rendered = rendered.replace(dash, typed)
         return rendered
 
     @_locked
@@ -331,6 +338,8 @@ class MarkdownFile:
         new_text = re.sub(r"[ \t\r\n\v\f]+", " ", new_text).strip()
         if not new_text:
             raise Refused("An empty paragraph is not written.")
+        if not any(s.kind == "code" for s in block.spans):  # inside code, hyphens are hyphens
+            new_text = posted_dashes(new_text)
         rendered = self.render(block, new_text)
         if block.kind == "value":  # reads the settings back itself: only this value may differ
             return replace_value(self.source, *self._settings(), block, rendered)

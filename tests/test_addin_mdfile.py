@@ -202,3 +202,50 @@ def test_view_lists_every_block_with_its_place(tmp_path):
     assert first == {"kind": "paragraph", "text": "Some bold text here.", "spans": [{"kind": "bold", "start": 5, "end": 9}],
                      "field": "", "checked": True, "index": 0}
     assert code["kind"] == "other" and code["index"] is None
+
+
+# ---------------------------------------------------------------- what the site posts
+
+
+def _page(tmp_path, source, name="p.md"):
+    path = tmp_path / name
+    path.write_bytes(source.encode("utf-8"))
+    return MarkdownFile(path)
+
+
+def test_dashes_read_as_the_site_posts_them(tmp_path):
+    page = _page(tmp_path, "Bread---still warm -- sells out. Run `build --serve` first.\n\nA ---- line.\n")
+    assert page.paragraphs() == ["Bread—still warm – sells out. Run build --serve first.", "A ---- line."]
+
+
+def test_a_change_keeps_the_dashes_as_they_were_typed(tmp_path):
+    page = _page(tmp_path, "Bread---still warm---sells out -- fast.\n")
+    page.write(0, page.paragraphs()[0], "Bread, still warm—sells out – fast.")
+    assert page.path.read_text(encoding="utf-8") == "Bread, still warm---sells out -- fast.\n"
+
+
+def test_a_literal_dash_stays_literal(tmp_path):
+    page = _page(tmp_path, "Bread — warm — sells.\n")
+    page.write(0, page.paragraphs()[0], "Bread, warm — sells.")
+    assert page.path.read_text(encoding="utf-8") == "Bread, warm — sells.\n"
+
+
+def test_two_hyphens_in_a_rewrite_are_written_not_refused(tmp_path):
+    page = _page(tmp_path, "We sell bread daily.\n")
+    page.write(0, "We sell bread daily.", "We sell bread -- daily.")
+    assert page.paragraphs() == ["We sell bread – daily."]
+    assert page.path.read_text(encoding="utf-8").strip() == "We sell bread – daily."  # the same on the site
+
+
+def test_a_style_note_in_braces_is_not_read_and_not_rewritten(tmp_path):
+    page = _page(tmp_path, "Order [online](/order){: .button } today.\n{: .lead }\n")
+    assert page.paragraphs() == ["Order online today."]
+    with pytest.raises(Refused, match="braces"):
+        page.write(0, "Order online today.", "Order online now.")
+
+
+def test_a_utf16_file_is_refused_rather_than_damaged(tmp_path):
+    path = tmp_path / "p.md"
+    path.write_bytes("Hello there.\r\n".encode("utf-16"))
+    with pytest.raises(Refused, match="UTF-8"):
+        MarkdownFile(path)
