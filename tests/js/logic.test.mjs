@@ -4,7 +4,8 @@ import {
   pageOrder, visiblePassages, stepIn, positionText, nextMarkedParagraph, stepHint, shouldFollow,
   colourFor, groupCounts, joinSlices, normalise, paraHash, replaceAllowed, rewriteLabel, replacedText, meterPosition, meterModel, ratioLine, detailsRows, METER,
   readyToReplace, badgeFor, wordDiff, opening, showingWhere, rewriterChip, REWRITER_CARDS, COPY, isDarkColour, editedVersionOf, statusLine, toBase64, wordText,
-  passageNowIndexes, rescanText, replaceHints,
+  passageNowIndexes, rescanText, replaceHints, offerLine, offerDetail, replaceSetLabel, passageAsk, wholeAsk, noComboText, passageWait,
+  createAllLabel, resumeLabel, runLine,
 } from "../../src/provenance/addin/static/logic.mjs";
 
 test("normalise and hash match the Python side", async () => {
@@ -597,4 +598,88 @@ test("a passage's phrase hints are replaced, and the others keep their marks, di
   assert.deepEqual([...S.phraseDismissed], [2]);
   assert.deepEqual([...S.phraseDone], [2]);
   assert.deepEqual([...S.contextJobs], [[2, "kept"]]);
+});
+
+// ---------------------------------------------------------------- rewrites for this passage
+
+const OFFER = { paragraphs: [{ pos: 1 }, { pos: 3 }, { pos: 4 }], score: 0.41, reaches: "line", toward: 1 };
+
+test("a passage offer says how many paragraphs it replaces and where that takes the passage", () => {
+  assert.equal(offerLine(OFFER, 6), "Replace 3 of 6 paragraphs → under the line");
+  assert.equal(offerLine({ ...OFFER, reaches: "clear" }, 6), "Replace 3 of 6 paragraphs → Clear");
+  const all = { paragraphs: [{}, {}, {}, {}, {}, {}], reaches: null, toward: 0.58 };
+  assert.equal(offerLine(all, 6), "Replace 6 of 6 paragraphs → 58% of the way to clear");
+  assert.equal(offerLine(all, 6, true), "Replace all 6 paragraphs → 58% of the way to clear");
+  assert.equal(offerLine({ ...all, toward: null }, 6), "Replace 6 of 6 paragraphs → a lower score");
+  assert.equal(offerDetail(OFFER, 0.67), "¶2, ¶4, ¶5 · 0.67 → 0.41");
+  assert.equal(offerDetail(OFFER, 0.67, (pos) => pos), "¶1, ¶3, ¶4 · 0.67 → 0.41");
+  assert.equal(replaceSetLabel(3), "Replace these 3");
+  assert.equal(replaceSetLabel(1), "Replace this paragraph");
+});
+
+test("asking for a passage names the paragraphs still to write, the time, and what would leave this PC", () => {
+  const pr = { written: 0, total: 6, to_write: ["a", "b", "c", "d", "e", "f"], seconds_per_paragraph: 160, whole_seconds: 960, sends_text: false, combo: null };
+  assert.deepEqual(passageAsk(pr), { label: "Suggest rewrites for this passage", note: "6 paragraphs · about 16 min on this PC" });
+  assert.deepEqual(passageAsk({ ...pr, written: 3, to_write: ["d", "e", "f"] }), { label: "Write the other 3 paragraphs too", note: "about 8 min on this PC" });
+  assert.deepEqual(passageAsk({ ...pr, seconds_per_paragraph: null }), { label: "Suggest rewrites for this passage", note: "6 paragraphs · a few minutes each on this PC" });
+  assert.deepEqual(passageAsk({ ...pr, sends_text: true }), { label: "Ask Claude to rewrite these 6 paragraphs", note: "Sends these 6 paragraphs to Anthropic; they leave this PC." });
+  assert.deepEqual(passageAsk({ ...pr, sends_text: true, to_write: ["a"] }), { label: "Ask Claude to rewrite this paragraph", note: "Sends this paragraph to Anthropic; it leaves this PC." });
+  assert.deepEqual(passageAsk({ ...pr, written: 5, to_write: ["f"] }), { label: "Write the other paragraph too", note: "about 3 min on this PC" });
+  assert.equal(passageAsk({ ...pr, written: 5, to_write: ["f"], seconds_per_paragraph: null }).note, "a few minutes on this PC");
+  assert.deepEqual(wholeAsk(pr, 6), { label: "Rewrite the whole passage in one go", note: "about 16 min on this PC", primary: false });
+  assert.equal(wholeAsk({ ...pr, whole_seconds: null }, 6).note, "a few minutes a paragraph on this PC");
+  assert.equal(wholeAsk({ ...pr, sends_text: true }, 6).note, "Sends these 6 paragraphs to Anthropic; they leave this PC.");
+  assert.equal(wholeAsk({ ...pr, written: 6, to_write: [] }, 6).primary, true);
+  assert.equal(wholeAsk({ ...pr, written: 6, to_write: [], combo: OFFER }, 6).primary, false);
+  assert.equal(noComboText(), "Even together, the drafts for these paragraphs do not lower the passage enough. Rewriting the whole passage in one go may.");
+});
+
+test("the passage's wait shows paragraphs written, time elapsed and time left", () => {
+  const busy = { state: "running", ahead: 0, running_for: 10, left: 400, elapsed: 95 };
+  assert.deepEqual(passageWait(busy, 3, 6, 5), { head: "Writing rewrites for this passage", detail: "3 of 6 paragraphs written so far · 1:40 elapsed · about 7 min left", percent: 50 });
+  assert.equal(passageWait({ ...busy, state: "pending", ahead: 2 }, 0, 6).head, "Waiting its turn: 2 paragraphs ahead");
+  assert.equal(passageWait({ ...busy, state: "pending", elapsed: null, left: null }, 0, 6).detail, "0 of 6 paragraphs written so far · usually a few minutes a paragraph on this PC");
+  assert.equal(passageWait({ ...busy, elapsed: null, left: null }, 0, 6, 0, true).detail, "0 of 6 paragraphs written so far · Claude usually takes under a minute a paragraph");
+  assert.equal(waitingProgress({ state: "running", running_for: 5, left: 100, seconds_per_paragraph: 50 }, 0, "Rewriting the whole passage in one go").head, "Rewriting the whole passage in one go");
+});
+
+test("a paragraph with no rewrite of its own points to the passage's section", () => {
+  const passage = { score: 0.67, paragraphs: [{}, {}, {}] };
+  assert.ok(noRewriteText(passage, [], true).endsWith("so changing it alone moves the score little. See Rewrites for this passage above."));
+  assert.ok(noRewriteText(passage).endsWith("so changing it alone moves the score little."));
+  assert.ok(!noRewriteText({ score: 0.67, paragraphs: [{}] }, [], true).includes("above"));
+});
+
+// ---------------------------------------------------------------- Create rewrites for all
+
+test("the list header offers to create rewrites for all with the count and the time", () => {
+  assert.equal(createAllLabel(212, 160), "Create rewrites for all: 212 paragraphs, about 9 h 25 min on this PC");
+  assert.equal(createAllLabel(212, null), "Create rewrites for all: 212 paragraphs, a few minutes each on this PC");
+  assert.equal(createAllLabel(1, 160), "Create rewrites for all: 1 paragraph, about 3 min on this PC");
+  assert.equal(resumeLabel(175, 160), "Resume: 175 paragraphs, about 7 h 47 min on this PC");
+});
+
+test("a run says where it is, and offers Stop or Resume", () => {
+  const run = { state: "running", done: 37, total: 212, reason: "", elapsed: 3700, left: 28000 };
+  assert.deepEqual(runLine(run), { head: "Creating rewrites for all – 37 of 212 paragraphs", detail: "about 7 h 47 min left · 1:01:40 elapsed", action: "stop" });
+  assert.equal(runLine({ ...run, left: null }).detail, "time left shows once a paragraph has been timed · 1:01:40 elapsed");
+  assert.deepEqual(runLine({ ...run, state: "paused", reason: "It isn't running." }), { head: "Rewriting stopped after 37 of 212 paragraphs", detail: "It isn't running.", action: "resume" });
+  assert.deepEqual(runLine({ ...run, state: "stopped" }), { head: "Rewriting stopped after 37 of 212 paragraphs", detail: "You stopped it.", action: "resume" });
+  assert.equal(runLine({ ...run, state: "idle" }), null);
+  assert.equal(runLine({ ...run, state: "done" }), null);
+});
+
+test("a passage rewrite shows on the list and counts under Ready to replace", () => {
+  const p = { id: "P1", group: "mild", first_group: "mild", paragraphs: [{ hash: "a", word_index: 0 }, { hash: "b", word_index: 1 }] };
+  const states = { a: { state: "ready", count: 0 }, b: { state: "ready", count: 0 } };
+  const ready = { P1: "ready" };
+  assert.deepEqual(badgeFor(p, states), { text: "No rewrite: see why", kind: "none" });
+  assert.deepEqual(badgeFor(p, states, new Set(), false, ready), { text: "Rewrite for the passage ready", kind: "ready" });
+  assert.equal(badgeFor(p, { ...states, a: { state: "ready", count: 2 } }, new Set(), false, ready).text, "2 rewrites ready");
+  assert.equal(badgeFor(p, { ...states, a: { state: "running" } }, new Set(), false, ready).text, "Rewrite for the passage ready");
+  assert.equal(badgeFor({ ...p, decision: "kept" }, states, new Set(), false, ready).text, "Kept");
+  assert.equal(readyToReplace(p, states, new Set()), false);
+  assert.equal(readyToReplace(p, states, new Set(), ready), true);
+  assert.equal(visiblePassages([p], { readyOnly: true }, states, new Set(), ready).length, 1);
+  assert.equal(navList([p], { readyOnly: true }, states, new Set(), null, ready).length, 1);
 });
