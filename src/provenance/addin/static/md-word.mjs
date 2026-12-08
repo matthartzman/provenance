@@ -7,7 +7,7 @@ import { reword, startPage } from "./md-view.mjs";
 
 /** createHost({docId, api, onChange}): api(path, body?) resolves to the service's JSON or throws with its words. */
 export function createHost({ docId, api, onChange }) {
-  let view = null, selected = null, group = 1, lastId = 0, dirty = false;
+  let view = null, selected = null, group = 1, lastId = 0, writes = 0, dirty = false;
   const annotations = new Map();  // id -> {id, index, start, length, colour, text}
   const onSelection = [], onClick = [];
 
@@ -31,7 +31,9 @@ export function createHost({ docId, api, onChange }) {
   const flushChange = () => { if (dirty) { dirty = false; onChange(); } };
 
   async function refresh() {
-    take(await api(`/md/read?doc=${encodeURIComponent(docId)}`));
+    const before = writes;
+    const next = await api(`/md/read?doc=${encodeURIComponent(docId)}`);
+    if (before === writes) take(next);  // a write answered meanwhile: this look is older than what is shown
     flushChange();
     return view;
   }
@@ -50,6 +52,7 @@ export function createHost({ docId, api, onChange }) {
 
   async function write(index, expect, text, edit) {
     const next = await api("/md/write", { doc: docId, index, expect, text, group: `${group}` });
+    writes++;
     moveMarks(index, edit, next.paragraphs[index]);
     take(next);
     dirty = true;
@@ -195,6 +198,17 @@ export function createHost({ docId, api, onChange }) {
   };
 }
 
+/** A browser sends only a few requests at a time to one address. The panel asks some questions every few seconds, and on
+ * a busy PC an answer can take a minute: asking again before it comes would leave no room for Replace or Undo. */
+export function oneAtATime(fetch) {
+  const waiting = new Map();
+  return (url, options) => {
+    if (options?.method && options.method !== "GET") return fetch(url, options);
+    if (!waiting.has(url)) waiting.set(url, fetch(url, options).finally(() => waiting.delete(url)));
+    return waiting.get(url).then((answer) => answer.clone());
+  };
+}
+
 // ------------------------------------------------------------------ in the browser
 
 export async function serviceApi(path, body) {
@@ -213,6 +227,7 @@ if (globalThis.document) {
   let draw = () => {};
   const host = createHost({ docId, api: serviceApi, onChange: () => draw() });
   globalThis.PROVENANCE_PAGE = true;
+  globalThis.fetch = oneAtATime(globalThis.fetch.bind(globalThis));
   globalThis.Office = host.Office;
   globalThis.Word = host.Word;
   reword(globalThis.document, say);
