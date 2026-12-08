@@ -2,6 +2,9 @@
 // document. It offers only what taskpane.js calls. Paragraphs come from the service (/md/read), a change is written to
 // the file (/md/write) on ctx.sync(), and underlines are kept here for the page to draw.
 
+import { say } from "./logic.mjs";
+import { reword, startPage } from "./md-view.mjs";
+
 /** createHost({docId, api, onChange}): api(path, body?) resolves to the service's JSON or throws with its words. */
 export function createHost({ docId, api, onChange }) {
   let view = null, selected = null, group = 1, lastId = 0, dirty = false;
@@ -205,8 +208,11 @@ export async function serviceApi(path, body) {
 // taskpane.js runs right after this module, so the globals are set without waiting for anything
 if (globalThis.document) {
   const docId = new URLSearchParams(globalThis.location.search).get("doc") || "";
-  const host = createHost({ docId, api: serviceApi, onChange: () => {} });
+  let draw = () => {};
+  const host = createHost({ docId, api: serviceApi, onChange: () => draw() });
   globalThis.PROVENANCE_PAGE = true;
   globalThis.Office = host.Office;
   globalThis.Word = host.Word;
+  reword(globalThis.document, say);
+  draw = startPage(globalThis.document, host, docId, serviceApi);
 }

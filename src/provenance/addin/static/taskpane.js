@@ -5,7 +5,7 @@ import {
   contextWaitText, decisionText, detailsRows, editedVersionOf, groupCounts, isDarkColour, joinSlices, meterModel, moveHash, nearestIndex,
   navList, canStep, cursorAction, patchState, listFilter, nextMarkedParagraph, noRewriteText, opening, paraHash, passageNowIndexes, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
   replaceHints, replacedText, rescanText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
-  shouldFollow, showingWhere, statusLine, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
+  say, shouldFollow, showingWhere, statusLine, TOO_SHORT, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
   waitingProgress, wordDiff, wordText,
   createAllLabel, noComboText, offerDetail, offerLine, passageAsk, passageWait, replaceSetLabel, resumeLabel, runLine, wholeAsk,
 } from "./logic.mjs";
@@ -258,7 +258,7 @@ async function readPassage(ctx, passage) {
   const texts = ps.items.map((p) => wordText(p.text));
   const hashes = await Promise.all(texts.map(paraHash));
   const at = passageNowIndexes(passage, hashes, texts);
-  if (!at) throw new Error(COPY.paragraphsMoved);
+  if (!at) throw new Error(say(COPY.paragraphsMoved));
   return { items: ps.items, at, now: Object.fromEntries(Object.entries(at).map(([pos, i]) => [pos, texts[i]])) };
 }
 
@@ -351,7 +351,7 @@ function remark() {
 async function clearAllMarks(view) {
   await removeMarks([...S.annIds.keys()]);
   await removePhraseMarks();
-  viewMessage(view, "Underlines removed from the document. Choose a tab in the list to show them again.");
+  viewMessage(view, say("Underlines removed from the document. Choose a tab in the list to show them again."));
 }
 
 // ------------------------------------------------------------------ scanning
@@ -398,9 +398,11 @@ async function scan() {
     await markPhrases();
     S.scanCount += 1;
     const when = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    setSummary(statusLine(out.passages.length, S.phrases.length, when));
-    $("scan-note").textContent = scanSummary(out.passages, (Date.now() - began) / 1000, S.scanCount, out.rewrites_on_request)
-      + (S.annotations ? "" : " Underlines need a newer Word; use this list instead.");
+    const short = tooShort();
+    setSummary(statusLine(out.passages.length, S.phrases.length, when, short));
+    $("scan-note").textContent = scanSummary(out.passages, (Date.now() - began) / 1000, S.scanCount, out.rewrites_on_request, short)
+      + (S.annotations ? "" : " Underlines need a newer Word; use this list instead.")
+      + (globalThis.PROVENANCE_PAGE && out.words_scored ? ` ${out.words_scored.toLocaleString()} words checked.` : "");
     $("scan").textContent = "Rescan";
     startPolling();
   } catch (e) {
@@ -413,6 +415,9 @@ async function scan() {
 }
 
 // ------------------------------------------------------------------ list view
+
+/** On the check page a short file is common: say so, rather than let it read as clear. */
+const tooShort = () => !!globalThis.PROVENANCE_PAGE && S.scan?.words_scored === 0;
 
 function renderAll() {
   const out = S.scan;
@@ -433,10 +438,10 @@ function renderAll() {
   const notes = [];
   if (c.tables) notes.push(`<p>${esc(COPY.tables(c.tables))}</p>`);
   const um = out.unmatched || [];
-  if (um.length) notes.push(`<p>${um.length} paragraph${um.length === 1 ? "" : "s"} could not be underlined: ${um.length === 1 ? "its" : "their"} text differs in Word. `
+  if (um.length) notes.push(`<p>${um.length} paragraph${um.length === 1 ? "" : "s"} could not be underlined: ${um.length === 1 ? "its" : "their"} ${say("text differs in Word")}. `
     + um.slice(0, 3).map((u) => `"${esc(u.excerpt)}…"`).join("; ") + "</p>");
   notes.push(`<details class="info-tip"><summary>(i) About passages</summary><p>${esc(ABOUT_PASSAGES)}</p></details>`);
-  notes.push(`<button id="clear-marks">Remove all underlines from the document</button>`);
+  notes.push(`<button id="clear-marks">${say("Remove all underlines from the document")}</button>`);
   $("list-notes").innerHTML = notes.join("");
 }
 
@@ -475,9 +480,9 @@ function renderList() {
       const cls = name === "Clear" ? "clear" : p.group;
       return `<button class="item ${esc(cls)}" data-id="${esc(p.id)}" data-hash="${esc(first?.hash || "")}">
         <span class="meta"><span class="dot ${esc(cls)}" aria-hidden="true"></span>${esc(name)}${p.section ? " · " + esc(p.section) : ""}</span>
-        <span class="excerpt">${first ? `"${esc(opening(first.text, 140))}"` : "(could not be found in Word)"}</span>
+        <span class="excerpt">${first ? `"${esc(opening(first.text, 140))}"` : say("(could not be found in Word)")}</span>
         ${b.text ? `<span class="badge ${esc(b.kind)}">${esc(b.text)}</span>` : ""}</button>`;
-    }).join("") || `<p class="muted">${!S.scan.passages.length ? "Nothing flagged." : S.readyOnly ? "No rewrites are ready yet in this group." : "Nothing in this group."}</p>`;
+    }).join("") || `<p class="muted">${!S.scan.passages.length ? (tooShort() ? TOO_SHORT : "Nothing flagged.") : S.readyOnly ? "No rewrites are ready yet in this group." : "Nothing in this group."}</p>`;
   }
   if (focused) document.querySelector(`#items [data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });  // polling redraws keep focus
 }
@@ -544,7 +549,7 @@ function renderShowing() {
   const i = passage.paragraphs.findIndex((x) => x.hash === para.hash);
   const prev = passage.paragraphs[i - 1], next = passage.paragraphs[i + 1];
   box.className = `showing${S.edited ? " edited" : S.stale ? " stale" : ""}`;
-  box.innerHTML = `<div class="label">Showing in Word</div>
+  box.innerHTML = `<div class="label">${say("Showing in Word")}</div>
     <div class="where">${esc(showingWhere(passage, para.hash))}${para.replaced ? " · replaced" : para.key === false ? "" : " · marked"}</div>
     <blockquote>"${esc(opening(para.text))}"</blockquote>
     ${S.edited ? `<p class="note">${esc(COPY.editedParagraph)}</p><div class="actions">${RESCAN_BUTTON}</div>`
@@ -552,7 +557,7 @@ function renderShowing() {
     <div class="actions">
       ${prev ? `<button data-go="${esc(prev.hash)}">&lt; Previous paragraph</button>` : ""}
       ${next ? `<button data-go="${esc(next.hash)}">Next paragraph &gt;</button>` : ""}
-      <button class="link" data-show>Show it in Word</button></div>`;
+      <button class="link" data-show>${say("Show it in Word")}</button></div>`;
 }
 
 function meterHtml(m) {
@@ -933,7 +938,7 @@ async function replaceSet(source, btn) {
           for (const [p, old] of swapped) p.insertText(old, "Replace");
           await ctx.sync();
         } catch {
-          return new Error(`${head}, and what was already changed could not be put back: use Undo in Word. ${why}`.trim());
+          return new Error(`${head}, and what was already changed could not be put back: ${say("use Undo in Word")}. ${why}`.trim());
         }
         const check = swapped.length ? "Check any bold or italics in the paragraphs it had already changed." : "";
         return new Error([`${head}; the passage is as it was.`, why, check].filter(Boolean).join(" "));
@@ -1200,7 +1205,7 @@ async function swapAlternative(k, i, select = true) {
   S.selfSelect = Date.now();
   await Word.run(async (ctx) => {
     const found = await phraseOccurrence(ctx, hit, k);
-    if (!found) throw new Error("Could not find these words in the document: they changed since the scan. Rescan.");
+    if (!found) throw new Error(say("Could not find these words in the document: they changed since the scan. Rescan."));
     await dropPhraseMarks([k]);  // the underline off first, so Word does not keep a card for words that are gone
     const put = found.range.insertText(alt.text, "Replace");
     if (select) put.select();  // show the change in the document
@@ -1248,10 +1253,10 @@ function renderHintShowing() {
   const where = `${entry?.passage.section ? esc(entry.passage.section) + " · " : ""}the sentence holding the marked words`;
   const box = $("h-showing");
   box.className = `showing${S.stale ? " stale" : ""}`;
-  box.innerHTML = `<div class="label">Showing in Word</div><div class="where">${where}</div>
+  box.innerHTML = `<div class="label">${say("Showing in Word")}</div><div class="where">${where}</div>
     <blockquote>${phraseContext(hit)}</blockquote>
     ${S.stale ? `<p class="note">Your cursor has left these words.</p>` : ""}
-    <div class="actions"><button class="link" data-goto-phrase="${k}">Show it in Word</button></div>`;
+    <div class="actions"><button class="link" data-goto-phrase="${k}">${say("Show it in Word")}</button></div>`;
 }
 
 function renderHint() {
@@ -1284,7 +1289,7 @@ async function useAlternative(k, i, btn) {
     renderHint();
     renderNav();
     renderList();
-    viewMessage("phrase", `✓ Changed to "${alt.text.trim() || alt.text}" (selected in the document).`, "muted", nextHintButton(k));
+    viewMessage("phrase", `✓ Changed to "${alt.text.trim() || alt.text}" ${say("(selected in the document)")}.`, "muted", nextHintButton(k));
     settleFocus("phrase");
     refreshStates().catch(() => {});  // the paragraph's passage changed: its rewrites are graded again
   } catch (e) {
@@ -1333,7 +1338,7 @@ function pollVersions(k, job) {
       <summary>Version ${i + 1} · ${esc(contextLabel(v))}</summary>
       <div class="body"><div class="text">${esc(v.text)}</div>
         <div class="actions"><button class="primary" data-ctx="${i}" data-job="${esc(job)}">Use this version</button>
-          <button class="link" data-goto-sentence="${k}">Show the sentence in Word</button></div>
+          <button class="link" data-goto-sentence="${k}">${say("Show the sentence in Word")}</button></div>
         <div class="caveat">Written by ${esc(r.rewriter)}; recorded in the review log if used.</div></div></details>`).join("");
   };
   tick();
@@ -1409,7 +1414,7 @@ function openDashes() {
   showView("dashes");
   $("d-card").innerHTML = `<p>${esc(COPY.dashSummary(ks.length))}</p>
     <details><summary>Show the ${ks.length} change${ks.length === 1 ? "" : "s"}</summary>
-      ${ks.map((k) => `<p><button class="link" data-goto-phrase="${k}" title="Show it in Word">${dashPreview(k)}</button></p>`).join("")}</details>
+      ${ks.map((k) => `<p><button class="link" data-goto-phrase="${k}" title="${say("Show it in Word")}">${dashPreview(k)}</button></p>`).join("")}</details>
     <div class="actions"><button class="primary" id="dashes-go">Change all ${ks.length}</button><button data-back>Cancel</button></div>`;
 }
 
@@ -1424,7 +1429,7 @@ async function fixAllDashes(btn) {
   done();
   btn.disabled = true;
   renderAll();
-  viewMessage("dashes", COPY.dashDone(changed, missed.length), missed.length ? "warning" : "muted");
+  viewMessage("dashes", say(COPY.dashDone(changed, missed.length)), missed.length ? "warning" : "muted");
 }
 
 // ------------------------------------------------------------------ background refresh
@@ -1557,7 +1562,7 @@ function renderSettingsForm() {
         `<label><input type="radio" name="sensitivity" value="${v}"${S.sensitivity === v ? " checked" : ""}> ${t}</label>`).join("")}
       <p class="muted">Takes effect on the next scan.</p></fieldset>
     <label class="check"><input id="include-undated" type="checkbox"${s.include_undated ? " checked" : ""}> Also use my undated long documents as style examples</label>
-    <p><button id="clear-marks-settings">Remove all underlines from the document</button></p>
+    <p><button id="clear-marks-settings">${say("Remove all underlines from the document")}</button></p>
     <p class="muted" id="usage"></p>`;
 }
 

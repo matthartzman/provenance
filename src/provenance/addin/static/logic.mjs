@@ -1,5 +1,24 @@
 // Pure helpers for the task pane (no Office.js here, so node --test can check them).
 
+// The same pane runs on the check page, over a Markdown file: there, what it says about Word is said about the page.
+const PAGE_WORDING = [
+  [/\b([Uu])se Undo in Word\b/g, "$1se Undo last change"],
+  [/\bShowing in Word\b/g, "Showing on the page"],
+  [/\bclose Word\b/g, "close this page"],
+  [/\breopen the document\b/g, "open the file again"],
+  [/\bin Word\b/g, "on the page"],
+  [/\b([Tt]he|[Tt]his)( whole)? document\b/g, "$1$2 file"],
+  [/\bWord's\b/g, "the page's"],
+  [/\bWord\b/g, "the page"],
+];
+
+/** ``text`` as the pane should say it where it is running. */
+export function say(text, page = !!globalThis.PROVENANCE_PAGE) {
+  return page ? PAGE_WORDING.reduce((t, [from, to]) => t.replace(from, to), String(text)) : text;
+}
+
+export const TOO_SHORT = "Too short to check: a page needs about 150 words of text.";
+
 export function wordText(text) {
   // Word reports soft line breaks as \v and may include \r; the service reads them as line breaks.
   return String(text ?? "").replace(/\r\n?|\v/g, "\n");
@@ -206,18 +225,18 @@ export function scanStep(sp, est, sentFor = 0, first = true) {
   const of = first ? 3 : 2;
   const step1 = `Scanning – Step 1 of ${of}`, step2 = `Analyzing – Step 2 of ${of}`, step3 = first ? "Loading – Step 3 of 3" : step2;
   const phase = sp?.phase;
-  if (phase === "reading") return { head: step1, detail: `reading the document · ${clockText(sp.elapsed)} elapsed` };
+  if (phase === "reading") return { head: step1, detail: say(`reading the document · ${clockText(sp.elapsed)} elapsed`) };
   if (phase === "scoring") return { head: step1, detail: `${sp.done} of ${sp.total} stretches · ${est.percent}% · ${clockText(sp.elapsed)} elapsed · ${leftText(est.remaining)}` };
   if (phase === "pinpointing") return { head: step2, detail: `finding which paragraphs drive each flag: ${sp.done} of ${sp.total} · ${est.percent}% · ${clockText(sp.elapsed)} elapsed · ${leftText(est.remaining)}` };
   if (phase === "finishing") return { head: step3, detail: `loading your style examples (first scan only) · ${clockText(sp.elapsed)} elapsed` };
-  if (phase === "marking") return { head: step3, detail: "underlining the findings in Word" };
-  return { head: step1, detail: `sending the document to the service on this PC · ${clockText(sentFor)}` };
+  if (phase === "marking") return { head: step3, detail: say("underlining the findings in Word") };
+  return { head: step1, detail: say(`sending the document to the service on this PC · ${clockText(sentFor)}`) };
 }
 
 // After a scan: how long it took, which scan this is, and how passages relate to the paragraphs that get rewrites.
-export function scanSummary(passages, seconds, count, onRequest = false) {
+export function scanSummary(passages, seconds, count, onRequest = false, short = false) {
   const lead = `Scan ${count} took ${clockText(seconds)}`;
-  if (!passages.length) return `${lead}: nothing flagged.`;
+  if (!passages.length) return short ? `${lead}. ${TOO_SHORT}` : `${lead}: nothing flagged.`;
   const marked = passages.filter((p) => p.group === "strong" || p.group === "mild")
     .reduce((n, p) => n + p.paragraphs.filter((x) => x.key !== false).length, 0);
   const flagged = `${passages.length} passage${passages.length === 1 ? "" : "s"} flagged`;
@@ -700,9 +719,9 @@ export function editedVersionOf(was, now) {
 }
 
 /** The one line pinned at the top of the list after a scan. */
-export function statusLine(passages, hints, when) {
+export function statusLine(passages, hints, when, short = false) {
   const bits = [];
   if (passages) bits.push(`${passages} passage${passages === 1 ? "" : "s"}`);
   if (hints) bits.push(`${hints} phrase hint${hints === 1 ? "" : "s"}`);
-  return `${bits.length ? bits.join(" · ") : "Nothing flagged"} · scanned ${when}`;
+  return `${bits.length ? bits.join(" · ") : short ? TOO_SHORT : "Nothing flagged"} · scanned ${when}`;
 }

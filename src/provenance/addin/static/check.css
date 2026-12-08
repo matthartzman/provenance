@@ -1,0 +1,29 @@
+/* The check page: the file on the left, the pane (unchanged) in a 360px column on the right. The window still scrolls
+   the pane, so the pane's own scrolling behaves as in Word. Rules start at body.check so taskpane.css cannot undo them. */
+body.check { width: 360px; margin: 0 0 0 auto; border-left: 1px solid var(--line); min-height: 100vh; }
+body.check #page { position: fixed; top: 0; bottom: 0; left: 0; right: 360px; overflow: auto; padding: 0 28px 60px; font-size: 15px; line-height: 1.55; }
+body.check #file-bar { position: sticky; top: 0; z-index: 4; background: var(--bg); border-bottom: 1px solid var(--line); padding: 10px 0 8px;
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 13px; }
+body.check #file-bar .muted { margin: 0 auto 0 0; }
+body.check #file-msg { flex-basis: 100%; margin: 0; }
+body.check #file-msg:empty { display: none; }
+body.check #file { max-width: 46em; margin: 14px auto 0; }
+body.check .block { margin: 0 0 12px; padding: 2px 8px; border-left: 3px solid transparent; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
+body.check .block.selected { border-left-color: var(--accent); background: var(--accent-soft); }
+body.check .block.heading { font-weight: 600; font-size: 17px; margin-top: 18px; }
+body.check .block.item { display: list-item; margin-left: 22px; list-style: disc; margin-bottom: 4px; }
+body.check .block.quote { font-style: italic; border-left-color: var(--line); }
+body.check .block.unchecked { color: var(--muted); }
+body.check .block.other { font-family: Consolas, monospace; font-size: 12px; cursor: default; }
+body.check .field { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+body.check .link { color: var(--accent); text-decoration: underline; }
+body.check mark { background: none; color: inherit; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; cursor: pointer; }
+body.check mark.red { text-decoration-color: var(--strong); }
+body.check mark.berry { text-decoration-color: var(--mild); }
+body.check mark.lavender { text-decoration-color: var(--weak); }
+body.check mark.blue { text-decoration-color: var(--phrase); text-decoration-style: dotted; text-underline-offset: 6px; }
+body.check mark:hover { background: var(--hover); }
+@media (max-width: 720px) {
+  body.check { width: auto; margin: 0; border-left: 0; padding-top: 45vh; }
+  body.check #page { right: 0; bottom: auto; height: 45vh; border-bottom: 1px solid var(--line); background: var(--bg); z-index: 6; }
+}
