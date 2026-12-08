@@ -654,3 +654,14 @@ def test_a_run_says_about_how_long_is_left(tmp_path):
     q._take()
     clock[0] = 40
     assert (q.run_status()["left"], q.run_status()["elapsed"]) == (260, 40)
+
+
+def test_prompts_name_the_words_a_page_needs_kept():
+    from provenance.addin.rewrite import rewrite_prompt, whole_prompt
+
+    assert "Keep these words" not in rewrite_prompt("One two.", []) + whole_prompt(["One.", "Two."], [])
+    line = 'Keep these words exactly as they are, once each: "price list"; "never".'
+    assert line in rewrite_prompt("One two.", [], ["price list", "never"])
+    assert line in whole_prompt(["One.", "Two."], [], ["price list", "never"])
+    with_keep = rewrite_prompt("One two.", ["an excerpt"], ["price list"])
+    assert with_keep.replace('Keep these words exactly as they are, once each: "price list".\n\n', "") == rewrite_prompt("One two.", ["an excerpt"])

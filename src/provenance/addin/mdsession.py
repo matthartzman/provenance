@@ -13,9 +13,11 @@ from typing import Optional
 from .core import para_hash
 from .mdblock import Refused
 from .mdfile import YAML_SUFFIXES, MarkdownFile
+from .mdinline import Inline, place_spans
 
 SUFFIXES = (".md", ".markdown", *YAML_SUFFIXES)
 NOTHING_TO_UNDO = "There is nothing to undo."
+HAND_EDIT = "is for a paragraph holding inline HTML, an image or a footnote, which you edit yourself"
 CHANGED_ELSEWHERE = "The file was changed elsewhere since that change, so nothing was undone. Your editor's Undo may still reach it."
 
 
@@ -97,3 +99,35 @@ class Sessions:
             file.save(before)
             del stack[-taken:]
         return undone
+
+    # ------------------------------------------------------------ what a rewrite of a page's paragraph must keep
+
+    def _holding(self, text: str):
+        """(file, place, block) of the open page paragraph reading ``text``, or None."""
+        want = para_hash(text)
+        for file in list(self.files.values()):
+            for index, block in enumerate(file.listed()):
+                if para_hash(block.text) == want:
+                    return file, index, block
+        return None
+
+    def keep_words(self, text: str) -> list[str]:
+        found = self._holding(text)
+        return [found[2].text[s.start:s.end] for s in found[2].spans] if found else []
+
+    def set_aside(self, original: str, candidate: str) -> Optional[str]:
+        """Why this rewrite could not be written back into the page it came from, or None."""
+        found = self._holding(original)
+        if not found:
+            return None
+        file, index, block = found
+        if block.locked:
+            return HAND_EDIT
+        if place_spans(Inline(block.text, block.spans, ""), candidate) is None:
+            lost = ", ".join(f'"{w}"' for w in self.keep_words(original))
+            return f"changed the words that carry a link or formatting ({lost})"
+        try:
+            file.changed(index, candidate)
+        except Refused:
+            return "cannot be written back into the file without changing its formatting"
+        return None

@@ -1,5 +1,7 @@
 """The two things the service asks of Windows during Create rewrites for all: stay awake, and tell the author."""
 
+import pytest
+
 from provenance.addin.notify import keep_awake, notify, run_end_message
 
 
@@ -58,3 +60,9 @@ def test_the_end_of_a_run_names_the_document_and_the_count():
     reason = "The program that writes rewrites on this PC isn't running: start it, then press Try again."
     assert run_end_message("paused", 37, 212, "d.docx", reason) == (
         "Provenance", f"Rewriting stopped after 37 of 212 paragraphs: {reason}")
+
+
+@pytest.mark.parametrize("name", ["about.md", "about.markdown", "services.yaml", "services.YML"])
+def test_the_end_of_a_run_on_a_page_says_how_to_open_it_again(name):
+    assert run_end_message("done", 3, 3, f"C:\\site\\{name}", "")[1] == (
+        f"Rewrites are ready for {name} (3 paragraphs). Open it again with Provenance check and press Scan.")

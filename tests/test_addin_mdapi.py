@@ -3,14 +3,20 @@
 Every page here is made up.
 """
 
+import threading
 import urllib.request
 
 import pytest
 
-from provenance.addin.core import para_hash
+from provenance.addin.api import Api
+from provenance.addin.core import Engine, para_hash
 from provenance.addin.ledger import ledger_path, record_undo
+from provenance.addin.rewrite import RewriteQueue
 from provenance.remediate import disclosure_markdown, load_ledger
+from provenance.signals.lexicon import load_lexicon
+from test_addin_core import Cal, TABLE
 from test_addin_api import call, service  # noqa: F401  (service is a fixture)
+from test_remediate import FakeScorer
 
 ONE = ("The shop on the corner opens at nine each weekday and closes when the last loaf is sold, which in summer can be "
        "early in the afternoon. Orders placed the day before are held behind the counter with a name on the bag, and "
@@ -222,3 +228,142 @@ def test_another_file_asks_the_launcher(service):
     asked = []
     api.picker = lambda: asked.append(True)
     assert call(base + "/md/pick", {})[0] == 204 and asked == [True]
+
+
+# ---------------------------------------------------------------- rewrites keep the page's links and formatting
+
+
+LINKED = ("Ask for our [price list](/prices) at the counter, or read it by the door, where it has been changed monthly "
+          "since 2019 and never in between.")
+
+
+def _api(tmp_path, reply="Short rewrite."):
+    eng = Engine(Cal(TABLE), FakeScorer(), load_lexicon(), home=tmp_path)
+    prompts = []
+
+    def factory(temperature):
+        def complete(prompt):
+            prompts.append(prompt)
+            return reply
+        return complete
+
+    queue = RewriteQueue(eng, factory, [], tmp_path / "cache", "fake-model")
+    return Api(eng, queue, home=tmp_path, samples=[]), queue, prompts
+
+
+def _linked_page(tmp_path):
+    path = tmp_path / "prices.md"
+    path.write_text(f"{LINKED}\n\nCall <span>now</span> and ask for the baker on duty.\n", encoding="utf-8")
+    return path
+
+
+def test_a_rewrite_that_loses_linked_words_is_set_aside(tmp_path):
+    api, queue, _ = _api(tmp_path)
+    api.sessions.open(_linked_page(tmp_path))
+    text = LINKED.replace("[price list](/prices)", "price list")
+    dropped = "Ask for our prices at the counter, or read them by the door, changed monthly since 2019 and never in between."
+    kept = "The price list is at the counter and by the door, changed monthly since 2019 and never in between."
+    assert queue.vet(text, dropped, None) == 'changed the words that carry a link or formatting ("price list")'
+    assert queue.vet(text, kept, None) is None
+
+
+def test_the_usual_reasons_still_come_first(tmp_path):
+    api, queue, _ = _api(tmp_path)
+    api.sessions.open(_linked_page(tmp_path))
+    text = LINKED.replace("[price list](/prices)", "price list")
+    why = queue.vet(text, "Ask at the counter.", None)
+    assert why and "2019" in why and "link or formatting" not in why
+
+
+def test_a_paragraph_with_html_is_left_to_the_author(tmp_path):
+    api, queue, _ = _api(tmp_path)
+    page = _linked_page(tmp_path)
+    api.sessions.open(page)
+    text = api.sessions.by_path(str(page)).paragraphs()[1]
+    assert queue.vet(text, "Ring and ask for the baker on duty now.", None) == (
+        "is for a paragraph holding inline HTML, an image or a footnote, which you edit yourself")
+
+
+def test_text_from_a_word_document_is_not_affected(tmp_path):
+    api, queue, _ = _api(tmp_path)
+    assert queue.vet("A plain sentence here.", "Here is a sentence.", None) is None and queue.keep_words("A plain sentence.") == []
+
+
+def test_the_rewriter_is_told_which_words_to_keep(tmp_path):
+    api, queue, prompts = _api(tmp_path)
+    page = _linked_page(tmp_path)
+    api.sessions.open(page)
+    status, out = api.handle("POST", "/scan", {}, {"doc_path": str(page), "sensitivity": "balanced"})
+    assert status == 200
+    queue._candidates({"hash": "h", "paragraph": api.sessions.by_path(str(page)).paragraphs()[0]})
+    assert 'Keep these words exactly as they are, once each: "price list".' in prompts[0]
+    queue._write_passage({"hash": "P-x", "paras": [{"text": t} for t in api.sessions.by_path(str(page)).paragraphs()]})
+    assert '"price list"' in prompts[-1]
+
+
+def _scanned_with_a_rewrite(service, tmp_path):
+    """A scan of a page whose first flagged paragraph has one qualifying rewrite, in a paragraph with a link."""
+    base, api, eng, queue, home = service
+    path = tmp_path / "long.md"
+    path.write_text(f"{ONE} See the [rye notes](/rye).\n\n{TWO}\n\n{THREE}\n", encoding="utf-8")
+    doc = _open(service, path)
+    eng.passage_both = lambda texts: (0.10, -3.0) if "Short rewrite." in texts else (0.99, 5.0)
+    status, out = _scan(service, doc)
+    p = out["passages"][0]
+    queue.run_pending()
+    return base, out, p, ledger_path(str(api.sessions.get(doc).path), home)
+
+
+def _events(path):
+    led = load_ledger(path)
+    return [h["event"] for f in led["flags"] + led.get("uncertain", []) for h in f.get("history", [])] + led.get("edits", [])
+
+
+def test_replace_is_refused_before_it_is_recorded(service, tmp_path):
+    base, out, p, log = _scanned_with_a_rewrite(service, tmp_path)
+    para = p["paragraphs"][0]
+    status, got = call(base + "/replace", {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": para["hash"],
+                                           "current_text": para["text"], "rewrite_index": 0})
+    assert status == 409 and "rye notes" in got["error"] and "replaced" not in _events(log)
+
+
+def test_replace_set_is_refused_before_word_is_asked(service, tmp_path):
+    base, out, p, log = _scanned_with_a_rewrite(service, tmp_path)
+    api = service[1]
+    first = p["paragraphs"][0]
+    offer = {"paragraphs": [{"pos": first["pos"], "hash": first["hash"], "text": "Short rewrite."}]}
+    api._offers = lambda *a: {"combo": offer, "whole": None}
+    status, got = call(base + "/replace-set", {"scan_id": out["scan_id"], "passage_id": p["id"], "expect": [first["hash"]],
+                                               "passage_now": {str(first["pos"]): first["text"]}})
+    assert status == 409 and "rye notes" in got["error"] and not api.sets
+
+
+def test_a_sentence_swap_is_refused_before_it_is_recorded(service, tmp_path):
+    base, out, p, log = _scanned_with_a_rewrite(service, tmp_path)
+    api = service[1]
+    first = p["paragraphs"][0]
+    api.jobs["j"] = {"state": "ready", "hash": first["hash"], "word_index": first["word_index"],
+                     "versions": [{"text": "Short rewrite.", "paragraph": "Short rewrite."}]}
+    status, got = call(base + "/phrase-replace", {"scan_id": out["scan_id"], "job": "j", "index": 0, "current_text": first["text"]})
+    assert status == 409 and "rye notes" in got["error"] and not load_ledger(log).get("edits")
+
+
+def test_a_change_made_elsewhere_waits_for_a_write_in_progress(tmp_path):
+    from provenance.addin.mdfile import MarkdownFile
+
+    page = tmp_path / "a.md"
+    page.write_text("First words here.\n", encoding="utf-8")
+    file = MarkdownFile(page)
+    seen = []
+    real = file._only_changed
+
+    def meanwhile(*a):
+        other = threading.Thread(target=file.reload)
+        other.start()
+        other.join(0.3)
+        seen.append(other.is_alive())  # still waiting: it cannot swap the file's text under this write
+        return real(*a)
+
+    file._only_changed = meanwhile
+    file.write(0, "First words here.", "Second words here.")
+    assert seen == [True]

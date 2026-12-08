@@ -63,4 +63,7 @@ def run_end_message(state: str, done: int, total: int, doc: str, reason: str) ->
     if state == "paused":
         return "Provenance", f"Rewriting stopped after {done} of {total} paragraphs: {reason}"
     count = f"{total} paragraph{'' if total == 1 else 's'}"
-    return "Provenance", f"Rewrites are ready for {_file_name(doc)} ({count}). Reopen it and press Scan."
+    name = _file_name(doc)
+    page = name.lower().endswith((".md", ".markdown", ".yaml", ".yml"))  # opened with Provenance check, not Word
+    again = "Open it again with Provenance check" if page else "Reopen it"
+    return "Provenance", f"Rewrites are ready for {name} ({count}). {again} and press Scan."
