@@ -122,6 +122,7 @@ class Api:
             ("GET", "/scan-progress"): lambda q: (200, self.engine.scan_progress()),
             ("POST", "/prioritise"): self.prioritise,
             ("POST", "/replace"): self.replace,
+            ("POST", "/rescan-passage"): self.rescan_passage,
             ("POST", "/decide"): self.decide,
             ("POST", "/phrase-swap"): self.phrase_swap,
             ("POST", "/phrase-suggest"): self.phrase_suggest,
@@ -175,13 +176,7 @@ class Api:
             elif self.samples:
                 self.queue.excerpts = pick_excerpts(self.samples, "\n".join(paragraphs), include_undated=self.settings["include_undated"])
             self.queue.enqueue(list(stored["passages"].values()), cutoff=self.engine.threshold(sensitivity))
-        out["phrases"] = [
-            {**hit, "word_index": i, "hash": para_hash(text),
-             "alternatives": options_for(text[hit["start"]: hit["start"] + hit["length"]], hit["phrase"], self.alts, self.alt_grades,
-                                         paragraph=text, start=hit["start"])}
-            for i, text in enumerate(paragraphs)
-            for hit in find_phrases(text, self.patterns, self.phrases)
-        ]
+        out["phrases"] = [hit for i, text in enumerate(paragraphs) for hit in self._hints(text, word_index=i)]
         out["phrases_ready"] = bool(self.phrases)
         out["rewrites_on_request"] = self.queue.on_request_only  # Claude: nothing is written (or sent) until asked
         out["suggestions"] = self.queue.counts()
@@ -190,6 +185,13 @@ class Api:
         flag = self.engine.threshold(sensitivity)
         out["thresholds"] = {"strong": self.engine.threshold("strict"), "flag": flag, "weak": 0.5 * flag}  # where the groups are cut, for the meter
         return 200, out
+
+    def _hints(self, text: str, **place) -> list[dict]:
+        """The stock phrases marked in one paragraph, each with its listed options; ``place`` says where the paragraph is."""
+        return [{**hit, **place, "hash": para_hash(text),
+                 "alternatives": options_for(text[hit["start"]: hit["start"] + hit["length"]], hit["phrase"], self.alts, self.alt_grades,
+                                             paragraph=text, start=hit["start"])}
+                for hit in find_phrases(text, self.patterns, self.phrases)]
 
     def _passage_for(self, stored: dict, h: str):
         for p in stored["passages"].values():
@@ -228,8 +230,9 @@ class Api:
         """Another paragraph of this passage was replaced since its rewrites were graded: grade them against it now
         (once: the job then holds the passage's new texts)."""
         job = self.queue.jobs.get(para["hash"])
-        if job and job["state"] == "ready" and job["rewrites"] and job["texts"] != p["texts"]:
-            self.queue.regrade(para["hash"], p["texts"], para["pos"], p["score"], self.engine.threshold(stored["sensitivity"]))
+        cutoff = self.engine.threshold(stored["sensitivity"])
+        if job and job["state"] == "ready" and job["rewrites"] and (job["texts"] != p["texts"] or job["cutoff"] != cutoff):
+            self.queue.regrade(para["hash"], p["texts"], para["pos"], p["score"], cutoff)
 
     def progress(self, q: dict):
         return 200, {**self.queue.counts(), **self.queue.timing(), "rewriter": self.queue.rewriter}
@@ -323,6 +326,44 @@ class Api:
         score = round(score, 3)
         group = "strong" if score > self.engine.threshold("strict") else "mild" if score > cutoff else "weak" if score >= 0.5 * cutoff else None
         return texts, score, group, progress
+
+    def rescan_passage(self, body: dict):
+        """One passage scored again as Word has it now: its group and which paragraphs drive it. Rewrites of unchanged
+        paragraphs are kept (and graded again); changed paragraphs are queued as on a scan. The passage keeps its
+        boundaries, and nothing goes in the review log: the author's own edits are not replacements."""
+        stored = self.engine.scans.get(body.get("scan_id", ""))
+        if stored is None:
+            return EXPIRED
+        p = stored["passages"].get(body.get("passage_id", ""))
+        if p is None:
+            return 404, {"error": "That passage is not in this scan; Rescan."}
+        now = self._now_texts(p, body.get("passage_now"))
+        texts, score, group, progress = self._rescore(stored, p, now, {})
+        words = stored.get("word_paragraphs") or []
+        old_hashes = []
+        with self.lock:
+            p["texts"], p["score"], p["group"], p["progress"] = texts, score, group or "cleared", progress
+            p["reasons"], p["tip"] = [], ""  # they described the text as it was
+            ratio = self.engine.cal.ratio_for(score) if hasattr(self.engine.cal, "ratio_for") else None
+            p["ratio"], p["ratio_floored"] = (ratio[0], ratio[1]) if ratio else (None, False)
+            for para in p["paragraphs"]:
+                old_hashes.append(para["hash"])
+                text = texts[para["pos"]]
+                if para_hash(text) != para["hash"]:
+                    para.update(text=text, hash=para_hash(text), replaced=False)
+                    if 0 <= para["word_index"] < len(words):
+                        words[para["word_index"]] = text  # phrase suggestions work on these
+        self.engine.pinpoint_one(p, stored["sensitivity"])
+        self.queue.enqueue([p], cutoff=self.engine.threshold(stored["sensitivity"]), only_new=True)
+        return 200, {
+            "passage": {
+                **{k: p[k] for k in ("id", "group", "score", "ratio", "ratio_floored", "progress", "spread", "reasons", "tip")},
+                "paragraphs": [{"old_hash": old, "hash": x["hash"], "text": x["text"], "pos": x["pos"], "key": x["key"],
+                                "drop": x["drop"], "toward": x["toward"], "replaced": bool(x.get("replaced"))}
+                               for old, x in zip(old_hashes, p["paragraphs"])],
+            },
+            "phrases": [hit for x in p["paragraphs"] for hit in self._hints(x["text"], pos=x["pos"])],
+        }
 
     # ------------------------------------------------------------ in-context suggestions for a phrase hint
 

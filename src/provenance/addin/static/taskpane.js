@@ -4,7 +4,7 @@ import {
   CARD_TITLE, COPY, GROUP_TITLE, MAX_UPLOAD_BYTES, REWRITER_CARDS, alternativeLine, badgeFor, cardKey, colourFor, contextLabel,
   contextWaitText, decisionText, detailsRows, editedVersionOf, groupCounts, isDarkColour, joinSlices, meterModel, moveHash, nearestIndex,
   navList, canStep, cursorAction, patchState, listFilter, nextMarkedParagraph, noRewriteText, opening, paraHash, passageNowIndexes, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
-  replacedText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
+  replaceHints, replacedText, rescanText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
   shouldFollow, showingWhere, statusLine, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
   waitingProgress, wordDiff, wordText,
 } from "./logic.mjs";
@@ -70,6 +70,7 @@ async function api(path, body) {
   if (!res.ok) {
     const err = new Error(res.status === 410 ? COPY.expired : data.error || `The service answered ${res.status}.`);
     err.status = res.status;
+    err.data = data;
     throw err;
   }
   return data;
@@ -515,6 +516,8 @@ async function openPassage(hash, { select = false } = {}) {
   }
 }
 
+const RESCAN_BUTTON = `<button data-rescan>Scan this passage again</button>`;
+
 function renderShowing() {
   const entry = S.byHash.get(S.current);
   const box = $("p-showing");
@@ -526,7 +529,8 @@ function renderShowing() {
   box.innerHTML = `<div class="label">Showing in Word</div>
     <div class="where">${esc(showingWhere(passage, para.hash))}${para.replaced ? " · replaced" : para.key === false ? "" : " · marked"}</div>
     <blockquote>"${esc(opening(para.text))}"</blockquote>
-    ${S.edited ? `<p class="note">${esc(COPY.editedParagraph)}</p>` : S.stale ? `<p class="note">${esc(COPY.leftParagraph)}</p>` : ""}
+    ${S.edited ? `<p class="note">${esc(COPY.editedParagraph)}</p><div class="actions">${RESCAN_BUTTON}</div>`
+      : S.stale ? `<p class="note">${esc(COPY.leftParagraph)}</p>` : ""}
     <div class="actions">
       ${prev ? `<button data-go="${esc(prev.hash)}">&lt; Previous paragraph</button>` : ""}
       ${next ? `<button data-go="${esc(next.hash)}">Next paragraph &gt;</button>` : ""}
@@ -705,7 +709,7 @@ async function replace(hash, index, btn) {
     });
   } catch (e) {
     done();
-    viewMessage("passage", plainError(e), "error");
+    viewMessage("passage", plainError(e), "error", e.data?.rescan_passage ? `<div class="next-step">${RESCAN_BUTTON}</div>` : "");
     return;
   }
   done();
@@ -728,6 +732,52 @@ async function replace(hash, index, btn) {
   viewMessage("passage", replacedText(res), "muted", nextStepButton(entry.passage, res.new_hash));
   settleFocus("passage");
   refreshStates().catch(() => {});  // the other paragraphs' rewrites were graded again against the new text
+}
+
+/** The open passage only, read from Word as it is now and scored again: seconds, not a whole scan. */
+async function rescanPassage(btn) {
+  const entry = S.byHash.get(S.current);
+  if (!entry || !S.scan) return;
+  const { passage, para } = entry;
+  const pos = para.pos;
+  const done = busy("passage", btn, "Scanning…");
+  viewMessage("passage", "Scanning this passage again…", "waiting");
+  try {
+    const { now } = await Word.run((ctx) => readPassage(ctx, passage));
+    const res = await api("/rescan-passage", { scan_id: S.scan.scan_id, passage_id: passage.id, passage_now: now });
+    const old = passage.paragraphs.map((x) => x.hash);
+    await removeMarks(old);
+    await removePhraseMarks();
+    const { paragraphs, ...figures } = res.passage;
+    Object.assign(passage, figures);
+    const byOld = new Map(paragraphs.map((x) => [x.old_hash, x]));
+    for (const h of old) { S.byHash.delete(h); S.sugg.delete(h); }
+    for (const x of passage.paragraphs) {
+      const { old_hash: was, ...next } = byOld.get(x.hash);
+      Object.assign(x, next);
+      if (S.dismissed.delete(was) && x.hash === was) S.dismissed.add(was);  // an edited paragraph is no longer dismissed
+      S.byHash.set(x.hash, { passage, para: x });
+    }
+    for (const x of passage.paragraphs) S.paragraphs[x.word_index] = x.text;
+    const at = new Map(passage.paragraphs.map((x) => [x.pos, x.word_index]));
+    replaceHints(S, new Set(at.values()), res.phrases.map((h) => ({ ...h, word_index: at.get(h.pos) })));
+    S.current = (passage.paragraphs.find((x) => x.pos === pos) || passage.paragraphs[0]).hash;
+    S.edited = S.stale = false;
+    S.statesKey = "";
+    await mark(passage.paragraphs.map((x) => x.hash));
+    await markPhrases();
+    done();
+    renderAll();
+    renderNav();
+    renderPassage();
+    viewMessage("passage", rescanText(meterModel(passage, S.thresholds).label.split(":")[0]));
+    settleFocus("passage");
+    startPolling();
+    await refreshSuggestion(S.current, true);
+  } catch (e) {
+    done();
+    viewMessage("passage", plainError(e), "error");
+  }
 }
 
 async function decide(hash, decision, btn) {
@@ -1328,6 +1378,7 @@ function onPassageClick(ev) {
   const t = ev.target.closest("button");
   if (!t || t.disabled) return;
   if (t.dataset.replace !== undefined) return replace(S.current, Number(t.dataset.replace), t);
+  if (t.dataset.rescan !== undefined) return rescanPassage(t);
   if (t.dataset.compare !== undefined) {
     const i = Number(t.dataset.compare), r = S.sugg.get(S.current)?.rewrites?.[i], box = $(`rw-text-${i}`);
     if (!r || !box) return;

@@ -350,6 +350,22 @@ export function moveHash(S, old, neu, text) {
   return entry;
 }
 
+export const rescanText = (zone) => `Scanned this passage again: it is now ${zone}.`;
+
+/** A passage scanned again: the hints in its paragraphs (``indexes``, Word paragraph numbers) give way to ``hits``, in
+ * page order; the other hints keep their dismissals, their done marks and their versions jobs. */
+export function replaceHints(S, indexes, hits) {
+  const kept = S.phrases.map((h, k) => ({ h, k })).filter(({ h }) => !indexes.has(h.word_index));
+  const all = [...kept, ...hits.map((h) => ({ h, k: null }))]
+    .sort((a, b) => (a.h.word_index - b.h.word_index) || (a.h.start - b.h.start));
+  const to = new Map(all.map(({ k }, i) => [k, i]).filter(([k]) => k !== null));
+  for (const name of ["phraseDismissed", "phraseDone"]) {
+    S[name] = new Set([...S[name]].filter((k) => to.has(k)).map((k) => to.get(k)));
+  }
+  S.contextJobs = new Map([...S.contextJobs].filter(([k]) => to.has(k)).map(([k, v]) => [to.get(k), v]));
+  S.phrases = all.map(({ h }) => h);
+}
+
 // ------------------------------------------------------------------ page order and navigation
 
 const firstIndex = (p) => {
@@ -575,7 +591,7 @@ export const COPY = {
   phrasesNotReady: "Phrase hints need your own writing samples and the AI samples; they appear once the service has loaded them.",
   expired: "The service restarted, so this scan expired; press Rescan.",
   leftParagraph: "Your cursor has left this paragraph.",
-  editedParagraph: "You've changed this paragraph since the scan; these rewrites are for the old text. Rescan to check it.",
+  editedParagraph: "You've changed this paragraph since the scan; these rewrites are for the old text.",
   saveFirst: "Save the document first: Keep and Replace are recorded against the file.",
   phraseHint: "A hint, not a finding: people use these too. Keep it if it is how you write; otherwise say it your own way.",
   tables: (n) => `${n} passage${n === 1 ? " in tables was not checked closely and is" : "s in tables were not checked closely and are"} not underlined.`,
