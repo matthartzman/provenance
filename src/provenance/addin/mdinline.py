@@ -268,15 +268,17 @@ def _guard_line_start(source: str) -> str:
     return "\\" + source if _BLOCK_START.match(source) else source
 
 
-def render_inline(text: str, spans: list[Span]) -> Optional[str]:
+def render_inline(text: str, spans: list[Span], escaping: bool = True) -> Optional[str]:
     """``text`` as Markdown with ``spans`` on it, or None if it cannot be written so that it reads back exactly.
-    Characters are escaped only where they would otherwise turn into formatting."""
+    Characters are escaped only where they would otherwise turn into formatting; without ``escaping``, never."""
     wanted = Counter((s.kind, s.start, s.end) for s in spans)
-    for escape in (lambda t: t, lambda t: re.sub(r"([\\`*_\[\]])", r"\\\1", t), lambda t: re.sub(r"([\\`*_\[\]~])", r"\\\1", t)):
+    escapes = (lambda t: t, lambda t: re.sub(r"([\\`*_\[\]])", r"\\\1", t), lambda t: re.sub(r"([\\`*_\[\]~])", r"\\\1", t))
+    for escape in escapes if escaping else escapes[:1]:
         out = _assemble(text, spans, escape)
         if out is None:
             return None
-        out = _guard_line_start(out)
+        if escaping:
+            out = _guard_line_start(out)
         back = parse_inline(out)
         if back.text == text and not back.locked and Counter((s.kind, s.start, s.end) for s in back.spans) == wanted:
             return out
