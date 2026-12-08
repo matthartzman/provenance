@@ -52,6 +52,8 @@ STALE = "This paragraph changed since the scan; Rescan."
 CHANGED_AROUND = ("Your edits elsewhere in this passage changed what this rewrite does: it no longer lowers the score. "
                   "Scan this passage again for rewrites of it as it is now.")
 OFFER_CHANGED = "This offer changed since it was shown; look at it again."
+SWITCHED_TO_CLAUDE = {"error": "Rewrites were switched to Claude since this was shown, so nothing was sent. Look at the button again.",
+                      "rewriter_changed": True}
 NOTHING_TO_RECORD = "Nothing to record; Scan again."
 NO_GAIN_WHOLE = "Rewriting the whole passage did not lower the passage's score enough, so none is shown."
 KEEP_OFFERS = 500  # worked-out passage offers kept, by the text and drafts they were worked out from
@@ -378,9 +380,14 @@ class Api:
         return len(p["paragraphs"]) >= 2 and self._open(p)
 
     @staticmethod
-    def _members(p: dict, dismissed: frozenset) -> list[dict]:
+    def _edited(p: dict, x: dict) -> bool:
+        """Changed in Word since it was scanned (a Replace beside it saw the new text): its drafts are for the old text,
+        and Word would refuse to swap it."""
+        return para_hash(p["texts"][x["pos"]]) != x["hash"]
+
+    def _members(self, p: dict, dismissed: frozenset) -> list[dict]:
         """The paragraphs a passage rewrite may change, in page order."""
-        return [x for x in p["paragraphs"] if not x.get("replaced") and x["hash"] not in dismissed]
+        return [x for x in p["paragraphs"] if not x.get("replaced") and x["hash"] not in dismissed and not self._edited(p, x)]
 
     def _offer_job(self, stored: dict, p: dict, dismissed: frozenset):
         """What a passage's offers are worked out from: (the key they are kept under, texts, drafts by paragraph, the
@@ -391,7 +398,8 @@ class Api:
         options = [(pos, h, d) for pos, h, d in options if d]
         parts = self.queue.get(self._whole_key(p))["whole"] or []
         changes = [{"pos": x["pos"], "hash": x["hash"], "text": new} for x, new in zip(p["paragraphs"], parts)
-                   if para_hash(new) != x["hash"] and x["hash"] not in dismissed]  # one returned unchanged is left alone
+                   if para_hash(new) != x["hash"] and x["hash"] not in dismissed  # one returned unchanged is left alone
+                   and not self._edited(p, x)]
         if not options and not changes:
             return None
         cutoff = self.engine.threshold(stored["sensitivity"])
@@ -451,7 +459,10 @@ class Api:
             return error
         if not self._offerable(p):
             return 409, {"error": OFFER_CHANGED}
-        self._ask_whole(stored, p)
+        with self.queue.lock:
+            if self._switched_since_shown(body):
+                return 409, dict(SWITCHED_TO_CLAUDE)
+            self._ask_whole(stored, p)
         return 200, {"queued": True}
 
     def _want_offer(self, scan_id: str, passage_id: str, dismissed: frozenset = frozenset()) -> None:
@@ -536,7 +547,10 @@ class Api:
         stored, p, error = self._passage(body)
         if error:
             return error
-        queued = self.queue.prioritise_many([x["hash"] for x in self._members(p, self._dismissed(body))])
+        with self.queue.lock:
+            if self._switched_since_shown(body):
+                return 409, dict(SWITCHED_TO_CLAUDE)
+            queued = self.queue.prioritise_many([x["hash"] for x in self._members(p, self._dismissed(body))])
         if queued:
             p["asked_at"] = self.queue.clock()
         return 200, {"queued": queued}
@@ -621,12 +635,20 @@ class Api:
     def progress(self, q: dict):
         return 200, {**self.queue.counts(), **self.queue.timing(), "rewriter": self.queue.rewriter}
 
+    def _switched_since_shown(self, body: dict) -> bool:
+        """The button this came from said the text stays on this PC (``leaves_pc`` false), and Claude has been chosen
+        since: a second pane, or one drawn before the switch. Call with the queue's lock held."""
+        return self.queue.on_request_only and body.get("leaves_pc") is False
+
     def prioritise(self, body: dict):
         stored = self.engine.scans.get(body.get("scan_id", ""))
         if stored is None:
             return EXPIRED
-        if not self.queue.prioritise(body.get("hash", "")):
-            return 404, {"error": "That paragraph is not in this scan; Rescan."}
+        with self.queue.lock:
+            if self._switched_since_shown(body):
+                return 409, dict(SWITCHED_TO_CLAUDE)
+            if not self.queue.prioritise(body.get("hash", "")):
+                return 404, {"error": "That paragraph is not in this scan; Rescan."}
         return 204, None
 
     def replace(self, body: dict):
@@ -774,9 +796,12 @@ class Api:
         stored = self.engine.scans.get(body.get("scan_id", ""))
         if stored is None:
             return EXPIRED
+        refused = "Create rewrites for all works only with the rewriter on this PC."
         if self.queue.on_request_only:
-            raise ValueError("Create rewrites for all works only with the rewriter on this PC.")
-        self.queue.start_run(self._unwritten(stored), stored["doc_path"])
+            raise ValueError(refused)
+        self.queue.start_run(self._unwritten(stored), stored["doc_path"])  # which refuses too, if Claude was just chosen
+        if self.queue.on_request_only:
+            raise ValueError(refused)
         return 200, self.queue.run_status()
 
     def stop_all(self, body: dict):
@@ -837,18 +862,22 @@ class Api:
         job = {"id": secrets.token_hex(8), "state": "running", "started": time.monotonic(), "scan_id": body["scan_id"],
                "word_index": i, "hash": body["hash"], "paragraph": text, "span": (s, e), "sentence": text[s:e],
                "phrase": str(body.get("phrase") or ""), "matched": text[start: start + length], "versions": [], "reason": ""}
+        with self.queue.lock:
+            if self._switched_since_shown(body):
+                return 409, dict(SWITCHED_TO_CLAUDE)
+            factory = self.queue.factory  # the rewriter that was just checked writes it, whatever is chosen next
         with self.lock:
             for old in [k for k, j in self.jobs.items() if job["started"] - j["started"] > 3600]:
                 del self.jobs[old]  # an hour old: the panel has long moved on
             self.jobs[job["id"]] = job
-        threading.Thread(target=self._write_versions, args=(job, stored), daemon=True, name="phrase-suggest").start()
+        threading.Thread(target=self._write_versions, args=(job, stored, factory), daemon=True, name="phrase-suggest").start()
         return 200, {"job": job["id"]}
 
-    def _write_versions(self, job: dict, stored: dict) -> None:
+    def _write_versions(self, job: dict, stored: dict, factory) -> None:
         try:
             avoid = f'"{job["matched"]}"' if job["matched"].strip() else "the marked phrasing"
             prompt = sentence_prompt(job["sentence"], job["paragraph"], avoid, self.queue.excerpts)
-            versions = parse_versions(self.queue.factory(0.8)(prompt))
+            versions = parse_versions(factory(0.8)(prompt))
             own = self.patterns.get(job["phrase"], (None, None))[1]
             versions = [v for v in versions if v != job["sentence"] and not find_phrases(v, self.patterns, self.phrases)
                         and not (own and own.search(v))]

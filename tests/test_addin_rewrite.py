@@ -590,6 +590,14 @@ def test_stop_returns_waiting_paragraphs_and_finishes_the_one_in_hand(tmp_path):
     assert ended == [] and awake == [True, False]
 
 
+def test_a_run_is_never_started_with_a_rewriter_that_sends_text_away(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.set_rewriter(q.factory, "claude-sonnet-5-5", on_request_only=True)
+    assert q.start_run(["w1", "w2", "w3"], "d") == 0
+    q.run_pending()
+    assert seen == [] and q.run_status()["state"] == "idle" and q.get("w1")["state"] == "on_request"
+
+
 def test_paragraphs_put_back_by_stop_are_no_longer_counted_as_being_written(tmp_path):
     q, _ = _queue(tmp_path)
     q.enqueue([_passage("strong", "s1", "strong one", 1), _passage("strong", "s2", "strong two", 2)], cutoff=0.3)

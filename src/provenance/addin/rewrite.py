@@ -428,6 +428,8 @@ class RewriteQueue:
     def start_run(self, hashes: list[str], doc: str) -> int:
         """Write every one of these that has no drafts, behind anything the author asks for. Returns how many."""
         with self.lock:
+            if self.on_request_only:  # checked here, under the lock: never a whole run for a rewriter that sends text away
+                return 0
             if self._run["state"] != "running":
                 self._run = dict(IDLE_RUN, doc=doc, started=self.clock())
             n = 0
