@@ -141,6 +141,9 @@ class Api:
             ("GET", "/passage-rewrites"): self.passage_rewrites,
             ("POST", "/prioritise-passage"): self.prioritise_passage,
             ("POST", "/rewrite-passage"): self.rewrite_passage,
+            ("GET", "/all-status"): self.all_status,
+            ("POST", "/create-all"): self.create_all,
+            ("POST", "/stop-all"): self.stop_all,
             ("POST", "/replace-set"): self.replace_set,
             ("POST", "/replace-set-done"): self.replace_set_done,
             ("POST", "/decide"): self.decide,
@@ -198,6 +201,9 @@ class Api:
             elif self.samples:
                 self.queue.excerpts = pick_excerpts(self.samples, "\n".join(paragraphs), include_undated=self.settings["include_undated"])
             self.queue.enqueue(list(stored["passages"].values()), cutoff=self.engine.threshold(sensitivity))
+            # during a run for this document, paragraphs edited or deleted since it started are dropped from it
+            self.queue.withdraw_missing({para_hash(t) for t in paragraphs} | {x["hash"] for p in stored["passages"].values()
+                                                                             for x in p["paragraphs"]}, doc_path)
             for p in stored["passages"].values():
                 self._load_whole(stored, p)
         out["phrases"] = [hit for i, text in enumerate(paragraphs) for hit in self._hints(text, word_index=i)]
@@ -270,10 +276,14 @@ class Api:
         return frozenset(given.split(",") if isinstance(given, str) else given)
 
     @staticmethod
-    def _offerable(p: dict) -> bool:
-        """Whether a passage gets rewrites of its own: several paragraphs, no answer yet, and not already reading Clear."""
+    def _open(p: dict) -> bool:
+        """A passage still waiting for the author: no answer yet, and not already reading Clear."""
         cleared = p["group"] == "cleared" or (p.get("first_group") in ("strong", "mild") and p["group"] == "weak")
-        return len(p["paragraphs"]) >= 2 and not p.get("decision") and not cleared
+        return not p.get("decision") and not cleared
+
+    def _offerable(self, p: dict) -> bool:
+        """Whether a passage gets rewrites of its own: still open, and of several paragraphs."""
+        return len(p["paragraphs"]) >= 2 and self._open(p)
 
     @staticmethod
     def _members(p: dict, dismissed: frozenset) -> list[dict]:
@@ -633,6 +643,7 @@ class Api:
                     if 0 <= para["word_index"] < len(words):
                         words[para["word_index"]] = text  # phrase suggestions work on these
         self.engine.pinpoint_one(p, stored["sensitivity"])
+        self.queue.withdraw(set(old_hashes) - {x["hash"] for x in p["paragraphs"]}, stored["doc_path"])
         self.queue.enqueue([p], cutoff=self.engine.threshold(stored["sensitivity"]), only_new=True)
         return 200, {
             "passage": {
@@ -643,6 +654,36 @@ class Api:
             },
             "phrases": [hit for x in p["paragraphs"] for hit in self._hints(x["text"], pos=x["pos"])],
         }
+
+    # ------------------------------------------------------------ Create rewrites for all
+
+    def _unwritten(self, stored: dict) -> list[str]:
+        """Every paragraph of the scan's open passages with no drafts yet, in memory or on disk."""
+        hashes = [x["hash"] for p in stored["passages"].values() if self._open(p) for x in p["paragraphs"] if not x.get("replaced")]
+        return [h for h in dict.fromkeys(hashes)
+                if self.queue.get(h)["state"] != "ready" and not self.queue.has_drafts_on_disk(h)]
+
+    def all_status(self, q: dict):
+        stored = self.engine.scans.get(q.get("scan_id", ""))
+        if stored is None:
+            return EXPIRED
+        n = len(self._unwritten(stored))
+        return 200, {"to_write": n, "offered": bool(n) and not self.queue.on_request_only,
+                     "seconds_per_paragraph": self.queue.timing()["seconds_per_paragraph"], "run": self.queue.run_status()}
+
+    def create_all(self, body: dict):
+        """Write rewrites for every flagged paragraph, in the background. Never with a rewriter that sends text away."""
+        stored = self.engine.scans.get(body.get("scan_id", ""))
+        if stored is None:
+            return EXPIRED
+        if self.queue.on_request_only:
+            raise ValueError("Create rewrites for all works only with the rewriter on this PC.")
+        self.queue.start_run(self._unwritten(stored), stored["doc_path"])
+        return 200, self.queue.run_status()
+
+    def stop_all(self, body: dict):
+        self.queue.stop_run()
+        return 200, self.queue.run_status()
 
     # ------------------------------------------------------------ in-context suggestions for a phrase hint
 
