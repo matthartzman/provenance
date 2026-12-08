@@ -210,17 +210,35 @@ export function noRewriteText(passage, refused = []) {
   return n > 1 ? `${base} This paragraph is one of ${n} in the passage, so changing it alone moves the score little.` : base;
 }
 
-export function waitingText(s) {
-  const where = s.sends_text ? "Claude usually takes under a minute per paragraph" : "On this PC that takes a few minutes per paragraph";
-  const now = s.state === "running" ? "Writing suggestions for this paragraph now"
-    : `Writing suggestions in your style${s.ahead ? `; ${s.ahead} paragraph(s) ahead of this one` : "; this paragraph is next"}`;
-  return `${now}. ${where}; they appear here when ready.`;
+function aboutText(seconds) {
+  if (seconds < 60) return "under a minute";
+  const mins = Math.round(seconds / 60);
+  return mins < 60 ? `about ${mins} min` : `about ${Math.floor(mins / 60)} h ${mins % 60} min`;
+}
+
+// The open paragraph while its rewrites are written: a clock, a bar and the time left, from the average this PC has
+// taken per paragraph. ``dt`` is the seconds since the service last answered, so the clock moves between polls.
+export function waitingProgress(s, dt = 0) {
+  const per = s.seconds_per_paragraph;
+  const left = s.left == null ? null : Math.max(0, s.left - dt);
+  const usual = s.sends_text ? "Claude usually takes under a minute" : "usually a few minutes on this PC";
+  const hint = "They appear here when ready. No need to wait: edit the paragraph yourself, or open another passage.";
+  if (s.state === "running") {
+    const ran = (s.running_for || 0) + dt;
+    if (!per || left == null) return { head: "Writing suggestions for this paragraph", detail: `${clockText(ran)} elapsed · ${usual}; time left shows once a paragraph has been timed`, percent: null, hint };
+    const detail = left > 0 ? `${clockText(ran)} elapsed · ${leftText(left)}` : `${clockText(ran)} elapsed · longer than usual (${aboutText(per)}); still writing`;
+    return { head: "Writing suggestions for this paragraph", detail, percent: Math.min(95, Math.round((100 * ran) / per)), hint };
+  }
+  const n = s.ahead || 0;
+  const head = n ? `Waiting its turn: ${n} paragraph${n === 1 ? "" : "s"} ahead of this one` : "Next in line";
+  const detail = left == null ? (s.sends_text ? `${usual} a paragraph` : "usually a few minutes a paragraph on this PC") : `${aboutText(left)} until ready`;
+  return { head, detail, percent: null, hint };
 }
 
 export function suggestButton(s) {
   return s.sends_text
     ? { label: "Ask Claude to rewrite this paragraph", note: "Sends this paragraph to Anthropic; it leaves this PC." }
-    : { label: "Suggest rewrites", note: "Written on this PC; takes a few minutes." };
+    : { label: "Suggest rewrites", note: `Written on this PC; takes ${s.seconds_per_paragraph ? aboutText(s.seconds_per_paragraph) : "a few minutes"}.` };
 }
 
 /** What the open card shows from a suggestion: redraw only when this changes, so focus and messages survive polling. */

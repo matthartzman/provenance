@@ -247,12 +247,21 @@ class RewriteQueue:
 
     def get(self, h: str) -> dict:
         with self.lock:
+            per = None if self._per is None else round(self._per, 1)
             job = self.jobs.get(h)
             if not job:
-                return {"state": "unknown", "rewrites": [], "reason": "", "refused": []}
+                return {"state": "unknown", "rewrites": [], "reason": "", "refused": [], "running_for": None, "left": None,
+                        "seconds_per_paragraph": per}
             ahead = sum(1 for j in self.jobs.values() if j["state"] == "pending" and self._rank(j) < self._rank(job))
+            ahead = ahead if job["state"] == "pending" else 0
+            in_hand = None if self._running_start is None else self.clock() - self._running_start
+            running_for = round(in_hand, 1) if job["state"] == "running" and in_hand is not None else None
+            left = None
+            if self._per is not None and job["state"] in ("pending", "running"):
+                rest = 0 if in_hand is None else max(self._per - in_hand, 0)  # what is left of the paragraph in hand
+                left = round(rest if job["state"] == "running" else rest + (ahead + 1) * self._per)
             return {"state": job["state"], "rewrites": list(job["rewrites"]), "reason": job["reason"], "refused": list(job.get("refused", [])),
-                    "ahead": ahead if job["state"] == "pending" else 0}
+                    "ahead": ahead, "running_for": running_for, "left": left, "seconds_per_paragraph": per}
 
     def regrade(self, h: str, texts: list[str], pos: int, original: float, cutoff: float) -> None:
         """Grade a paragraph's ready rewrites again against the passage as it is now (another of its paragraphs was

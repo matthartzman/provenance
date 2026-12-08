@@ -246,7 +246,7 @@ test("moveHash carries a paragraph's panel state to its new text after a word sw
   assert.equal(moveHash(S, "missing", "x", "c"), null);  // a paragraph outside every passage: nothing to carry
 });
 
-import { cardKey, suggestButton, waitingText } from "../../src/provenance/addin/static/logic.mjs";
+import { cardKey, suggestButton, waitingProgress } from "../../src/provenance/addin/static/logic.mjs";
 
 test("drafts set aside say why and what a rewrite must keep", () => {
   const passage = { score: 0.95, paragraphs: [{}, {}] };
@@ -256,11 +256,45 @@ test("drafts set aside say why and what a rewrite must keep", () => {
 });
 
 test("waiting text and the ask button say where the text goes", () => {
-  assert.match(waitingText({ state: "running", sends_text: false }), /On this PC that takes a few minutes/);
-  assert.match(waitingText({ state: "pending", ahead: 2, sends_text: true }), /2 paragraph\(s\) ahead.*Claude usually takes under a minute/);
   assert.deepEqual(suggestButton({ sends_text: true }),
     { label: "Ask Claude to rewrite this paragraph", note: "Sends this paragraph to Anthropic; it leaves this PC." });
   assert.deepEqual(suggestButton({ sends_text: false }), { label: "Suggest rewrites", note: "Written on this PC; takes a few minutes." });
+  assert.equal(suggestButton({ sends_text: false, seconds_per_paragraph: 160 }).note, "Written on this PC; takes about 3 min.");
+});
+
+test("a paragraph being written shows its clock, a bar and the time left, ticking between polls", () => {
+  const s = { state: "running", sends_text: false, running_for: 40, left: 120, seconds_per_paragraph: 160 };
+  const w = waitingProgress(s);
+  assert.equal(w.head, "Writing suggestions for this paragraph");
+  assert.equal(w.detail, "0:40 elapsed · about 2 min left");
+  assert.equal(w.percent, 25);
+  assert.match(w.hint, /appear here when ready.*No need to wait/);
+  const later = waitingProgress(s, 20);  // 20 s since the service last answered
+  assert.equal(later.detail, "1:00 elapsed · about 2 min left");
+  assert.equal(later.percent, 38);
+});
+
+test("a paragraph running past the usual time says so instead of 0 min left", () => {
+  const w = waitingProgress({ state: "running", sends_text: false, running_for: 150, left: 10, seconds_per_paragraph: 160 }, 30);
+  assert.equal(w.detail, "3:00 elapsed · longer than usual (about 3 min); still writing");
+  assert.equal(w.percent, 95);
+});
+
+test("with nothing timed yet the clock still runs and the time left waits for a first paragraph", () => {
+  const w = waitingProgress({ state: "running", sends_text: false, running_for: 70, left: null, seconds_per_paragraph: null });
+  assert.equal(w.detail, "1:10 elapsed · usually a few minutes on this PC; time left shows once a paragraph has been timed");
+  assert.equal(w.percent, null);
+  assert.match(waitingProgress({ state: "running", sends_text: true, running_for: 5, left: null }).detail, /Claude usually takes under a minute/);
+});
+
+test("a paragraph waiting its turn says how many are ahead and about when it will be ready", () => {
+  assert.deepEqual(
+    [waitingProgress({ state: "pending", ahead: 2, left: 400, seconds_per_paragraph: 160 }, 40)].map((w) => [w.head, w.detail, w.percent])[0],
+    ["Waiting its turn: 2 paragraphs ahead of this one", "about 6 min until ready", null]);
+  assert.equal(waitingProgress({ state: "pending", ahead: 1, left: 300 }).head, "Waiting its turn: 1 paragraph ahead of this one");
+  assert.equal(waitingProgress({ state: "pending", ahead: 0, left: 50 }).head, "Next in line");
+  assert.equal(waitingProgress({ state: "pending", ahead: 0, left: 50 }).detail, "under a minute until ready");
+  assert.match(waitingProgress({ state: "pending", ahead: 0, left: null, sends_text: false }).detail, /usually a few minutes a paragraph on this PC/);
 });
 
 test("the card is redrawn only when what it shows changes", () => {

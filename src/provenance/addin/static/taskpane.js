@@ -6,7 +6,7 @@ import {
   navList, canStep, cursorAction, patchState, listFilter, nextMarkedParagraph, noRewriteText, opening, paraHash, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
   replacedText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
   shouldFollow, showingWhere, statusLine, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
-  waitingText, wordDiff, wordText,
+  waitingProgress, wordDiff, wordText,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -542,7 +542,10 @@ function rewritesHtml(entry, s) {
     const b = suggestButton(s);
     return `<button id="suggest" class="primary">${esc(b.label)}</button><p class="muted">${esc(b.note)}</p>`;
   }
-  if (s.state === "pending" || s.state === "running") return `<p class="waiting">${esc(waitingText(s))}</p>`;
+  if (s.state === "pending" || s.state === "running") {
+    return `<div class="waiting" id="p-wait"><b id="wait-head"></b> <span id="wait-detail"></span>
+      <div id="wait-bar" class="bar" hidden><div></div></div><p class="muted wait-hint" id="wait-hint"></p></div>`;
+  }
   if (s.state === "unavailable") return `<p class="error">${esc(s.reason)}</p><button id="retry">Try again</button>`;
   if (!s.rewrites.length) return `<p class="muted">${esc(s.reason && s.reason.startsWith("Your other changes") ? s.reason : noRewriteText(passage, s.refused || []))}</p>`;
   return s.rewrites.map((r, i) => `<details class="rewrite" data-i="${i}"${i === 0 ? " open" : ""}>
@@ -585,7 +588,23 @@ function renderPassage() {
       <button id="declare" title="Written with an AI tool: recorded, and listed as AI-assisted in the disclosure report">Declare AI-assisted</button></div>`;
   for (const k of open) { const d = document.querySelector(`#p-card details[data-keep="${k}"]`); if (d) d.open = true; }
   S.cardShown = cardKey(s);
+  clearInterval(S.waitTicker);
+  if ($("p-wait")) { renderWait(); S.waitTicker = setInterval(renderWait, 1000); }  // the clock moves every second between polls
   scheduleDetailPoll(S.current);
+}
+
+/** The open paragraph's clock, bar and time left while its rewrites are written; text only, so focus stays put. */
+function renderWait() {
+  const s = S.sugg.get(S.current);
+  if (!$("p-wait") || S.view !== "passage" || !s || !["pending", "running"].includes(s.state)) {
+    clearInterval(S.waitTicker);
+    return;
+  }
+  const w = waitingProgress(s, (Date.now() - (s.at || Date.now())) / 1000);
+  $("wait-head").textContent = w.head;
+  $("wait-detail").textContent = w.detail;
+  $("wait-hint").textContent = w.hint;
+  setBar("wait-bar", w.percent);
 }
 
 function phrasesIn(para) {
@@ -603,7 +622,7 @@ async function refreshSuggestion(hash, rerender = false) {
   if (!S.scan) return;
   try {
     const s = await api(`/suggestions?scan_id=${encodeURIComponent(S.scan.scan_id)}&hash=${encodeURIComponent(hash)}`);
-    S.sugg.set(hash, s);
+    S.sugg.set(hash, { ...s, at: Date.now() });  // when the service answered: the clock runs on from here
     S.sendsText = !!s.sends_text;
     S.states = patchState(S.states, hash, s);
   } catch (e) {
