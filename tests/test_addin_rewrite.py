@@ -532,3 +532,116 @@ def test_the_whole_passage_call_gets_longer_to_answer(tmp_path):
     _ask(q)
     q.run_pending()
     assert used == ["long"]
+
+
+# ---------------------------------------------------------------- Create rewrites for all
+
+
+def _run_queue(tmp_path, reply=lambda prompt: "short one"):
+    """Three Weak paragraphs and a Strong one registered, with the run's hooks recorded."""
+    q, seen = _queue(tmp_path, reply)
+    q.enqueue([_passage("weak", "w1", "weak one", 1), _passage("weak", "w2", "weak two", 2),
+               _passage("weak", "w3", "weak three", 3)], cutoff=0.3)
+    awake, ended = [], []
+    q.keep_awake = awake.append
+    q.on_run_end = lambda *a: ended.append(a)
+    return q, seen, awake, ended
+
+
+def _asked(seen):
+    return [text for _, text in seen][::2]
+
+
+def test_a_run_queues_every_unwritten_paragraph_behind_author_requests(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    assert q.run_status()["state"] == "idle"
+    assert q.start_run(["w1", "w2", "nope"], "C:/books/draft.docx") == 2
+    status = q.run_status()
+    assert (status["state"], status["done"], status["total"], status["doc"]) == ("running", 0, 2, "C:/books/draft.docx")
+    assert q.get("w3")["state"] == "on_request" and q.counts() == {"ready": 0, "total": 2}
+    q.prioritise("w3")  # asked for while the run goes: it goes first
+    q.run_pending()
+    assert _asked(seen) == ["weak three", "weak one", "weak two"]
+
+
+def test_a_finished_run_calls_the_end_hook_once_and_single_requests_never_do(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.prioritise("w3")
+    q.run_pending()
+    assert ended == [] and awake == []
+    q.start_run(["w1", "w2", "w3"], "d")
+    q.run_pending()
+    q.run_pending()
+    assert ended == [("done", 2, 2, "d")] and awake == [True, False]
+    assert q.run_status()["state"] == "done" and q.counts() == {"ready": 3, "total": 3}
+
+
+def test_stop_returns_waiting_paragraphs_and_finishes_the_one_in_hand(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.start_run(["w1", "w2", "w3"], "d")
+    job = q._take()
+    q._wake(job)
+    q.stop_run()
+    assert [q.get(h)["state"] for h in ("w1", "w2", "w3")] == ["running", "on_request", "on_request"]
+    q._do(job)
+    q.run_pending()
+    assert q.get("w1")["state"] == "ready" and _asked(seen) == ["weak one"]
+    assert (q.run_status()["state"], q.run_status()["done"], q.run_status()["total"]) == ("stopped", 1, 3)
+    assert ended == [] and awake == [True, False]
+
+
+def test_a_dead_rewriter_pauses_the_run_once_and_lets_the_pc_sleep(tmp_path):
+    def down(prompt):
+        raise OllamaError("cannot reach Ollama at x")
+
+    q, _, awake, ended = _run_queue(tmp_path, down)
+    q.start_run(["w1", "w2", "w3"], "d")
+    q.run_pending()
+    status = q.run_status()
+    assert status["state"] == "paused" and "isn't running" in status["reason"]
+    assert ended == [("paused", 0, 3, "d")] and awake == [True, False]
+    assert [q.get(h)["state"] for h in ("w1", "w2", "w3")] == ["unavailable", "on_request", "on_request"]
+
+
+def test_one_paragraph_failing_for_its_own_reason_does_not_pause_the_run(tmp_path):
+    def odd(prompt):
+        if "weak one" in prompt:
+            raise ValueError("that paragraph upsets the model")
+        return "short one"
+
+    q, _, awake, ended = _run_queue(tmp_path, odd)
+    q.start_run(["w1", "w2"], "d")
+    q.run_pending()
+    assert ended == [("done", 2, 2, "d")] and q.get("w2")["state"] == "ready"
+
+
+def test_switching_to_claude_stops_the_run_without_the_end_hook(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.start_run(["w1", "w2"], "d")
+    q.set_rewriter(q.factory, "claude-x", on_request_only=True)
+    q.run_pending()
+    status = q.run_status()
+    assert (status["state"], status["reason"]) == ("stopped", "Rewriting switched to Claude, so the run stopped.")
+    assert seen == [] and ended == [] and q.get("w1")["state"] == "on_request"
+
+
+def test_a_rescan_withdraws_waiting_paragraphs_that_are_gone(tmp_path):
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.start_run(["w1", "w2", "w3"], "d")
+    assert q.withdraw_missing({"w1"}, "another document") == 0
+    assert q.withdraw_missing({"w1", "w3"}, "d") == 1
+    assert q.get("w2")["state"] == "on_request" and q.run_status()["total"] == 2
+    q.run_pending()
+    assert ended == [("done", 2, 2, "d")]
+
+
+def test_a_run_says_about_how_long_is_left(tmp_path):
+    (tmp_path / "timing.json").write_text('{"gemma4:latest": 100}', encoding="utf-8")
+    clock = [0.0]
+    q, seen, awake, ended = _run_queue(tmp_path)
+    q.clock = lambda: clock[0]
+    q.start_run(["w1", "w2", "w3"], "d")
+    assert q.run_status()["left"] == 300
+    q._take()
+    clock[0] = 40
+    assert (q.run_status()["left"], q.run_status()["elapsed"]) == (260, 40)

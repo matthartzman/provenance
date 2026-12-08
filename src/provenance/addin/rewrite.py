@@ -26,6 +26,8 @@ INSTRUCTIONS = (
     "length, no stock phrases and no lists of three. Keep every fact and the meaning. Return only the rewritten passage."
 )
 GROUP_RANK = {"strong": 0, "mild": 1, "weak": 2}
+TO_CLAUDE = "Rewriting switched to Claude, so the run stopped."
+IDLE_RUN = {"state": "idle", "done": 0, "total": 0, "doc": "", "reason": "", "started": None, "ended": None}
 
 
 # ---------------------------------------------------------------- style excerpts
@@ -286,6 +288,12 @@ class RewriteQueue:
         self.on_ready: Callable[[str], None] = lambda h: None  # a job finished; set by the service
         self._per_whole = self._load_timing("|passage")  # seconds per paragraph when a whole passage is written at once
         self._running_job: Optional[dict] = None
+        self._run = dict(IDLE_RUN)  # Create rewrites for all
+        self._report: Optional[str] = None  # how the run ended, until the worker has told the author
+        self._awake = False
+        # set by the service; both are called from the worker thread only (keep-awake belongs to the thread that asks)
+        self.keep_awake: Callable[[bool], None] = lambda on: None
+        self.on_run_end: Callable[[str, int, int, str], None] = lambda state, done, total, doc: None
 
     # ------------------------------------------------------------ public
 
@@ -406,6 +414,112 @@ class RewriteQueue:
             job = self.jobs.get(h)
             return list(job.get("drafts", [])) if job and job["state"] == "ready" else []
 
+    # ------------------------------------------------------------ Create rewrites for all
+
+    def start_run(self, hashes: list[str], doc: str) -> int:
+        """Write every one of these that has no drafts, behind anything the author asks for. Returns how many."""
+        with self.lock:
+            if self._run["state"] != "running":
+                self._run = dict(IDLE_RUN, doc=doc, started=self.clock())
+            n = 0
+            for h in dict.fromkeys(hashes):
+                job = self.jobs.get(h)
+                if not job or job["state"] == "ready" or job.get("cached") or job.get("run"):
+                    continue
+                job.update(run=True, ran=True)
+                if job["state"] in ("on_request", "unavailable"):
+                    job["state"] = "pending"
+                n += 1
+            self._run["total"] += n
+            if self._run["total"]:
+                self._run["state"] = "running"
+            self.lock.notify_all()
+            return n
+
+    def _leave_run(self, jobs: list[dict]) -> None:
+        """Take paragraphs not yet started out of the run: they wait to be asked for (one asked for stays queued)."""
+        for j in jobs:
+            if j["state"] == "pending" and not j["priority"]:
+                j["state"] = "on_request"
+            j.update(run=False, ran=False)
+
+    def _waiting_in_run(self) -> list[dict]:
+        return [j for j in self.jobs.values() if j.get("run") and j["state"] == "pending"]
+
+    def stop_run(self, reason: str = "") -> None:
+        """Stop: the paragraph in hand finishes, the rest wait to be asked for."""
+        with self.lock:
+            if self._run["state"] != "running":
+                return
+            self._run.update(state="stopped", reason=reason, ended=self.clock())
+            self._leave_run(self._waiting_in_run())
+            self.lock.notify_all()
+
+    def withdraw(self, hashes, doc: str) -> int:
+        """These paragraphs of the run's document are gone (edited or deleted): do not spend time on them."""
+        with self.lock:
+            if self._run["state"] != "running" or doc != self._run["doc"]:
+                return 0
+            wanted = set(hashes)
+            gone = [j for j in self._waiting_in_run() if j["hash"] in wanted]
+            for j in gone:
+                j["priority"] = False
+            self._leave_run(gone)
+            self._run["total"] -= len(gone)
+            self.lock.notify_all()
+            return len(gone)
+
+    def withdraw_missing(self, present: set, doc: str) -> int:
+        with self.lock:
+            return self.withdraw([j["hash"] for j in self._waiting_in_run() if j["hash"] not in present], doc)
+
+    def run_status(self) -> dict:
+        with self.lock:
+            run, now = self._run, self.clock()
+            left = None
+            if run["state"] == "running" and self._per is not None:
+                waiting = sum(self._seconds(j) for j in self._waiting_in_run())
+                in_hand = self._running_job if self._running_job and self._running_job.get("run") else None
+                rest = max(self._seconds(in_hand) - (now - self._running_start), 0) if in_hand else 0
+                left = round(waiting + rest)
+            elapsed = None if run["started"] is None else round((run["ended"] or now) - run["started"], 1)
+            return {**{k: run[k] for k in ("state", "done", "total", "doc", "reason")}, "elapsed": elapsed, "left": left}
+
+    def _wake(self, job: dict) -> None:
+        """Keep the PC awake while a run's paragraph is written (worker thread)."""
+        if job.get("run") and not self._awake:
+            self._awake = True
+            self.keep_awake(True)
+
+    def _run_finished(self) -> bool:
+        return self._run["state"] == "running" and not any(
+            j.get("run") and j["state"] in ("pending", "running") for j in self.jobs.values())
+
+    def _needs_settling(self) -> bool:
+        return bool(self._report or self._run_finished() or (self._awake and self._run["state"] != "running"))
+
+    def _settle(self) -> None:
+        """Notice a finished run, let the PC sleep again and tell the author, once (worker thread)."""
+        with self.lock:
+            if self._run_finished():
+                if self._run["total"]:
+                    self._run.update(state="done", ended=self.clock())
+                    self._report = "done"
+                else:
+                    self._run = dict(IDLE_RUN)  # everything in it was withdrawn
+            report, self._report = self._report, None
+            release = self._awake and self._run["state"] != "running"
+            if release:
+                self._awake = False
+            run = dict(self._run)
+        if release:
+            self.keep_awake(False)
+        if report:
+            try:
+                self.on_run_end(report, run["done"], run["total"], run["doc"])
+            except Exception:  # a notification that cannot be shown costs nothing else
+                pass
+
     def regrade(self, h: str, texts: list[str], pos: int, original: float, cutoff: float) -> None:
         """Grade a paragraph's ready rewrites again against the passage as it is now (another of its paragraphs was
         replaced), so their figures agree with the passage; one that no longer lowers it drops out."""
@@ -439,7 +553,8 @@ class RewriteQueue:
 
     def counts(self) -> dict:
         with self.lock:
-            active = [j for j in self.jobs.values() if j["priority"] or (j.get("auto", True) and not self.on_request_only)]
+            active = [j for j in self.jobs.values()
+                      if j["priority"] or j.get("ran") or (j.get("auto", True) and not self.on_request_only)]
             size = lambda j: len(j["paras"]) if j.get("kind") == "passage" else 1
             return {"ready": sum(size(j) for j in active if j["state"] in ("ready", "unavailable")),
                     "total": sum(size(j) for j in active)}
@@ -460,6 +575,8 @@ class RewriteQueue:
         text off the PC) nothing waiting is handed over: every paragraph not yet written waits until the author asks for it,
         and earlier requests made of the old rewriter do not count."""
         with self.lock:
+            if on_request_only:
+                self.stop_run(TO_CLAUDE)  # nothing waiting is handed to a rewriter that sends text away
             self.factory, self.rewriter, self.on_request_only = factory, rewriter, on_request_only
             self._per, self._per_whole = self._load_timing(), self._load_timing("|passage")
             for j in self.jobs.values():
@@ -482,9 +599,11 @@ class RewriteQueue:
     def run_pending(self) -> None:
         """Do every pending job now, in queue order (the worker thread does the same, one at a time)."""
         while True:
+            self._settle()
             job = self._take()
             if job is None:
                 return
+            self._wake(job)
             self._do(job)
 
     # ------------------------------------------------------------ internals
@@ -522,11 +641,13 @@ class RewriteQueue:
 
     def _loop(self) -> None:
         while True:
+            self._settle()
             with self.lock:
-                while not any(j["state"] == "pending" for j in self.jobs.values()):
+                while not any(j["state"] == "pending" for j in self.jobs.values()) and not self._needs_settling():
                     self.lock.wait()
             job = self._take()
             if job:
+                self._wake(job)
                 self._do(job)
 
     def _cache_file(self, h: str, rewriter: Optional[str] = None) -> Path:
@@ -579,10 +700,12 @@ class RewriteQueue:
                            cached=False)
                 self._running_start = None
             return
+        down = False  # the program that writes is not answering, as against one paragraph going wrong
         try:
             update = self._write_passage(job) if job.get("kind") == "passage" else self._write_paragraph(job)
         except (OllamaError, OSError) as exc:
             update = {"state": "unavailable", "rewrites": [], "drafts": [], "refused": [], "reason": _plain_reason(exc, self.rewriter)}
+            down = True
         except Exception as exc:  # one bad paragraph must not stop the queue
             update = {"state": "unavailable", "rewrites": [], "drafts": [], "refused": [], "reason": f"The rewriter failed: {str(exc)[:160]}"}
         with self.lock:
@@ -596,6 +719,14 @@ class RewriteQueue:
             if not any(j["state"] in ("pending", "running") for j in self.jobs.values()) and self._batch_start is not None:
                 self._last_elapsed, self._batch_start = now - self._batch_start, None
             job["cached"] = False
+            if job.get("run"):
+                job["run"] = False
+                if down and self._run["state"] == "running":  # pause rather than race through the rest failing
+                    self._run.update(state="paused", reason=update["reason"], ended=now)
+                    self._leave_run(self._waiting_in_run())
+                    self._report = "paused"
+                elif not down:
+                    self._run["done"] += 1
         self.on_ready(job["hash"])
 
     def _write_passage(self, job: dict) -> dict:

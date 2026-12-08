@@ -954,3 +954,67 @@ def test_the_whole_passage_offer_leaves_out_unchanged_paragraphs(service, book_d
     assert whole["offer"] is None and "did not lower" in whole["reason"]
     call(base + "/rewrite-passage", {"scan_id": out["scan_id"], "passage_id": p["id"]})
     assert _passage_read(base, out, p)[1]["whole"]["state"] == "pending"
+
+
+# ---------------------------------------------------------------- Create rewrites for all
+
+
+def _all_status(base, out):
+    return call(f"{base}/all-status?scan_id={out['scan_id']}")
+
+
+def test_create_all_is_refused_under_claude(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx, on_request=True)
+    status, res = _all_status(base, out)
+    assert res["offered"] is False and res["to_write"] > 0
+    status, res = call(base + "/create-all", {"scan_id": out["scan_id"]})
+    assert status == 400 and "only with the rewriter on this PC" in res["error"]
+    queue.run_pending()
+    assert written == []
+
+
+def test_all_status_counts_only_paragraphs_with_nothing_on_disk(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    stored = api.engine.scans[out["scan_id"]]
+    total = len({x["hash"] for q in stored["passages"].values() for x in q["paragraphs"]})
+    status, res = _all_status(base, out)
+    assert res == {"to_write": total, "offered": True, "seconds_per_paragraph": None,
+                   "run": {"state": "idle", "done": 0, "total": 0, "doc": "", "reason": "", "elapsed": None, "left": None}}
+    status, run = call(base + "/create-all", {"scan_id": out["scan_id"]})
+    assert status == 200 and (run["state"], run["total"], run["doc"]) == ("running", total, "C:/books/draft.docx")
+    status, run = call(base + "/stop-all", {})
+    assert run["state"] == "stopped"
+    queue.jobs.clear()  # a fresh service: the drafts on disk are still not counted
+    _, again = _scan(base, book_docx)
+    queue.run_pending()
+    queue.jobs.clear()
+    _, again = _scan(base, book_docx)
+    left = _all_status(base, again)[1]
+    assert left["to_write"] < total
+    # a passage the author answered for is not written
+    call(base + "/decide", {"scan_id": again["scan_id"], "passage_id": p["id"], "decision": "keep"})
+    assert _all_status(base, again)[1]["to_write"] <= left["to_write"]
+
+
+def test_a_scan_during_a_run_drops_paragraphs_no_longer_in_the_document(service, book_docx, tmp_path):
+    from docx import Document
+
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    call(base + "/create-all", {"scan_id": out["scan_id"]})
+    total = queue.run_status()["total"]
+    d = Document(book_docx)
+    gone = p["paragraphs"][0]
+    next(x for x in d.paragraphs if x.text == gone["text"]).text = "Rewritten by hand. " + gone["text"]
+    path = tmp_path / "edited.docx"
+    d.save(path)
+    _scan(base, path)
+    assert queue.run_status()["total"] == total - 1 and queue.get(gone["hash"])["state"] == "on_request"
+
+
+def test_scanning_a_passage_again_during_a_run_drops_its_old_paragraphs(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    call(base + "/create-all", {"scan_id": out["scan_id"]})
+    total = queue.run_status()["total"]
+    gone = p["paragraphs"][0]
+    _rescan_passage(base, out, p, {str(gone["pos"]): "Rewritten by hand. " + gone["text"]})
+    assert queue.run_status()["total"] == total - 1 and queue.get(gone["hash"])["state"] == "on_request"
