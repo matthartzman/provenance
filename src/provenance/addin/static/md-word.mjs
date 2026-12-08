@@ -202,10 +202,15 @@ export function createHost({ docId, api, onChange }) {
  * a busy PC an answer can take a minute: asking again before it comes would leave no room for Replace or Undo. */
 export function oneAtATime(fetch) {
   const waiting = new Map();
+  let changes = 0;  // an answer to a question asked before a change is not shared with one asked after it
   return (url, options) => {
-    if (options?.method && options.method !== "GET") return fetch(url, options);
-    if (!waiting.has(url)) waiting.set(url, fetch(url, options).finally(() => waiting.delete(url)));
-    return waiting.get(url).then((answer) => answer.clone());
+    if (options?.method && options.method !== "GET") {
+      changes++;
+      return fetch(url, options).finally(() => changes++);
+    }
+    const key = `${changes} ${url}`;
+    if (!waiting.has(key)) waiting.set(key, fetch(url, options).finally(() => waiting.delete(key)));
+    return waiting.get(key).then((answer) => answer.clone());
   };
 }
 

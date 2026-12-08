@@ -271,3 +271,16 @@ test("a question still waiting is not asked a second time", async () => {
   once("/api/suggestion-states?scan_id=1");
   assert.equal(asked.length, 5);  // answered: the next question is asked again
 });
+
+test("after a change, a question asked before it is not reused", async () => {
+  const asked = [], answers = [];
+  const fetch = (url, options) => new Promise((resolve) => { asked.push(`${options?.method || "GET"} ${url}`); answers.push(resolve); });
+  const once = oneAtATime(fetch);
+  once("/api/md/read?doc=d");
+  const write = once("/api/md/write", { method: "POST" });
+  once("/api/md/read?doc=d");  // sent while the change is on its way
+  answers[1]({ clone: () => ({}) });
+  await write;
+  once("/api/md/read?doc=d");  // and after it answered: the earlier looks may show the file as it was
+  assert.deepEqual(asked, ["GET /api/md/read?doc=d", "POST /api/md/write", "GET /api/md/read?doc=d", "GET /api/md/read?doc=d"]);
+});
