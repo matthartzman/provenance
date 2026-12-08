@@ -15,7 +15,7 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from ..aigen import OllamaError, tidy
 from ..segment import normalise
@@ -73,7 +73,13 @@ def pick_excerpts(samples: list, exclude_text: str, n: int = 3, words: int = 150
     return ok[:n]
 
 
-def rewrite_prompt(paragraph: str, excerpts: list[str]) -> str:
+def _keep_line(keep: Sequence[str]) -> list[str]:
+    """For a web page: the words that carry its links and formatting, which a rewrite must not lose."""
+    words = "; ".join(f'"{w}"' for w in dict.fromkeys(keep))
+    return [f"Keep these words exactly as they are, once each: {words}."] if words else []
+
+
+def rewrite_prompt(paragraph: str, excerpts: list[str], keep: Sequence[str] = ()) -> str:
     parts = [INSTRUCTIONS]
     if excerpts:
         parts.append(
@@ -81,11 +87,12 @@ def rewrite_prompt(paragraph: str, excerpts: list[str]) -> str:
             + "\n\n---\n\n".join(excerpts)
         )
     parts.append(f"Keep it about the same length as the passage ({len(paragraph.split())} words).")
+    parts += _keep_line(keep)
     parts.append("PASSAGE:\n" + paragraph)
     return "\n\n".join(parts)
 
 
-def whole_prompt(paragraphs: list[str], excerpts: list[str]) -> str:
+def whole_prompt(paragraphs: list[str], excerpts: list[str], keep: Sequence[str] = ()) -> str:
     """Ask for a whole passage rewritten in one go, keeping its paragraphs so each can be put back in its place."""
     n = len(paragraphs)
     parts = [INSTRUCTIONS]
@@ -96,6 +103,7 @@ def whole_prompt(paragraphs: list[str], excerpts: list[str]) -> str:
         )
     parts.append(f"The passage has {n} paragraphs, separated by blank lines. Return exactly {n} paragraphs, separated by "
                  "blank lines, each about the same length as the one it replaces.")
+    parts += _keep_line(keep)
     parts.append("PASSAGE:\n" + "\n\n".join(paragraphs))
     return "\n\n".join(parts)
 
@@ -284,6 +292,7 @@ class RewriteQueue:
         self._per = self._load_timing()  # average seconds per paragraph for this rewriter, kept across sessions
         self.phrase_finder: Optional[Callable[[str], list]] = None  # the marked stock phrases in a text; set by the service
         self.vet = vet  # why a rewrite is set aside, or None
+        self.keep_words: Callable[[str], list[str]] = lambda text: []  # words a paragraph needs kept; set by the service
         self.on_request_only = False  # a rewriter that sends text off the PC writes only the paragraphs the author asks for
         self.on_ready: Callable[[str], None] = lambda h: None  # a job finished; set by the service
         self._per_whole = self._load_timing("|passage")  # seconds per paragraph when a whole passage is written at once
@@ -658,7 +667,7 @@ class RewriteQueue:
         cache = self._cache_file(job["hash"], job.get("rewriter"))
         if cache.exists():
             return json.loads(cache.read_text(encoding="utf-8"))
-        prompt = rewrite_prompt(job["paragraph"], self.excerpts)
+        prompt = rewrite_prompt(job["paragraph"], self.excerpts, self.keep_words(job["paragraph"]))
         out = []
         for t in TEMPERATURES:
             text = tidy(job.get("factory", self.factory)(t)(prompt)).strip()
@@ -735,7 +744,8 @@ class RewriteQueue:
             reply = json.loads(cache.read_text(encoding="utf-8"))
         else:
             factory = job.get("factory", self.factory)
-            prompt = whole_prompt([p["text"] for p in job["paras"]], self.excerpts)
+            prompt = whole_prompt([p["text"] for p in job["paras"]], self.excerpts,
+                                  [w for p in job["paras"] for w in self.keep_words(p["text"])])
             reply = getattr(factory, "long", factory)(TEMPERATURES[0])(prompt)  # one long answer: more time than a paragraph
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps(reply), encoding="utf-8")

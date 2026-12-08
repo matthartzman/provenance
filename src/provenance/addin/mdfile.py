@@ -11,7 +11,9 @@ import io
 import os
 import re
 import textwrap
+import threading
 from collections import Counter
+from functools import wraps
 from pathlib import Path
 from typing import Optional
 
@@ -228,13 +230,24 @@ def _signature(b: Block) -> tuple:
     return b.kind, b.text, tuple(sorted((s.kind, s.start, s.end) for s in b.spans))
 
 
+def _locked(method):
+    """The service answers requests side by side: nothing may re-read the file while it is being used."""
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        with self.lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class MarkdownFile:
     def __init__(self, path: str | Path):
         self.path = Path(path)
+        self.lock = threading.RLock()
         self.reload()
 
     # ------------------------------------------------------------ reading
 
+    @_locked
     def reload(self) -> None:
         try:
             data = self.path.read_bytes()
@@ -271,6 +284,7 @@ class MarkdownFile:
     def paragraphs(self) -> list[str]:
         return [b.text for b in self.listed()]
 
+    @_locked
     def view(self) -> dict:
         items, index = [], 0
         for b in self.blocks:
@@ -280,6 +294,7 @@ class MarkdownFile:
             index += listed
         return {"name": self.name, "path": str(self.path), "version": self.version, "items": items, "paragraphs": self.paragraphs()}
 
+    @_locked
     def docx_bytes(self) -> bytes:
         """The reader's text as a Word document, for the scan: headings never split the page into sections, and what is
         not to be scored is styled as a quotation."""
@@ -307,6 +322,7 @@ class MarkdownFile:
             raise Refused("This rewrite cannot be written as Markdown without changing the formatting, so it was not used.")
         return rendered
 
+    @_locked
     def changed(self, index: int, new_text: str) -> str:
         """The whole file with the paragraph at ``index`` replaced; nothing is saved."""
         block = self.listed()[index]
@@ -337,6 +353,7 @@ class MarkdownFile:
         kinds = Counter(s.kind for s in a.spans) == Counter(s.kind for s in b.spans)
         return a.kind == b.kind and b.text == new_text and kinds
 
+    @_locked
     def preview(self, old_text: str, new_text: str) -> None:
         """Raise ``Refused`` if the paragraph reading ``old_text`` could not be changed to ``new_text``."""
         self.reload()
@@ -346,6 +363,7 @@ class MarkdownFile:
             raise Refused(STALE)
         self.changed(index, new_text)
 
+    @_locked
     def write(self, index: int, expect: str, new_text: str) -> bytes:
         """Change one paragraph on disk and return the file's bytes from before. The file is read again first, so an
         edit made elsewhere is never written over."""
@@ -362,6 +380,7 @@ class MarkdownFile:
         self.save(data)
         return before
 
+    @_locked
     def save(self, data: bytes) -> None:
         tmp = self.path.with_name(f".{self.path.name}.tmp")
         try:

@@ -116,6 +116,9 @@ class Api:
         self.patterns = phrase_patterns()
         self.sessions = Sessions(self.home)  # the Markdown files open in the check page
         self.picker = pick_a_file  # replaced in tests
+        queue.keep_words = self.sessions.keep_words
+        usual = queue.vet  # then: can the rewrite be written back with the page's links and formatting
+        queue.vet = lambda original, candidate, finder: usual(original, candidate, finder) or self.sessions.set_aside(original, candidate)
         queue.phrase_finder = lambda text: find_phrases(text, self.patterns, self.phrases)  # a rewrite may not add these
         self.combos: "OrderedDict[tuple, Optional[dict]]" = OrderedDict()
         self.dirty: "OrderedDict[tuple, frozenset]" = OrderedDict()  # (scan, passage) whose offer is to be worked out
@@ -188,8 +191,9 @@ class Api:
         doc_path = str(body.get("doc_path") or "")
         page = self.sessions.by_path(doc_path)
         if page is not None:  # the check page: the file on disk is the document, whatever was sent
-            page.reload()
-            data, paragraphs = page.docx_bytes(), page.paragraphs()
+            with page.lock:
+                page.reload()
+                data, paragraphs = page.docx_bytes(), page.paragraphs()
         else:
             try:
                 data = base64.b64decode(body.get("docx_b64") or "", validate=True)
@@ -291,6 +295,18 @@ class Api:
     def md_pick(self, body: dict):
         self.picker()
         return 204, None
+
+    def _cannot_write(self, stored: dict, changes: list[tuple[str, str]]) -> Optional[tuple[int, dict]]:
+        """For a page: the refusal if any (old text, new text) could not be written, asked before anything is recorded."""
+        page = self.sessions.by_path(stored["doc_path"])
+        if page is None:
+            return None
+        try:
+            for old, new in changes:
+                page.preview(old, new)
+        except Refused as exc:
+            return 409, {"error": str(exc)}
+        return None
 
     def _hints(self, text: str, **place) -> list[dict]:
         """The stock phrases marked in one paragraph, each with its listed options; ``place`` says where the paragraph is."""
@@ -550,6 +566,9 @@ class Api:
         now = self._now_texts(p, sent)
         if now != p["texts"] and grade_set(self.engine, now, offer["paragraphs"], cutoff) is None:
             return 409, {"error": CHANGED_AROUND, "rescan_passage": True}
+        refusal = self._cannot_write(stored, [(str(sent[str(by_hash[c["hash"]]["pos"])]), c["text"]) for c in offer["paragraphs"]])
+        if refusal:
+            return refusal
         token = secrets.token_hex(8)
         with self.lock:
             for old in [k for k, v in self.sets.items() if time.monotonic() - v["at"] > 600]:
@@ -631,6 +650,9 @@ class Api:
         expected = para_hash(text) if body.get("applied") else para["hash"]
         if para_hash(str(body.get("current_text", ""))) != expected:
             return 409, {"error": STALE}
+        refusal = None if body.get("applied") else self._cannot_write(stored, [(str(body["current_text"]), text)])
+        if refusal:
+            return refusal
         cutoff = self.engine.threshold(stored["sensitivity"])
         now = self._now_texts(p, body.get("passage_now"), skip={para["pos"]})  # current_text speaks for the target
         score_before = p["score"]
@@ -881,6 +903,9 @@ class Api:
             return 409, {"error": STALE}
         version = job["versions"][i]
         paragraph = version["paragraph"]
+        refusal = self._cannot_write(stored, [(words[job["word_index"]], paragraph)])
+        if refusal:
+            return refusal
         p, para = self._passage_holding(stored, job["word_index"])
         out = {"paragraph": paragraph, "new_hash": para_hash(paragraph), "passage_id": None, "score": None, "group": None, "progress": None}
         with self.lock:
