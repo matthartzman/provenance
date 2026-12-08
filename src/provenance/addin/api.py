@@ -26,7 +26,7 @@ from .usage import record_usage, usage_totals
 from .alternatives import grade_alternatives, load_alternatives, options_for
 from .ledger import DECISIONS, ledger_path, open_ledger, record_decision, record_edit, record_replace
 from .phrases import find_phrases, phrase_patterns, phrase_table, sentence_span
-from .rewrite import RewriteQueue, _plain_reason, own_samples, parse_versions, pick_excerpts, sentence_prompt
+from .rewrite import RewriteQueue, _plain_reason, own_samples, parse_versions, pick_excerpts, qualify, sentence_prompt
 
 DEFAULT_REWRITER = "gemma4:latest"
 DEFAULT_CLAUDE = "claude-sonnet-5-5"
@@ -43,6 +43,8 @@ CLAUDE_MODELS = [  # name, descriptors
 ]
 EXPIRED = (410, {"error": "Scan expired; Rescan."})
 STALE = "This paragraph changed since the scan; Rescan."
+CHANGED_AROUND = ("Your edits elsewhere in this passage changed what this rewrite does: it no longer lowers the score. "
+                  "Scan this passage again for rewrites of it as it is now.")
 
 
 def ollama_factory(model: str):
@@ -262,7 +264,19 @@ class Api:
         if para_hash(str(body.get("current_text", ""))) != expected:
             return 409, {"error": STALE}
         cutoff = self.engine.threshold(stored["sensitivity"])
-        texts, score, group, progress = self._rescore(stored, p, para, text)
+        now = self._now_texts(p, body.get("passage_now"), skip={para["pos"]})  # current_text speaks for the target
+        score_before = p["score"]
+        if now != p["texts"]:  # other paragraphs were edited in Word: does this rewrite still help the passage as it is?
+            raw = cut_raw = None
+            if hasattr(self.engine, "passage_both"):
+                score_before, raw = self.engine.passage_both(now)
+                cut_raw = self.engine.logit_at(cutoff)
+            else:
+                score_before = self.engine.passage_score(now)
+            score_before = round(score_before, 3)
+            if qualify(self.engine, now, para["pos"], text, score_before, cutoff, raw, cut_raw) is None:
+                return 409, {"error": CHANGED_AROUND, "rescan_passage": True}
+        texts, score, group, progress = self._rescore(stored, p, now, {para["pos"]: text})
         before = para["hash"]
         with self.lock:
             path = ledger_path(stored["doc_path"], self.home)
@@ -270,23 +284,35 @@ class Api:
 
             led = load_ledger(path)
             ledger_id = stored.get("ledger_ids", {}).get(p["id"], p["id"])
-            record_replace(led, ledger_id, before, para_hash(text), self.queue.rewriter, p["score"], score, words=len(text.split()))
+            record_replace(led, ledger_id, before, para_hash(text), self.queue.rewriter, score_before, score, words=len(text.split()))
             save_ledger(led, path)
             p["texts"], p["score"], p["group"], p["progress"] = texts, score, group or "cleared", progress
             para["text"], para["hash"], para["replaced"] = text, para_hash(text), True
         return 200, {"text": text, "score": score, "clears": score <= cutoff, "group": group, "new_hash": para["hash"],
                      "ledger_id": ledger_id, "progress": progress}
 
-    def _rescore(self, stored: dict, p: dict, para: dict, text: str):
-        """The passage with one paragraph's new text: its texts, score, group (None once below half the cut-off) and how far
-        it has moved toward the cut-off since it was first changed, measured on the raw score (the shown score is flat
-        near the top)."""
+    @staticmethod
+    def _now_texts(p: dict, now: Optional[dict], skip=frozenset()) -> list[str]:
+        """The passage's texts as Word has them now: ``now`` maps a paragraph's place in the passage to its text. A place
+        not sent, or whose text only differs in spacing, keeps the scanned text."""
+        texts = list(p["texts"])
+        for key, text in (now or {}).items():
+            pos = int(key)
+            if 0 <= pos < len(texts) and pos not in skip and para_hash(str(text)) != para_hash(texts[pos]):
+                texts[pos] = str(text)
+        return texts
+
+    def _rescore(self, stored: dict, p: dict, base: list[str], changes: dict):
+        """The passage ``base`` with ``changes`` (place -> new text) put in: its texts, score, group (None once below half
+        the cut-off) and how far it has moved toward the cut-off since it was first changed, measured on the raw score (the
+        shown score is flat near the top)."""
         cutoff = self.engine.threshold(stored["sensitivity"])
         progress = None
         if hasattr(self.engine, "passage_both"):
             start = p.setdefault("start_raw", self.engine.passage_both(p["texts"])[1])  # where the passage began
-        texts = list(p["texts"])
-        texts[para["pos"]] = text
+        texts = list(base)
+        for pos, text in changes.items():
+            texts[pos] = text
         if hasattr(self.engine, "passage_both"):
             score, raw = self.engine.passage_both(texts)
             cut = self.engine.logit_at(cutoff)
@@ -429,7 +455,7 @@ class Api:
             record_edit(led, "sentence", job["hash"], para_hash(paragraph), self.queue.rewriter, len(version["text"].split()), ledger_id)
             save_ledger(led, path)
             if p is not None:
-                texts, score, group, progress = self._rescore(stored, p, para, paragraph)
+                texts, score, group, progress = self._rescore(stored, p, p["texts"], {para["pos"]: paragraph})
                 p["texts"], p["score"], p["group"], p["progress"] = texts, score, group or "cleared", progress
                 para["text"], para["hash"] = paragraph, para_hash(paragraph)
                 out.update(passage_id=p["id"], score=score, group=group, progress=progress,
