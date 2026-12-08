@@ -399,3 +399,43 @@ def test_combine_offers_the_full_helpful_set_when_nothing_reaches_the_target():
     offer = combine(Words(), texts, _options([_w(7, "a")], [_w(6, "b")], [_w(5, "c")]), cutoff=0.2)
     assert offer["reaches"] is None and [p["pos"] for p in offer["paragraphs"]] == [0, 1]
     assert 0 < offer["toward"] < 1
+
+
+# ---------------------------------------------------------------- drafts already on disk
+
+
+def test_drafts_already_on_disk_are_shown_without_writing_even_for_paragraphs_that_wait_to_be_asked(tmp_path):
+    q, _ = _queue(tmp_path)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q.run_pending()
+    for on_request in (False, True):
+        q2, seen = _queue(tmp_path, lambda p: (_ for _ in ()).throw(AssertionError("should not be asked")))
+        q2.on_request_only = on_request
+        q2.enqueue([_passage("weak", "h1"), _passage("weak", "h9", window=2)], cutoff=0.3)
+        q2.run_pending()
+        assert q2.get("h1")["state"] == "ready" and q2.get("h9")["state"] == "on_request" and not seen
+
+
+def test_a_job_waiting_on_the_disk_never_writes_if_the_drafts_are_gone(tmp_path):
+    q, _ = _queue(tmp_path)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q.run_pending()
+    q2, seen = _queue(tmp_path)
+    q2.on_request_only = True
+    q2.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    for f in tmp_path.glob("h1-*.json"):
+        f.unlink()
+    q2.run_pending()
+    assert seen == [] and q2.get("h1")["state"] == "on_request"
+
+
+def test_prioritise_many_queues_in_the_order_given_ahead_of_the_rest(tmp_path):
+    q, seen = _queue(tmp_path)
+    q.enqueue([_passage("strong", "s", "strong text here", 1), _passage("weak", "w1", "weak one", 2),
+               _passage("weak", "w2", "weak two", 3)], cutoff=0.3)
+    assert q.prioritise_many(["w1", "w2", "nope"]) == 2
+    done = []
+    q.on_ready = done.append
+    q.run_pending()
+    assert [text for _, text in seen][::2] == ["weak one", "weak two", "strong text here"] and done == ["w1", "w2", "s"]
+    assert q.prioritise_many(["w1"]) == 0  # already written

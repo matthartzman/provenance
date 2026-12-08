@@ -14,6 +14,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
 
@@ -26,7 +27,8 @@ from .usage import record_usage, usage_totals
 from .alternatives import grade_alternatives, load_alternatives, options_for
 from .ledger import DECISIONS, ledger_path, open_ledger, record_decision, record_edit, record_replace
 from .phrases import find_phrases, phrase_patterns, phrase_table, sentence_span
-from .rewrite import RewriteQueue, _plain_reason, own_samples, parse_versions, pick_excerpts, qualify, sentence_prompt
+from .rewrite import (RewriteQueue, _plain_reason, combine, grade_set, own_samples, parse_versions, pick_excerpts, qualify,
+                      sentence_prompt)
 
 DEFAULT_REWRITER = "gemma4:latest"
 DEFAULT_CLAUDE = "claude-sonnet-5-5"
@@ -45,6 +47,9 @@ EXPIRED = (410, {"error": "Scan expired; Rescan."})
 STALE = "This paragraph changed since the scan; Rescan."
 CHANGED_AROUND = ("Your edits elsewhere in this passage changed what this rewrite does: it no longer lowers the score. "
                   "Scan this passage again for rewrites of it as it is now.")
+OFFER_CHANGED = "This offer changed since it was shown; look at it again."
+NOTHING_TO_RECORD = "Nothing to record; Scan again."
+KEEP_OFFERS = 500  # worked-out passage offers kept, by the text and drafts they were worked out from
 
 
 def ollama_factory(model: str):
@@ -95,6 +100,11 @@ class Api:
         self._loader: Optional[threading.Thread] = None
         self.patterns = phrase_patterns()
         queue.phrase_finder = lambda text: find_phrases(text, self.patterns, self.phrases)  # a rewrite may not add these
+        self.combos: "OrderedDict[tuple, Optional[dict]]" = OrderedDict()
+        self.dirty: "OrderedDict[tuple, frozenset]" = OrderedDict()  # (scan, passage) whose offer is to be worked out
+        self.dirty_cond = threading.Condition()
+        self.sets: dict = {}  # several-paragraph replaces checked and waiting for Word, by token
+        queue.on_ready = self._paragraph_ready
         self.phrases: dict = {}  # phrase -> counts in your writing and the AI samples; built with the style examples
         self.alts = load_alternatives()
         self.jobs: dict = {}  # in-context suggestion jobs, by id
@@ -123,6 +133,10 @@ class Api:
             ("POST", "/prioritise"): self.prioritise,
             ("POST", "/replace"): self.replace,
             ("POST", "/rescan-passage"): self.rescan_passage,
+            ("GET", "/passage-rewrites"): self.passage_rewrites,
+            ("POST", "/prioritise-passage"): self.prioritise_passage,
+            ("POST", "/replace-set"): self.replace_set,
+            ("POST", "/replace-set-done"): self.replace_set_done,
             ("POST", "/decide"): self.decide,
             ("POST", "/phrase-swap"): self.phrase_swap,
             ("POST", "/phrase-suggest"): self.phrase_suggest,
@@ -157,6 +171,8 @@ class Api:
         out = self.engine.scan(data, paragraphs, sensitivity, doc_path)
         stored = self.engine.scans[out["scan_id"]]
         stored["word_paragraphs"] = list(paragraphs)  # as Word has them: in-context suggestions work on these
+        for p in stored["passages"].values():
+            p["first_group"] = p["group"]  # a flagged passage the author took under the line reads Clear
         if self._loader is not None and self._loader.is_alive():  # the first scan after start waits for the style examples (~40 s)
             self.engine.set_scan_phase("finishing")
             self._loader.join(timeout=120)
@@ -219,12 +235,221 @@ class Api:
         stored = self.engine.scans.get(q.get("scan_id", ""))
         if stored is None:
             return EXPIRED
-        hashes = []
-        for p in stored["passages"].values():
+        hashes, ready, combining = [], {}, False
+        dismissed = self._dismissed(q)
+        for pid, p in stored["passages"].items():
             for para in p["paragraphs"]:
                 self._regrade_if_stale(stored, p, para)  # so a badge never counts a rewrite that no longer helps
                 hashes.append(para["hash"])
-        return 200, {"states": self.queue.states(hashes), "sends_text": self.queue.on_request_only}
+            job = self._offer_job(stored, p, dismissed)
+            if job is None:
+                continue
+            if job[0] in self.combos:  # a poll never scores: it reports what has been worked out and asks for the rest
+                if self.combos[job[0]]:
+                    ready[pid] = "ready"
+            else:
+                self._want_offer(q["scan_id"], pid, dismissed)
+                combining = True
+        return 200, {"states": self.queue.states(hashes), "passages": ready, "combining": combining,
+                     "sends_text": self.queue.on_request_only}
+
+    # ------------------------------------------------------------ rewrites for a whole passage
+
+    @staticmethod
+    def _dismissed(request: dict) -> frozenset:
+        """Paragraphs the author set aside in the pane (a list, or comma-separated in a query): offers leave them alone."""
+        given = request.get("dismissed") or []
+        return frozenset(given.split(",") if isinstance(given, str) else given)
+
+    @staticmethod
+    def _offerable(p: dict) -> bool:
+        """Whether a passage gets rewrites of its own: several paragraphs, no answer yet, and not already reading Clear."""
+        cleared = p["group"] == "cleared" or (p.get("first_group") in ("strong", "mild") and p["group"] == "weak")
+        return len(p["paragraphs"]) >= 2 and not p.get("decision") and not cleared
+
+    @staticmethod
+    def _members(p: dict, dismissed: frozenset) -> list[dict]:
+        """The paragraphs a passage rewrite may change, in page order."""
+        return [x for x in p["paragraphs"] if not x.get("replaced") and x["hash"] not in dismissed]
+
+    def _offer_job(self, stored: dict, p: dict, dismissed: frozenset):
+        """What a passage's offer is worked out from: (the key it is kept under, texts, options, cut-off), or None while
+        there is nothing to work it out from."""
+        if not self._offerable(p):
+            return None
+        options = [(x["pos"], x["hash"], self.queue.drafts(x["hash"])) for x in self._members(p, dismissed)]
+        options = [(pos, h, d) for pos, h, d in options if d]
+        if not options:
+            return None
+        cutoff = self.engine.threshold(stored["sensitivity"])
+        texts = list(p["texts"])
+        key = (tuple(texts), cutoff, tuple((pos, h, tuple(d)) for pos, h, d in options))
+        return key, texts, options, cutoff
+
+    def _combo(self, stored: dict, p: dict, dismissed: frozenset) -> Optional[dict]:
+        job = self._offer_job(stored, p, dismissed)
+        if job is None:
+            return None
+        key, texts, options, cutoff = job
+        if key not in self.combos:
+            offer = combine(self.engine, texts, options, cutoff)
+            with self.dirty_cond:
+                self.combos[key] = offer
+                while len(self.combos) > KEEP_OFFERS:
+                    self.combos.popitem(last=False)
+        return self.combos.get(key)
+
+    def _want_offer(self, scan_id: str, passage_id: str, dismissed: frozenset = frozenset()) -> None:
+        with self.dirty_cond:
+            self.dirty[(scan_id, passage_id)] = dismissed
+            self.dirty_cond.notify_all()
+
+    def _paragraph_ready(self, key: str) -> None:
+        """A paragraph (or passage) was written: work out the offers of the passages holding it, ready for the next look."""
+        for scan_id, stored in list(self.engine.scans.items())[-1:]:
+            for pid, p in list(stored["passages"].items()):
+                if any(x["hash"] == key for x in p["paragraphs"]):
+                    self._want_offer(scan_id, pid)
+
+    def combine_pending(self) -> None:
+        """Work out every offer waiting to be (the background thread does the same)."""
+        while True:
+            with self.dirty_cond:
+                if not self.dirty:
+                    return
+                (scan_id, pid), dismissed = self.dirty.popitem(last=False)
+            job = None
+            try:
+                stored = self.engine.scans.get(scan_id)
+                p = stored and stored["passages"].get(pid)
+                if p:
+                    job = self._offer_job(stored, p, dismissed)
+                    self._combo(stored, p, dismissed)
+            except Exception:  # an offer that cannot be worked out only costs a badge; opening the passage says why
+                if job:
+                    self.combos[job[0]] = None  # not asked for again, so the pane stops waiting for it
+
+    def start(self) -> None:
+        def loop():
+            while True:
+                with self.dirty_cond:
+                    while not self.dirty:
+                        self.dirty_cond.wait()
+                self.combine_pending()
+
+        threading.Thread(target=loop, daemon=True, name="passage-offers").start()
+
+    def _passage(self, request: dict):
+        """(stored scan, passage, None), or (None, None, the error answer)."""
+        stored = self.engine.scans.get(request.get("scan_id", ""))
+        if stored is None:
+            return None, None, EXPIRED
+        p = stored["passages"].get(request.get("passage_id", ""))
+        if p is None:
+            return None, None, (404, {"error": "That passage is not in this scan; Rescan."})
+        return stored, p, None
+
+    def passage_rewrites(self, q: dict):
+        """A passage's own rewrites: how much is written, what is still to ask for, and the offer from the drafts so far."""
+        stored, p, error = self._passage(q)
+        if error:
+            return error
+        dismissed = self._dismissed(q)
+        members = self._members(p, dismissed) if self._offerable(p) else []
+        got = [(x["hash"], self.queue.get(x["hash"])) for x in members]
+        return 200, {"written": sum(r["state"] == "ready" for _, r in got), "total": len(members),
+                     "to_write": [h for h, r in got if r["state"] in ("on_request", "unavailable")],
+                     "busy": self._busy(p, [r for _, r in got]), "combo": self._combo(stored, p, dismissed), "whole": None,
+                     "seconds_per_paragraph": self.queue.timing()["seconds_per_paragraph"],
+                     "sends_text": self.queue.on_request_only}
+
+    def _busy(self, p: dict, answers: list[dict]) -> Optional[dict]:
+        """The passage's wait, from its paragraphs being written or queued: when the last of them will be done."""
+        waiting = [r for r in answers if r["state"] in ("pending", "running")]
+        if not waiting:
+            return None
+        running = next((r for r in waiting if r["state"] == "running"), None)
+        left = [r["left"] for r in waiting]
+        return {"state": "running" if running else "pending", "ahead": min(r.get("ahead") or 0 for r in waiting),
+                "running_for": running["running_for"] if running else None,
+                "left": None if any(x is None for x in left) else max(left),
+                "elapsed": round(self.queue.clock() - p["asked_at"], 1) if "asked_at" in p else self.queue.timing()["elapsed"]}
+
+    def prioritise_passage(self, body: dict):
+        """Ask for every paragraph of the passage that has no drafts yet, together, in page order."""
+        stored, p, error = self._passage(body)
+        if error:
+            return error
+        queued = self.queue.prioritise_many([x["hash"] for x in self._members(p, self._dismissed(body))])
+        if queued:
+            p["asked_at"] = self.queue.clock()
+        return 200, {"queued": queued}
+
+    def replace_set(self, body: dict):
+        """Check a several-paragraph replace before Word makes it: the offer is still the one shown, none of its
+        paragraphs changed, and it still helps the passage as it is now. Nothing is changed or recorded here."""
+        stored, p, error = self._passage(body)
+        if error:
+            return error
+        if not stored["doc_path"]:
+            raise ValueError("Save the document first, so the review log knows which file the replacement belongs to.")
+        dismissed = self._dismissed(body)
+        expect = [str(h) for h in body.get("expect") or []]
+        sent = body.get("passage_now") or {}
+        by_hash = {x["hash"]: x for x in p["paragraphs"]}
+        for h in expect:  # every paragraph to be swapped is exactly as scanned, or none is
+            para = by_hash.get(h)
+            if para is None or str(para["pos"]) not in sent or para_hash(str(sent[str(para["pos"])])) != h:
+                return 409, {"error": STALE}
+        offer = self._combo(stored, p, dismissed)
+        shown = body.get("drafts")
+        if (not offer or [c["hash"] for c in offer["paragraphs"]] != expect
+                or (shown is not None and [c["text"] for c in offer["paragraphs"]] != shown)):
+            return 409, {"error": OFFER_CHANGED}
+        cutoff = self.engine.threshold(stored["sensitivity"])
+        now = self._now_texts(p, sent)
+        if now != p["texts"] and grade_set(self.engine, now, offer["paragraphs"], cutoff) is None:
+            return 409, {"error": CHANGED_AROUND, "rescan_passage": True}
+        token = secrets.token_hex(8)
+        with self.lock:
+            for old in [k for k, v in self.sets.items() if time.monotonic() - v["at"] > 600]:
+                del self.sets[old]
+            self.sets[token] = {"at": time.monotonic(), "scan_id": body["scan_id"], "passage_id": p["id"], "now": now,
+                                "changes": offer["paragraphs"]}
+        return 200, {"token": token, "paragraphs": [{"hash": c["hash"], "text": c["text"]} for c in offer["paragraphs"]]}
+
+    def replace_set_done(self, body: dict):
+        """Word has swapped every paragraph of a checked set: record each in the review log and update the passage."""
+        stored, p, error = self._passage(body)
+        if error:
+            return error
+        with self.lock:
+            entry = self.sets.get(body.get("token", ""))
+            if not entry or (entry["scan_id"], entry["passage_id"]) != (body["scan_id"], p["id"]) or time.monotonic() - entry["at"] > 600:
+                return 409, {"error": NOTHING_TO_RECORD}
+        now, changes = entry["now"], entry["changes"]
+        before = round(self.engine.passage_score(now), 3)
+        texts, score, group, progress = self._rescore(stored, p, now, {c["pos"]: c["text"] for c in changes})
+        with self.lock:
+            if self.sets.pop(body["token"], None) is None:
+                return 409, {"error": NOTHING_TO_RECORD}
+            path = ledger_path(stored["doc_path"], self.home)
+            from ..remediate import load_ledger
+
+            led = load_ledger(path)
+            ledger_id = stored.get("ledger_ids", {}).get(p["id"], p["id"])
+            for c in changes:
+                record_replace(led, ledger_id, c["hash"], para_hash(c["text"]), self.queue.rewriter, before, score,
+                               words=len(c["text"].split()))
+            save_ledger(led, path)
+            p["texts"], p["score"], p["group"], p["progress"] = texts, score, group or "cleared", progress
+            done = []
+            for c in changes:
+                para = next(x for x in p["paragraphs"] if x["pos"] == c["pos"])
+                para.update(text=c["text"], hash=para_hash(c["text"]), replaced=True)
+                done.append({"hash": c["hash"], "new_hash": para["hash"], "text": c["text"]})
+        return 200, {"score": score, "group": group, "progress": progress,
+                     "clears": score <= self.engine.threshold(stored["sensitivity"]), "paragraphs": done, "ledger_id": ledger_id}
 
     def _regrade_if_stale(self, stored: dict, p: dict, para: dict):
         """Another paragraph of this passage was replaced since its rewrites were graded: grade them against it now
@@ -659,4 +884,5 @@ def build_default_api(home: Path = ADDIN_HOME, sources_file: Path = Path("calibr
     else:
         api.samples = []
     queue.start()
+    api.start()
     return api
