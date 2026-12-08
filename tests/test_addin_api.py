@@ -600,3 +600,65 @@ def test_the_service_lets_the_queue_see_the_marked_stock_phrases(service):
     api = service[1]
     api.phrases = {"moreover": {"label": "moreover", "ratio": 9.0, "own_hits": 0, "ai_hits": 30}}
     assert [h["phrase"] for h in api.queue.phrase_finder("Moreover, it rained.")] == ["moreover"]
+
+
+# ---------------------------------------------------------------- a Replace is graded against the passage as it is in Word now
+
+
+def _two_paragraph_passage(service, book_docx):
+    """A scan with a passage of two or more paragraphs, rewrites written. The fake raw score is 5; "Short rewrite."
+    anywhere in the passage takes 2 off, unless a paragraph says "Everything changed", which swamps it; each paragraph
+    saying "Mildly edited" takes 0.5 off."""
+    base, api, eng, queue, home = service
+
+    def both(texts):
+        raw = 5.0
+        if "Short rewrite." in texts and not any(t.startswith("Everything changed") for t in texts):
+            raw -= 2.0
+        raw -= 0.5 * sum(t.startswith("Mildly edited") for t in texts)
+        return 0.99 if raw > 4 else 0.97 if raw > 2.6 else 0.96, raw
+
+    eng.passage_both = both
+    eng.logit_at = lambda p: 1.0
+    status, out = _scan(base, book_docx)
+    p = next(x for x in out["passages"] if len(x["paragraphs"]) >= 2)
+    queue.run_pending()
+    return base, api, eng, home, out, p
+
+
+def _replace_body(out, p, para, **extra):
+    return {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": para["hash"], "current_text": para["text"],
+            "rewrite_index": 0, **extra}
+
+
+def test_a_replace_is_graded_against_the_passage_as_it_is_now(service, book_docx):
+    base, api, eng, home, out, p = _two_paragraph_passage(service, book_docx)
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    stored = api.engine.scans[out["scan_id"]]["passages"][p["id"]]
+    texts_before = list(stored["texts"])
+    log_before = ledger_path("C:/books/draft.docx", home).read_text(encoding="utf-8")
+    status, res = call(base + "/replace", _replace_body(out, p, first,
+                       passage_now={str(second["pos"]): "Everything changed here, in my own words."}))
+    assert status == 409 and "Your edits elsewhere in this passage" in res["error"] and res["rescan_passage"] is True
+    assert ledger_path("C:/books/draft.docx", home).read_text(encoding="utf-8") == log_before
+    assert stored["texts"] == texts_before and not stored["paragraphs"][0].get("replaced")
+
+
+def test_a_replace_after_a_harmless_neighbour_edit_scores_the_passage_as_it_is(service, book_docx):
+    base, api, eng, home, out, p = _two_paragraph_passage(service, book_docx)
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    stored = api.engine.scans[out["scan_id"]]["passages"][p["id"]]
+    edited = "Mildly edited by me since the scan."
+    expected = list(stored["texts"])
+    expected[first["pos"]], expected[second["pos"]] = "Short rewrite.", edited
+    # the target's own entry in passage_now is ignored: current_text speaks for it
+    status, res = call(base + "/replace", _replace_body(out, p, first,
+                       passage_now={str(second["pos"]): edited, str(first["pos"]): "not used"}))
+    assert status == 200
+    assert res["score"] == round(eng.passage_score(expected), 3)
+    assert stored["texts"] == expected
+    led = load_ledger(ledger_path("C:/books/draft.docx", home))
+    event = next(f for f in led["flags"] if f["status"] == "replaced")["history"][-1]
+    now = list(expected)
+    now[first["pos"]] = first["text"]
+    assert event["score_before"] == round(eng.passage_score(now), 3) and event["score_after"] == res["score"]

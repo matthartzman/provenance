@@ -96,6 +96,29 @@ export function nearestIndex(hashes, want, start) {
   return best;
 }
 
+/**
+ * Where each paragraph of a passage is in Word now: {pos: word index}, or null when paragraphs were added or removed
+ * inside it. ``hashes`` and ``texts`` are the document's paragraphs now. Paragraphs still unchanged show how far the
+ * passage has moved, and they must all agree. An edited one between two unchanged ones is in its place; any other is
+ * taken only if what is there still reads like it, so another paragraph is never taken for it.
+ */
+export function passageNowIndexes(passage, hashes, texts) {
+  const paras = passage.paragraphs;
+  const found = paras.map((x) => nearestIndex(hashes, x.hash, x.word_index));
+  const shifts = new Set(paras.map((x, i) => (found[i] < 0 ? null : found[i] - x.word_index)).filter((s) => s !== null));
+  if (shifts.size > 1) return null;
+  const shift = shifts.size ? [...shifts][0] : 0;
+  const anchored = found.map((i, k) => (i >= 0 ? k : -1)).filter((k) => k >= 0);
+  const out = {};
+  for (const [k, x] of paras.entries()) {
+    const at = x.word_index + shift;
+    const between = anchored.length && k > anchored[0] && k < anchored[anchored.length - 1];
+    if (found[k] < 0 && !(at >= 0 && at < hashes.length && (between || editedVersionOf(x.text, texts[at])))) return null;
+    out[x.pos] = at;
+  }
+  return out;
+}
+
 export const MAX_UPLOAD_BYTES = 75 * 1024 * 1024;  // the service takes 100 MB of request; base64 adds a third
 
 export function uploadTooLarge(bytes) {
@@ -556,6 +579,7 @@ export const COPY = {
   saveFirst: "Save the document first: Keep and Replace are recorded against the file.",
   phraseHint: "A hint, not a finding: people use these too. Keep it if it is how you write; otherwise say it your own way.",
   tables: (n) => `${n} passage${n === 1 ? " in tables was not checked closely and is" : "s in tables were not checked closely and are"} not underlined.`,
+  paragraphsMoved: "Paragraphs were added or removed in this passage. Scan the whole document again.",
   dashSummary: (n) => (n === 1 ? "1 change, to the punctuation its sentence needs." : `${n} changes, each to the punctuation its sentence needs.`),
   dashDone: (changed, missed) => `Changed ${changed}.${missed ? ` ${missed} could not be found (their paragraphs changed); Rescan.` : ""} Use Undo in Word to reverse.`,
 };

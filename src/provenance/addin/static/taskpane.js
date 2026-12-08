@@ -3,7 +3,7 @@
 import {
   CARD_TITLE, COPY, GROUP_TITLE, MAX_UPLOAD_BYTES, REWRITER_CARDS, alternativeLine, badgeFor, cardKey, colourFor, contextLabel,
   contextWaitText, decisionText, detailsRows, editedVersionOf, groupCounts, isDarkColour, joinSlices, meterModel, moveHash, nearestIndex,
-  navList, canStep, cursorAction, patchState, listFilter, nextMarkedParagraph, noRewriteText, opening, paraHash, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
+  navList, canStep, cursorAction, patchState, listFilter, nextMarkedParagraph, noRewriteText, opening, paraHash, passageNowIndexes, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
   replacedText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
   shouldFollow, showingWhere, statusLine, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
   waitingProgress, wordDiff, wordText,
@@ -232,6 +232,19 @@ async function locate(items, entry) {
   if (i < 0) return null;
   entry.para.word_index = i;
   return items[i];
+}
+
+/** The passage as it is in Word now, from one read of the document: each paragraph's place and its text by position,
+ * which every change sends so the service grades it against what is really there. */
+async function readPassage(ctx, passage) {
+  const ps = ctx.document.body.paragraphs;
+  ps.load("items/text");
+  await ctx.sync();
+  const texts = ps.items.map((p) => wordText(p.text));
+  const hashes = await Promise.all(texts.map(paraHash));
+  const at = passageNowIndexes(passage, hashes, texts);
+  if (!at) throw new Error(COPY.paragraphsMoved);
+  return { items: ps.items, at, now: Object.fromEntries(Object.entries(at).map(([pos, i]) => [pos, texts[i]])) };
 }
 
 async function findParagraph(ctx, entry) {
@@ -683,7 +696,9 @@ async function replace(hash, index, btn) {
       const current = wordText(p.text);
       const check = replaceAllowed({ ...(await countBlockers(ctx, p)), currentHash: await paraHash(current), scannedHash: hash });
       if (!check.ok) throw new Error(check.why);
-      res = await api("/replace", { scan_id: S.scan.scan_id, passage_id: entry.passage.id, hash, current_text: current, rewrite_index: index });
+      const { now } = await readPassage(ctx, entry.passage);
+      res = await api("/replace", { scan_id: S.scan.scan_id, passage_id: entry.passage.id, hash, current_text: current, rewrite_index: index,
+        passage_now: now });
       S.selfSelect = Date.now();
       p.insertText(res.text, "Replace");
       await ctx.sync();

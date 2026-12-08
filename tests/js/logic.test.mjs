@@ -4,6 +4,7 @@ import {
   pageOrder, visiblePassages, stepIn, positionText, nextMarkedParagraph, stepHint, shouldFollow,
   colourFor, groupCounts, joinSlices, normalise, paraHash, replaceAllowed, rewriteLabel, replacedText, meterPosition, meterModel, ratioLine, detailsRows, METER,
   readyToReplace, badgeFor, wordDiff, opening, showingWhere, rewriterChip, REWRITER_CARDS, COPY, isDarkColour, editedVersionOf, statusLine, toBase64, wordText,
+  passageNowIndexes,
 } from "../../src/provenance/addin/static/logic.mjs";
 
 test("normalise and hash match the Python side", async () => {
@@ -560,4 +561,26 @@ test("with nothing to filter, the list goes back to All so it can say Nothing fl
   assert.equal(listFilter("strong", 0, 0), "all");
   assert.equal(listFilter("phrases", 0, 2), "phrases");
   assert.equal(listFilter("mild", 3, 0), "mild");
+});
+
+// ---------------------------------------------------------------- the passage as it is in Word now
+
+test("the passage now is found by the paragraphs left unchanged, and not when one was added or removed inside it", () => {
+  const passage = { paragraphs: [{ hash: "a", text: "one two three four", word_index: 0, pos: 0 },
+    { hash: "b", text: "five six seven eight", word_index: 1, pos: 1 }, { hash: "c", text: "nine ten eleven twelve", word_index: 2, pos: 2 }] };
+  const t = (...h) => h.map(() => "x");
+  assert.deepEqual(passageNowIndexes(passage, ["z", "a", "B", "c"], t(1, 2, 3, 4)), { 0: 1, 1: 2, 2: 3 });  // b edited, one added above
+  assert.equal(passageNowIndexes(passage, ["a", "b", "new", "c"], t(1, 2, 3, 4)), null);                  // one added inside
+});
+
+test("an edited paragraph at the passage's edge, or in a passage with none unchanged, must still look like itself", () => {
+  const passage = { paragraphs: [{ hash: "a", text: "The gate was rusted shut when we arrived that spring.", word_index: 3, pos: 0 },
+    { hash: "b", text: "Nobody had the key, so we climbed over it in the rain.", word_index: 4, pos: 2 }] };
+  const edited = "Nobody had the key, so we climbed over it, soaked.";
+  assert.deepEqual(passageNowIndexes(passage, ["x", "y", "z", "a", "B"], ["", "", "", passage.paragraphs[0].text, edited]), { 0: 3, 2: 4 });
+  // b was removed: what now follows a is something else, so nothing is guessed
+  assert.equal(passageNowIndexes(passage, ["x", "y", "z", "a", "h"], ["", "", "", passage.paragraphs[0].text, "Chapter Two"]), null);
+  const both = [passage.paragraphs[0].text.replace("spring", "April"), edited];
+  assert.deepEqual(passageNowIndexes(passage, ["x", "y", "z", "A", "B"], ["", "", "", ...both]), { 0: 3, 2: 4 });
+  assert.equal(passageNowIndexes(passage, ["x", "y"], ["Something else entirely.", "And more of it."]), null);
 });
