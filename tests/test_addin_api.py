@@ -733,3 +733,170 @@ def test_a_ready_rewrite_is_graded_again_after_its_passage_is_scanned_again(serv
     status, again = _scan(base, path)
     assert status == 200
     assert toward(again["scan_id"], first["hash"]) == (0.67 if third is not None else 0.57)
+
+
+# ---------------------------------------------------------------- rewrites for a whole passage
+
+
+def _drafts_shorten(service, book_docx, on_request=False):
+    """Each draft is its paragraph's first three words. The raw score is 5, less 2.5 for each such draft in the passage
+    (the line is at raw 1), so two of them get a passage under it. A paragraph saying "Everything changed" swamps them."""
+    base, api, eng, queue, home = service
+    written = []
+
+    def reply(prompt):
+        text = " ".join(prompt.rsplit("PASSAGE:", 1)[1].split()[:3])
+        written.append(text)
+        return text
+
+    queue.factory = lambda t: reply
+
+    def both(texts):
+        shorts = 0 if any(t.startswith("Everything changed") for t in texts) else sum(len(t.split()) == 3 for t in texts)
+        raw = 5.0 - 2.5 * shorts
+        return (0.99 if raw > 1 else 0.10), raw
+
+    eng.passage_both = both
+    eng.logit_at = lambda p: 1.0
+    queue.on_request_only = on_request
+    status, out = _scan(base, book_docx)
+    p = next(x for x in out["passages"] if len(x["paragraphs"]) >= 2)
+    return base, api, queue, home, out, p, written
+
+
+def _passage_read(base, out, p, **extra):
+    query = "".join(f"&{k}={v}" for k, v in extra.items())
+    return call(f"{base}/passage-rewrites?scan_id={out['scan_id']}&passage_id={p['id']}{query}")
+
+
+def _set_body(out, p, offer, **extra):
+    now = {str(x["pos"]): x["text"] for x in p["paragraphs"]}
+    return {"scan_id": out["scan_id"], "passage_id": p["id"], "source": "combo", "expect": [c["hash"] for c in offer["paragraphs"]],
+            "drafts": [c["text"] for c in offer["paragraphs"]], "passage_now": now, **extra}
+
+
+def test_asking_for_a_passage_queues_every_paragraph_without_drafts_in_page_order(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx, on_request=True)
+    hashes = [x["hash"] for x in p["paragraphs"]]
+    status, pr = _passage_read(base, out, p)
+    assert status == 200 and (pr["written"], pr["total"], pr["to_write"]) == (0, len(hashes), hashes)
+    assert pr["combo"] is None and pr["whole"] is None and pr["busy"] is None and pr["sends_text"] is True
+    assert call(base + "/prioritise-passage", {"scan_id": out["scan_id"], "passage_id": p["id"]}) == (200, {"queued": len(hashes)})
+    _, pr = _passage_read(base, out, p)
+    assert pr["busy"]["state"] == "pending" and pr["to_write"] == []
+    queue.run_pending()
+    assert list(dict.fromkeys(written)) == [" ".join(x["text"].split()[:3]) for x in p["paragraphs"]]  # only these, in order
+    assert call(base + "/prioritise-passage", {"scan_id": "nope", "passage_id": p["id"]})[0] == 410
+
+
+def test_the_passage_read_offers_combined_drafts_once_its_paragraphs_are_written(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    queue.run_pending()
+    status, pr = _passage_read(base, out, p)
+    assert pr["written"] == pr["total"] == len(p["paragraphs"]) and pr["busy"] is None
+    offer = pr["combo"]
+    assert len(offer["paragraphs"]) == 2 and offer["reaches"] == "line" and offer["score"] == 0.1
+    # a dismissed paragraph is left alone
+    first = offer["paragraphs"][0]["hash"]
+    _, without = _passage_read(base, out, p, dismissed=first)
+    assert without["total"] == len(p["paragraphs"]) - 1
+    assert without["combo"] is None or first not in [c["hash"] for c in without["combo"]["paragraphs"]]
+    # an answer for the passage ends the offer
+    call(base + "/decide", {"scan_id": out["scan_id"], "passage_id": p["id"], "decision": "keep"})
+    assert _passage_read(base, out, p)[1]["combo"] is None
+
+
+def test_a_set_replace_checks_then_logs_only_after_word_succeeded(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    queue.run_pending()
+    offer = _passage_read(base, out, p)[1]["combo"]
+    log = ledger_path("C:/books/draft.docx", home)
+    before = log.read_text(encoding="utf-8")
+    status, checked = call(base + "/replace-set", _set_body(out, p, offer))
+    assert status == 200 and [x["hash"] for x in checked["paragraphs"]] == [c["hash"] for c in offer["paragraphs"]]
+    assert [x["text"] for x in checked["paragraphs"]] == [c["text"] for c in offer["paragraphs"]]
+    assert log.read_text(encoding="utf-8") == before  # nothing is recorded until Word has made the changes
+    done = {"scan_id": out["scan_id"], "passage_id": p["id"], "token": checked["token"]}
+    status, res = call(base + "/replace-set-done", done)
+    assert status == 200 and res["score"] == 0.1 and res["clears"] is True and res["progress"] == 1.0 and res["group"] is None
+    assert [x["new_hash"] for x in res["paragraphs"]] == [para_hash(c["text"]) for c in offer["paragraphs"]]
+    events = [e for f in load_ledger(log)["flags"] for e in f.get("history", []) if e["event"] == "replaced"]
+    assert [(e["before_hash"], e["score_before"], e["score_after"], e["words"]) for e in events] == [
+        (c["hash"], 0.99, 0.1, 3) for c in offer["paragraphs"]]
+    stored = api.engine.scans[out["scan_id"]]["passages"][p["id"]]
+    swapped = [x for x in stored["paragraphs"] if x.get("replaced")]
+    assert [x["hash"] for x in swapped] == [x["new_hash"] for x in res["paragraphs"]] and stored["group"] == "cleared"
+    assert call(base + "/replace-set-done", done)[0] == 409  # a token is used once
+
+
+def test_a_set_replace_refuses_when_one_paragraph_changed_and_replaces_none(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    queue.run_pending()
+    offer = _passage_read(base, out, p)[1]["combo"]
+    before = ledger_path("C:/books/draft.docx", home).read_text(encoding="utf-8")
+    body = _set_body(out, p, offer)
+    pos = str(offer["paragraphs"][1]["pos"])
+    body["passage_now"][pos] += " I edited this one."
+    status, res = call(base + "/replace-set", body)
+    assert status == 409 and "changed since the scan" in res["error"]
+    del body["passage_now"][pos]
+    assert call(base + "/replace-set", body)[0] == 409  # nor one that was not sent
+    assert ledger_path("C:/books/draft.docx", home).read_text(encoding="utf-8") == before
+
+
+def test_a_set_replace_refuses_when_the_offer_changed_since_it_was_shown(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    queue.run_pending()
+    offer = _passage_read(base, out, p)[1]["combo"]
+    body = _set_body(out, p, offer)
+    body["drafts"] = ["some other text"] + body["drafts"][1:]
+    status, res = call(base + "/replace-set", body)
+    assert status == 409 and "offer changed" in res["error"]
+    fewer = {"paragraphs": offer["paragraphs"][:1]}
+    assert call(base + "/replace-set", _set_body(out, p, fewer))[0] == 409
+
+
+def test_a_set_replace_is_graded_against_the_passage_as_it_is_now(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    queue.run_pending()
+    offer = _passage_read(base, out, p)[1]["combo"]
+    if len(p["paragraphs"]) == len(offer["paragraphs"]):  # give the passage a neighbour outside the set
+        stored = api.engine.scans[out["scan_id"]]["passages"][p["id"]]
+        stored["texts"].append("A neighbour that no draft touches.")
+    pos = len(api.engine.scans[out["scan_id"]]["passages"][p["id"]]["texts"]) - 1
+    offer = _passage_read(base, out, p)[1]["combo"]
+    outside = next(i for i in range(pos, -1, -1) if i not in [c["pos"] for c in offer["paragraphs"]])
+    body = _set_body(out, p, offer)
+    body["passage_now"][str(outside)] = "Everything changed in the neighbour."
+    status, res = call(base + "/replace-set", body)
+    assert status == 409 and "Your edits elsewhere" in res["error"] and res["rescan_passage"] is True
+
+
+def test_the_list_states_say_which_passages_have_a_passage_rewrite_ready(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    url = f"{base}/suggestion-states?scan_id={out['scan_id']}"
+    assert call(url)[1]["passages"] == {}
+    queue.run_pending()
+    api.combine_pending()  # what the service does in the background as paragraphs finish
+    res = call(url)[1]
+    assert res["passages"][p["id"]] == "ready" and res["combining"] is False
+    # the same document scanned again: the offer is already known
+    _, again = _scan(base, book_docx)
+    assert call(f"{base}/suggestion-states?scan_id={again['scan_id']}")[1]["passages"][p["id"]] == "ready"
+    # with nothing worked out yet, a poll never scores: it says it is working, and the next one has it
+    api.combos.clear()
+    first = call(url)[1]
+    assert first["passages"] == {} and first["combining"] is True
+    api.combine_pending()
+    assert call(url)[1]["passages"][p["id"]] == "ready"
+
+
+def test_an_offer_that_cannot_be_worked_out_does_not_keep_the_pane_polling(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    queue.run_pending()
+    api.combos.clear()
+    url = f"{base}/suggestion-states?scan_id={out['scan_id']}"
+    api.engine.passage_both = lambda texts: (_ for _ in ()).throw(RuntimeError("the detector fell over"))
+    assert call(url)[1]["combining"] is True
+    api.combine_pending()
+    assert call(url)[1]["combining"] is False
