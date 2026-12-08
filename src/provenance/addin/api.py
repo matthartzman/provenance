@@ -49,13 +49,18 @@ CHANGED_AROUND = ("Your edits elsewhere in this passage changed what this rewrit
                   "Scan this passage again for rewrites of it as it is now.")
 OFFER_CHANGED = "This offer changed since it was shown; look at it again."
 NOTHING_TO_RECORD = "Nothing to record; Scan again."
+NO_GAIN_WHOLE = "Rewriting the whole passage did not lower the passage's score enough, so none is shown."
 KEEP_OFFERS = 500  # worked-out passage offers kept, by the text and drafts they were worked out from
 
 
 def ollama_factory(model: str):
     from ..aigen import ollama_completer
 
-    return lambda t: ollama_completer(model, temperature=t, timeout=600, min_words=1)
+    def make(t, timeout=600):
+        return ollama_completer(model, temperature=t, timeout=timeout, min_words=1)
+
+    make.long = lambda t: make(t, timeout=1800)  # a whole passage in one answer
+    return make
 
 
 def model_descriptors(name: str, size: float, parameter_size: str) -> list[str]:
@@ -135,6 +140,7 @@ class Api:
             ("POST", "/rescan-passage"): self.rescan_passage,
             ("GET", "/passage-rewrites"): self.passage_rewrites,
             ("POST", "/prioritise-passage"): self.prioritise_passage,
+            ("POST", "/rewrite-passage"): self.rewrite_passage,
             ("POST", "/replace-set"): self.replace_set,
             ("POST", "/replace-set-done"): self.replace_set_done,
             ("POST", "/decide"): self.decide,
@@ -192,6 +198,8 @@ class Api:
             elif self.samples:
                 self.queue.excerpts = pick_excerpts(self.samples, "\n".join(paragraphs), include_undated=self.settings["include_undated"])
             self.queue.enqueue(list(stored["passages"].values()), cutoff=self.engine.threshold(sensitivity))
+            for p in stored["passages"].values():
+                self._load_whole(stored, p)
         out["phrases"] = [hit for i, text in enumerate(paragraphs) for hit in self._hints(text, word_index=i)]
         out["phrases_ready"] = bool(self.phrases)
         out["rewrites_on_request"] = self.queue.on_request_only  # Claude: nothing is written (or sent) until asked
@@ -245,7 +253,7 @@ class Api:
             if job is None:
                 continue
             if job[0] in self.combos:  # a poll never scores: it reports what has been worked out and asks for the rest
-                if self.combos[job[0]]:
+                if any(self.combos[job[0]].values()):
                     ready[pid] = "ready"
             else:
                 self._want_offer(q["scan_id"], pid, dismissed)
@@ -273,31 +281,76 @@ class Api:
         return [x for x in p["paragraphs"] if not x.get("replaced") and x["hash"] not in dismissed]
 
     def _offer_job(self, stored: dict, p: dict, dismissed: frozenset):
-        """What a passage's offer is worked out from: (the key it is kept under, texts, options, cut-off), or None while
-        there is nothing to work it out from."""
+        """What a passage's offers are worked out from: (the key they are kept under, texts, drafts by paragraph, the
+        whole-passage rewrite's changes, cut-off), or None while there is nothing to work them out from."""
         if not self._offerable(p):
             return None
         options = [(x["pos"], x["hash"], self.queue.drafts(x["hash"])) for x in self._members(p, dismissed)]
         options = [(pos, h, d) for pos, h, d in options if d]
-        if not options:
+        parts = self.queue.get(self._whole_key(p))["whole"] or []
+        changes = [{"pos": x["pos"], "hash": x["hash"], "text": new} for x, new in zip(p["paragraphs"], parts)
+                   if para_hash(new) != x["hash"] and x["hash"] not in dismissed]  # one returned unchanged is left alone
+        if not options and not changes:
             return None
         cutoff = self.engine.threshold(stored["sensitivity"])
         texts = list(p["texts"])
-        key = (tuple(texts), cutoff, tuple((pos, h, tuple(d)) for pos, h, d in options))
-        return key, texts, options, cutoff
+        key = (tuple(texts), cutoff, tuple((pos, h, tuple(d)) for pos, h, d in options),
+               tuple((c["pos"], c["hash"], c["text"]) for c in changes))
+        return key, texts, options, changes, cutoff
 
-    def _combo(self, stored: dict, p: dict, dismissed: frozenset) -> Optional[dict]:
+    def _offers(self, stored: dict, p: dict, dismissed: frozenset) -> dict:
+        """{"combo": the offer from the paragraphs' drafts, "whole": the offer from the whole-passage rewrite}."""
         job = self._offer_job(stored, p, dismissed)
         if job is None:
+            return {"combo": None, "whole": None}
+        key, texts, options, changes, cutoff = job
+        found = self.combos.get(key)
+        if found is None:
+            found = {"combo": combine(self.engine, texts, options, cutoff),
+                     "whole": grade_set(self.engine, texts, changes, cutoff) if changes else None}
+            self._keep(key, found)
+        return found
+
+    def _keep(self, key: tuple, found: dict) -> None:
+        with self.dirty_cond:
+            self.combos[key] = found
+            while len(self.combos) > KEEP_OFFERS:
+                self.combos.popitem(last=False)
+
+    def _whole_key(self, p: dict) -> str:
+        return self.queue.passage_key([x["hash"] for x in p["paragraphs"]])
+
+    def _ask_whole(self, stored: dict, p: dict, cached_only: bool = False) -> None:
+        self.queue.ask_passage(self._whole_key(p), [{"hash": x["hash"], "pos": x["pos"], "text": p["texts"][x["pos"]]}
+                                                    for x in p["paragraphs"]], p["texts"], p["score"],
+                               self.engine.threshold(stored["sensitivity"]), group=p["group"], window=p["window"],
+                               cached_only=cached_only)
+
+    def _load_whole(self, stored: dict, p: dict) -> None:
+        """A whole-passage rewrite on disk from an earlier session is picked up: nothing is written or sent."""
+        if self._offerable(p) and self.queue.has_drafts_on_disk(self._whole_key(p)):
+            self._ask_whole(stored, p, cached_only=True)
+
+    def _whole_state(self, stored: dict, p: dict, dismissed: frozenset) -> Optional[dict]:
+        if not self._offerable(p):
             return None
-        key, texts, options, cutoff = job
-        if key not in self.combos:
-            offer = combine(self.engine, texts, options, cutoff)
-            with self.dirty_cond:
-                self.combos[key] = offer
-                while len(self.combos) > KEEP_OFFERS:
-                    self.combos.popitem(last=False)
-        return self.combos.get(key)
+        got = self.queue.get(self._whole_key(p))
+        if got["state"] in ("unknown", "on_request"):
+            return None
+        offer = self._offers(stored, p, dismissed)["whole"] if got["state"] == "ready" else None
+        reason = got["reason"] or (NO_GAIN_WHOLE if got["state"] == "ready" and offer is None else "")
+        return {"state": got["state"], "reason": reason, "offer": offer, "ahead": got.get("ahead", 0),
+                "running_for": got["running_for"], "left": got["left"]}
+
+    def rewrite_passage(self, body: dict):
+        """Ask for the whole passage rewritten in one go: every paragraph of it goes to the rewriter together."""
+        stored, p, error = self._passage(body)
+        if error:
+            return error
+        if not self._offerable(p):
+            return 409, {"error": OFFER_CHANGED}
+        self._ask_whole(stored, p)
+        return 200, {"queued": True}
 
     def _want_offer(self, scan_id: str, passage_id: str, dismissed: frozenset = frozenset()) -> None:
         with self.dirty_cond:
@@ -308,7 +361,7 @@ class Api:
         """A paragraph (or passage) was written: work out the offers of the passages holding it, ready for the next look."""
         for scan_id, stored in list(self.engine.scans.items())[-1:]:
             for pid, p in list(stored["passages"].items()):
-                if any(x["hash"] == key for x in p["paragraphs"]):
+                if any(x["hash"] == key for x in p["paragraphs"]) or (key.startswith("P-") and key == self._whole_key(p)):
                     self._want_offer(scan_id, pid)
 
     def combine_pending(self) -> None:
@@ -324,10 +377,10 @@ class Api:
                 p = stored and stored["passages"].get(pid)
                 if p:
                     job = self._offer_job(stored, p, dismissed)
-                    self._combo(stored, p, dismissed)
+                    self._offers(stored, p, dismissed)
             except Exception:  # an offer that cannot be worked out only costs a badge; opening the passage says why
                 if job:
-                    self.combos[job[0]] = None  # not asked for again, so the pane stops waiting for it
+                    self._keep(job[0], {"combo": None, "whole": None})  # not asked for again: the pane stops waiting
 
     def start(self) -> None:
         def loop():
@@ -359,7 +412,8 @@ class Api:
         got = [(x["hash"], self.queue.get(x["hash"])) for x in members]
         return 200, {"written": sum(r["state"] == "ready" for _, r in got), "total": len(members),
                      "to_write": [h for h, r in got if r["state"] in ("on_request", "unavailable")],
-                     "busy": self._busy(p, [r for _, r in got]), "combo": self._combo(stored, p, dismissed), "whole": None,
+                     "busy": self._busy(p, [r for _, r in got]), "combo": self._offers(stored, p, dismissed)["combo"],
+                     "whole": self._whole_state(stored, p, dismissed), "whole_seconds": self.queue.whole_seconds(len(p["paragraphs"])),
                      "seconds_per_paragraph": self.queue.timing()["seconds_per_paragraph"],
                      "sends_text": self.queue.on_request_only}
 
@@ -401,7 +455,7 @@ class Api:
             para = by_hash.get(h)
             if para is None or str(para["pos"]) not in sent or para_hash(str(sent[str(para["pos"])])) != h:
                 return 409, {"error": STALE}
-        offer = self._combo(stored, p, dismissed)
+        offer = self._offers(stored, p, dismissed)["whole" if body.get("source") == "whole" else "combo"]
         shown = body.get("drafts")
         if (not offer or [c["hash"] for c in offer["paragraphs"]] != expect
                 or (shown is not None and [c["text"] for c in offer["paragraphs"]] != shown)):
