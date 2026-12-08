@@ -12,6 +12,8 @@ import json
 import os
 import re
 import secrets
+import subprocess
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -23,9 +25,11 @@ from ..remediate import save_ledger
 from .core import Engine, para_hash
 from .install import ADDIN_HOME
 from .keystore import can_store, load_key, save_key
+from .mdblock import Refused
+from .mdsession import Sessions
 from .usage import record_usage, usage_totals
 from .alternatives import grade_alternatives, load_alternatives, options_for
-from .ledger import DECISIONS, ledger_path, open_ledger, record_decision, record_edit, record_replace
+from .ledger import DECISIONS, ledger_path, open_ledger, record_decision, record_edit, record_replace, record_undo
 from .phrases import find_phrases, phrase_patterns, phrase_table, sentence_span
 from .rewrite import (RewriteQueue, _plain_reason, combine, grade_set, own_samples, parse_versions, pick_excerpts, qualify,
                       sentence_prompt)
@@ -51,6 +55,7 @@ OFFER_CHANGED = "This offer changed since it was shown; look at it again."
 NOTHING_TO_RECORD = "Nothing to record; Scan again."
 NO_GAIN_WHOLE = "Rewriting the whole passage did not lower the passage's score enough, so none is shown."
 KEEP_OFFERS = 500  # worked-out passage offers kept, by the text and drafts they were worked out from
+NO_SUCH_PAGE = (404, {"error": "That file is not open any more; open it again with Provenance check."})
 
 
 def ollama_factory(model: str):
@@ -76,6 +81,11 @@ def model_descriptors(name: str, size: float, parameter_size: str) -> list[str]:
     if "code" in name.lower():
         out.append("made for code, not prose")
     return out
+
+
+def pick_a_file() -> None:
+    """The launcher's file box, in a process of its own: the service has no window."""
+    subprocess.Popen([sys.executable, "-m", "provenance.addin.launch"])
 
 
 def claude_factory(model: str, key: str, on_refused=None, on_usage=None):
@@ -104,6 +114,8 @@ class Api:
         self.lock = threading.RLock()
         self._loader: Optional[threading.Thread] = None
         self.patterns = phrase_patterns()
+        self.sessions = Sessions(self.home)  # the Markdown files open in the check page
+        self.picker = pick_a_file  # replaced in tests
         queue.phrase_finder = lambda text: find_phrases(text, self.patterns, self.phrases)  # a rewrite may not add these
         self.combos: "OrderedDict[tuple, Optional[dict]]" = OrderedDict()
         self.dirty: "OrderedDict[tuple, frozenset]" = OrderedDict()  # (scan, passage) whose offer is to be worked out
@@ -131,6 +143,11 @@ class Api:
     def handle(self, method: str, path: str, query: dict, body: dict) -> tuple[int, Optional[dict]]:
         routes = {
             ("POST", "/scan"): self.scan,
+            ("POST", "/md/open"): self.md_open,
+            ("GET", "/md/read"): self.md_read,
+            ("POST", "/md/write"): self.md_write,
+            ("POST", "/md/undo"): self.md_undo,
+            ("POST", "/md/pick"): self.md_pick,
             ("GET", "/suggestions"): self.suggestions,
             ("GET", "/suggestion-states"): self.suggestion_states,
             ("GET", "/progress"): self.progress,
@@ -168,15 +185,20 @@ class Api:
     # ------------------------------------------------------------ routes
 
     def scan(self, body: dict):
-        try:
-            data = base64.b64decode(body.get("docx_b64") or "", validate=True)
-        except (binascii.Error, ValueError):
-            raise ValueError("The document did not arrive intact; try Scan again.")
-        if not data:
-            raise ValueError("No document was sent; try Scan again.")
-        paragraphs = [str(p) for p in body.get("paragraphs") or []]
-        sensitivity = body.get("sensitivity", "balanced")
         doc_path = str(body.get("doc_path") or "")
+        page = self.sessions.by_path(doc_path)
+        if page is not None:  # the check page: the file on disk is the document, whatever was sent
+            page.reload()
+            data, paragraphs = page.docx_bytes(), page.paragraphs()
+        else:
+            try:
+                data = base64.b64decode(body.get("docx_b64") or "", validate=True)
+            except (binascii.Error, ValueError):
+                raise ValueError("The document did not arrive intact; try Scan again.")
+            if not data:
+                raise ValueError("No document was sent; try Scan again.")
+            paragraphs = [str(p) for p in body.get("paragraphs") or []]
+        sensitivity = body.get("sensitivity", "balanced")
         out = self.engine.scan(data, paragraphs, sensitivity, doc_path)
         stored = self.engine.scans[out["scan_id"]]
         stored["word_paragraphs"] = list(paragraphs)  # as Word has them: in-context suggestions work on these
@@ -215,6 +237,60 @@ class Api:
         flag = self.engine.threshold(sensitivity)
         out["thresholds"] = {"strong": self.engine.threshold("strict"), "flag": flag, "weak": 0.5 * flag}  # where the groups are cut, for the meter
         return 200, out
+
+    # ------------------------------------------------------------ the check page's files
+
+    def md_open(self, body: dict):
+        if not secrets.compare_digest(str(body.get("token") or "").encode("utf-8"), self.sessions.token.encode("utf-8")):
+            return 403, {"error": "Open files with the Provenance check icon."}
+        return 200, {"doc": self.sessions.open(str(body.get("path") or ""))}
+
+    def _page(self, doc: str):
+        file = self.sessions.get(doc)
+        return 200, {**file.view(), "doc": doc, "can_undo": self.sessions.can_undo(doc)}
+
+    def md_read(self, q: dict):
+        file = self.sessions.get(q.get("doc", ""))
+        if file is None:
+            return NO_SUCH_PAGE
+        file.reload()
+        return self._page(q["doc"])
+
+    def md_write(self, body: dict):
+        doc, index = str(body.get("doc") or ""), body.get("index")
+        if self.sessions.get(doc) is None:
+            return NO_SUCH_PAGE
+        if not isinstance(index, int):
+            raise ValueError("Which paragraph to change was not said.")
+        try:
+            self.sessions.write(doc, index, str(body.get("expect") or ""), str(body.get("text") or ""), str(body.get("group") or ""))
+        except Refused as exc:
+            return 409, {"error": str(exc)}
+        return self._page(doc)
+
+    def md_undo(self, body: dict):
+        doc = str(body.get("doc") or "")
+        file = self.sessions.get(doc)
+        if file is None:
+            return NO_SUCH_PAGE
+        try:
+            undone = self.sessions.undo(doc)
+        except Refused as exc:
+            return 409, {"error": str(exc)}
+        with self.lock:
+            path = ledger_path(str(file.path), self.home)
+            if path.exists():
+                from ..remediate import load_ledger
+
+                led = load_ledger(path)
+                for before, after in undone:
+                    record_undo(led, before, after)
+                save_ledger(led, path)
+        return self._page(doc)
+
+    def md_pick(self, body: dict):
+        self.picker()
+        return 204, None
 
     def _hints(self, text: str, **place) -> list[dict]:
         """The stock phrases marked in one paragraph, each with its listed options; ``place`` says where the paragraph is."""

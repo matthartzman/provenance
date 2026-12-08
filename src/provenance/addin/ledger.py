@@ -137,3 +137,21 @@ def record_edit(led: dict, unit: str, before_hash: str, after_hash: str, rewrite
     author; kept apart from the flags because the sentence may sit outside any flagged passage."""
     led.setdefault("edits", []).append({"when": _now(), "event": "replaced", "unit": unit, "rewriter": rewriter,
                                         "before_hash": before_hash, "after_hash": after_hash, "words": words, "passage": passage})
+
+
+UNDONE = "replaced, then undone"
+
+
+def record_undo(led: dict, before_hash: str, after_hash: str) -> None:
+    """The author took a swap back: its text is no longer in the file, so it no longer counts as swapped in."""
+    def mark(events: list[dict]) -> bool:
+        found = [e for e in events if e.get("event") == "replaced" and (e.get("before_hash"), e.get("after_hash")) == (before_hash, after_hash)]
+        for e in found:
+            e["event"] = UNDONE
+        return bool(found)
+
+    mark(led.get("edits", []))
+    for item in led["flags"] + led.get("uncertain", []):
+        if mark(item.get("history", [])) and item.get("status") == "replaced":
+            if not any(e.get("event") == "replaced" for e in item["history"]):
+                item["status"] = "open"
