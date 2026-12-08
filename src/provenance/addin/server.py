@@ -20,6 +20,8 @@ from .install import ADDIN_HOME, DEFAULT_PORT, STATIC, make_certificate
 
 MAX_BODY = 100 * 1024 * 1024
 TOO_LARGE = "This document is too large for the add-in (over 100 MB)."
+OFFICE_JS = '<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>'
+CHECK_PAGE = '<link rel="stylesheet" href="check.css">\n<script type="module" src="md-word.mjs"></script>'
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -80,6 +82,9 @@ class _Handler(BaseHTTPRequestHandler):
         if method != "GET":
             return self._send(405, {"error": "Not allowed."})
         rel = url.path.lstrip("/") or "taskpane.html"
+        if rel == "check.html":  # the same panel in a browser: a stand-in takes the place of Office
+            page = (STATIC / "taskpane.html").read_text(encoding="utf-8").replace(OFFICE_JS, CHECK_PAGE)
+            return self._send(200, body=page.encode("utf-8"), ctype="text/html")
         target = (STATIC / rel).resolve()
         if STATIC.resolve() not in target.parents or not target.is_file():
             return self._send(404, {"error": "Not found."})
