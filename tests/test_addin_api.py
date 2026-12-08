@@ -662,3 +662,74 @@ def test_a_replace_after_a_harmless_neighbour_edit_scores_the_passage_as_it_is(s
     now = list(expected)
     now[first["pos"]] = first["text"]
     assert event["score_before"] == round(eng.passage_score(now), 3) and event["score_after"] == res["score"]
+
+
+# ---------------------------------------------------------------- scan one passage again
+
+
+def _rescan_passage(base, out, p, now):
+    return call(base + "/rescan-passage", {"scan_id": out["scan_id"], "passage_id": p["id"], "passage_now": now})
+
+
+def test_scanning_a_passage_again_scores_the_text_as_it_is_now(service, book_docx):
+    base, api, eng, home, out, p = _two_paragraph_passage(service, book_docx)
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    stored = api.engine.scans[out["scan_id"]]["passages"][p["id"]]
+    edited = "Mildly edited by me since the scan, and it mentions we delve into things."
+    expected = list(stored["texts"])
+    expected[second["pos"]] = edited
+    api.phrases = {"delve": {"label": "delve", "ratio": 16.7, "own_hits": 0, "ai_hits": 11}}
+    log_before = ledger_path("C:/books/draft.docx", home).read_text(encoding="utf-8")
+    status, res = _rescan_passage(base, out, p, {str(second["pos"]): edited, str(first["pos"]): first["text"]})
+    assert status == 200
+    got = res["passage"]
+    assert got["id"] == p["id"] and got["score"] == round(eng.passage_score(expected), 3) and got["group"] == "strong"
+    assert got["reasons"] == [] and got["tip"] == "" and got["progress"] is not None
+    changed = next(x for x in got["paragraphs"] if x["old_hash"] == second["hash"])
+    assert changed["hash"] == para_hash(edited) and changed["text"] == edited and changed["replaced"] is False
+    assert {"pos", "key", "drop", "toward"} <= set(changed)
+    same = next(x for x in got["paragraphs"] if x["old_hash"] == first["hash"])
+    assert same["hash"] == first["hash"]
+    hit = next(h for h in res["phrases"] if h["phrase"] == "delve")
+    assert hit["pos"] == second["pos"] and hit["hash"] == para_hash(edited) and "word_index" not in hit and hit["alternatives"]
+    assert stored["texts"] == expected and stored["paragraphs"][1]["hash"] == para_hash(edited)
+    assert ledger_path("C:/books/draft.docx", home).read_text(encoding="utf-8") == log_before  # your edits are not logged
+    # the new text is queued by the usual rules, and phrase features accept it
+    assert api.queue.get(para_hash(edited))["state"] in ("pending", "on_request")
+    assert api.engine.scans[out["scan_id"]]["word_paragraphs"][second["word_index"]] == edited
+
+
+def test_scanning_a_passage_again_leaves_the_scan_progress_alone(service, book_docx):
+    base, api, eng, home, out, p = _two_paragraph_passage(service, book_docx)
+    before = eng.scan_progress()
+    status, _ = _rescan_passage(base, out, p, {str(p["paragraphs"][1]["pos"]): "Mildly edited."})
+    after = eng.scan_progress()
+    assert status == 200 and after["phase"] == "done" and (after["done"], after["total"]) == (before["done"], before["total"])
+    assert _rescan_passage(base, out, {"id": "nope"}, {})[0] == 404
+    assert call(base + "/rescan-passage", {"scan_id": "nope", "passage_id": p["id"], "passage_now": {}})[0] == 410
+
+
+def test_a_ready_rewrite_is_graded_again_after_its_passage_is_scanned_again(service, book_docx, tmp_path):
+    base, api, eng, home, out, p = _two_paragraph_passage(service, book_docx)
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+
+    def toward(scan, h):
+        _, s = call(f"{base}/suggestions?scan_id={scan}&hash={h}")
+        return s["rewrites"][0]["toward"]
+
+    assert toward(out["scan_id"], first["hash"]) == 0.5  # raw 5 -> 3, line at 1
+    _rescan_passage(base, out, p, {str(second["pos"]): "Mildly edited " + second["text"]})
+    assert toward(out["scan_id"], first["hash"]) == 0.57  # now from raw 4.5 -> 2.5
+    # a full scan of a document with that paragraph edited again grades them again too
+    from docx import Document
+
+    d = Document(book_docx)
+    next(x for x in d.paragraphs if x.text == second["text"]).text = "Mildly edited twice " + second["text"]
+    third = next(x for x in p["paragraphs"][2:] if True) if len(p["paragraphs"]) > 2 else None
+    if third is not None:
+        next(x for x in d.paragraphs if x.text == third["text"]).text = "Mildly edited too " + third["text"]
+    path = tmp_path / "edited.docx"
+    d.save(path)
+    status, again = _scan(base, path)
+    assert status == 200
+    assert toward(again["scan_id"], first["hash"]) == (0.67 if third is not None else 0.57)

@@ -4,7 +4,7 @@ import {
   pageOrder, visiblePassages, stepIn, positionText, nextMarkedParagraph, stepHint, shouldFollow,
   colourFor, groupCounts, joinSlices, normalise, paraHash, replaceAllowed, rewriteLabel, replacedText, meterPosition, meterModel, ratioLine, detailsRows, METER,
   readyToReplace, badgeFor, wordDiff, opening, showingWhere, rewriterChip, REWRITER_CARDS, COPY, isDarkColour, editedVersionOf, statusLine, toBase64, wordText,
-  passageNowIndexes,
+  passageNowIndexes, rescanText, replaceHints,
 } from "../../src/provenance/addin/static/logic.mjs";
 
 test("normalise and hash match the Python side", async () => {
@@ -583,4 +583,18 @@ test("an edited paragraph at the passage's edge, or in a passage with none uncha
   const both = [passage.paragraphs[0].text.replace("spring", "April"), edited];
   assert.deepEqual(passageNowIndexes(passage, ["x", "y", "z", "A", "B"], ["", "", "", ...both]), { 0: 3, 2: 4 });
   assert.equal(passageNowIndexes(passage, ["x", "y"], ["Something else entirely.", "And more of it."]), null);
+});
+
+test("after a passage is scanned again, the pane says which zone it is in now", () => {
+  assert.equal(rescanText("Mild"), "Scanned this passage again: it is now Mild.");
+});
+
+test("a passage's phrase hints are replaced, and the others keep their marks, dismissals and jobs", () => {
+  const S = { phrases: [{ word_index: 0, start: 0, id: "a" }, { word_index: 2, start: 4, id: "old1" }, { word_index: 2, start: 9, id: "old2" },
+    { word_index: 5, start: 1, id: "z" }], phraseDismissed: new Set([1, 3]), phraseDone: new Set([3]), contextJobs: new Map([[2, "gone"], [3, "kept"]]) };
+  replaceHints(S, new Set([2]), [{ word_index: 2, start: 2, id: "new" }]);
+  assert.deepEqual(S.phrases.map((h) => h.id), ["a", "new", "z"]);
+  assert.deepEqual([...S.phraseDismissed], [2]);
+  assert.deepEqual([...S.phraseDone], [2]);
+  assert.deepEqual([...S.contextJobs], [[2, "kept"]]);
 });

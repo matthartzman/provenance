@@ -290,3 +290,26 @@ def test_a_paragraph_already_being_written_finishes_with_the_rewriter_it_started
     q.set_rewriter(lambda t: (lambda prompt: calls.append("claude") or "short one"), "claude-x", on_request_only=True)
     q._do(job)
     assert calls == ["local", "local"]
+
+
+# ---------------------------------------------------------------- a passage scanned again
+
+
+def test_a_ready_job_with_rewrites_keeps_what_they_were_graded_against(tmp_path):
+    q, _ = _queue(tmp_path)
+    q.enqueue([_passage("strong", "h1")], cutoff=0.3)
+    q.run_pending()
+    old = list(q.jobs["h1"]["texts"])
+    again = _passage("strong", "h1", others=("an edited neighbour",))
+    q.enqueue([again], cutoff=0.3)
+    assert q.jobs["h1"]["texts"] == old and q.get("h1")["state"] == "ready"  # the service sees the change and regrades
+
+
+def test_a_cleared_passage_writes_nothing_until_asked(tmp_path):
+    q, seen = _queue(tmp_path)
+    q.enqueue([_passage("cleared", "h1")], cutoff=0.3)
+    q.run_pending()
+    assert seen == [] and q.get("h1")["state"] == "on_request"
+    q.prioritise("h1")
+    q.run_pending()
+    assert q.get("h1")["state"] == "ready"

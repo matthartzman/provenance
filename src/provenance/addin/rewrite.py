@@ -206,16 +206,22 @@ class RewriteQueue:
 
     # ------------------------------------------------------------ public
 
-    def enqueue(self, passages: list[dict], cutoff: float) -> None:
-        """Register every paragraph of these passages. Key paragraphs of Strong and Mild passages start; the rest wait."""
+    def enqueue(self, passages: list[dict], cutoff: float, only_new: bool = False) -> None:
+        """Register every paragraph of these passages. Key paragraphs of Strong and Mild passages start; the rest wait.
+        With ``only_new`` (a passage scanned again) a paragraph already registered keeps its state: only changed ones are
+        new work."""
         with self.lock:
             for p in passages:
                 for para in p["paragraphs"]:
                     job = self.jobs.get(para["hash"])
-                    if job and job["state"] in ("ready", "pending", "running"):
-                        job.update(texts=p["texts"], pos=para["pos"], original=p["score"], cutoff=cutoff)
+                    if job and (only_new or job["state"] in ("ready", "pending", "running")):
+                        if job["state"] == "ready" and job["rewrites"]:  # kept as graded, so the change is seen and they
+                            job.update(pos=para["pos"])                  # are graded again (see Api._regrade_if_stale)
+                        else:
+                            job.update(texts=p["texts"], pos=para["pos"], original=p["score"], cutoff=cutoff)
+                        job.update(group=p["group"], window=p["window"])
                         continue
-                    auto = p["group"] != "weak" and para.get("key") is not False
+                    auto = p["group"] in ("strong", "mild") and para.get("key") is not False
                     starts = auto and not self.on_request_only
                     self.jobs[para["hash"]] = {
                         "hash": para["hash"], "paragraph": para["text"], "texts": p["texts"], "pos": para["pos"],
@@ -343,7 +349,7 @@ class RewriteQueue:
 
     @staticmethod
     def _rank(j: dict) -> tuple:
-        return (0 if j["priority"] else 1, GROUP_RANK[j["group"]], j["window"], j["pos"])
+        return (0 if j["priority"] else 1, GROUP_RANK.get(j["group"], 2), j["window"], j["pos"])
 
     def _take(self) -> Optional[dict]:
         with self.lock:
