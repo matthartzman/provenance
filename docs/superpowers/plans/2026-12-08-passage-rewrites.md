@@ -18,15 +18,15 @@
 - No new dependencies, no build step. 320 px, keyboard, screen reader; colours from CSS variables; live regions never announce a ticking clock.
 - Public repo: no manuscript text or titles in commits, tests or fixtures.
 - pytest with `-v -rfE`, output redirected to `<scratchpad>/pytest_<label>.txt 2>&1`, long runs in the background; JS: `node --test tests/js/*.test.mjs`.
-- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; no model names in subjects.
+- Commits end with the `Co-Authored-By:` line the executing session is given; no model names in subjects.
 
 ## Review Focus
 
-1. **Weak passage targets.** A Weak-at-scan passage's combination aims for Clear (score below `0.5 * cutoff`), never "under the line", which it already is. Pinned in Task 3.
+1. **Weak passage targets.** A Weak-at-scan passage's combination aims for Clear (score below `0.5 * cutoff`), never "under the line", which it already is. Pinned in Task 4.
 2. **A neighbour edited, then a Replace.** The rewrite is graded against the passage as it is now; if it no longer lowers it by `MIN_RAW_GAIN`, nothing changes in Word or the log. Pinned in Task 1.
-3. **A set replace that fails partway in Word.** Already-swapped paragraphs are put back and nothing is logged. The server logs only on the second call, after Word succeeded. Pinned in Tasks 4 and 9.
-4. **The rewriter dies mid-run.** The run pauses (not "done"), keep-awake is released, one "stopped" notification, Resume shown. Pinned in Task 6.
-5. **A rescan during a run.** Waiting paragraphs of that document no longer present are withdrawn; author requests still go first. Pinned in Task 6.
+3. **A set replace that fails partway in Word.** Already-swapped paragraphs are put back and nothing is logged. The server logs only on the second call, after Word succeeded. Pinned in Tasks 5 and 10.
+4. **The rewriter dies mid-run.** The run pauses (not "done"), keep-awake is released, one "stopped" notification, Resume shown. Pinned in Task 7.
+5. **A rescan during a run.** Waiting paragraphs of that document no longer present are withdrawn; author requests still go first. Pinned in Task 7.
 
 ---
 
@@ -35,13 +35,13 @@
 **Files:**
 - Modify: `src/provenance/addin/api.py` (`replace`, `_rescore`, new `_now_texts`)
 - Modify: `src/provenance/addin/static/taskpane.js` (`replace`, new `passageNow`)
-- Modify: `src/provenance/addin/static/logic.mjs` (new `neighbourIndexes`)
+- Modify: `src/provenance/addin/static/logic.mjs` (new `passageNowIndexes`)
 - Test: `tests/test_addin_api.py`, `tests/js/logic.test.mjs`
 
 **Interfaces:**
 - Produces: `Api._now_texts(p: dict, now: dict) -> list[str]`. `now` maps a paragraph's `pos` (as a string or int) to its current Word text. The result is `p["texts"]` with those positions replaced; unmatched blocks keep their scanned text.
 - Produces: `/replace` body gains optional `passage_now: {pos: text}`. New 409 message constant `CHANGED_AROUND` (copy below).
-- Produces: `neighbourIndexes(passage, targetHash, targetIndex) -> {pos: wordIndex}`, in logic.mjs. Each passage paragraph's Word index is `targetIndex + (para.word_index - target.word_index)`.
+- Produces: `passageNowIndexes(passage, hashes: string[], texts: string[]) -> {pos: wordIndex} | null`, in logic.mjs. `hashes`/`texts` are the document's paragraphs now. Paragraphs whose hash is still there (`nearestIndex` to `word_index`) are anchors, and all anchors must have moved by the same amount; with no anchor, accept shift 0 only if every paragraph at its old index is an `editedVersionOf` its scanned text. Otherwise null (paragraphs were added or removed): the Replace is refused with "Paragraphs were added or removed in this passage. Scan the whole document again."
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -61,9 +61,12 @@ def test_a_replace_after_a_harmless_neighbour_edit_scores_the_passage_as_it_is(s
 ```
 
 ```js
-test("the passage now is read at the same places relative to the paragraph being replaced", () => {
-  const passage = { paragraphs: [{ hash: "a", word_index: 10, pos: 0 }, { hash: "b", word_index: 11, pos: 1 }, { hash: "c", word_index: 12, pos: 2 }] };
-  assert.deepEqual(neighbourIndexes(passage, "b", 14), { 0: 13, 1: 14, 2: 15 });  // three paragraphs inserted above
+test("the passage now is found by the paragraphs left unchanged, and not when one was added or removed inside it", () => {
+  const passage = { paragraphs: [{ hash: "a", text: "one two three four", word_index: 0, pos: 0 },
+    { hash: "b", text: "five six seven eight", word_index: 1, pos: 1 }, { hash: "c", text: "nine ten eleven twelve", word_index: 2, pos: 2 }] };
+  const t = (...h) => h.map(() => "x");
+  assert.deepEqual(passageNowIndexes(passage, ["z", "a", "B", "c"], t(1, 2, 3, 4)), { 0: 1, 1: 2, 2: 3 });  // b edited, one added above
+  assert.equal(passageNowIndexes(passage, ["a", "b", "new", "c"], t(1, 2, 3, 4)), null);                  // one added inside
 });
 ```
 
@@ -72,7 +75,7 @@ FakeScorer scores by content. Pick neighbour texts that move the fake score as n
 - [ ] **Step 2: Run them to verify they fail**
 
 Run: `uv run pytest tests/test_addin_api.py -v -rfE -k "as_it_is" > <scratchpad>/pytest_t1_red.txt 2>&1`, then `node --test tests/js/*.test.mjs`
-Expected: FAIL. The first test gets 200 instead of 409. In JS, `neighbourIndexes` is not exported.
+Expected: FAIL. The first test gets 200 instead of 409. In JS, `passageNowIndexes` is not exported.
 
 - [ ] **Step 3: Implement**
 
@@ -83,9 +86,9 @@ In `replace`:
 4. Log `score_before` as the score of `now`.
 5. Store `p["texts"]` with both the neighbours' and the target's new texts.
 
-`CHANGED_AROUND = "Your edits elsewhere in this passage changed what this rewrite does: it no longer lowers the score. Scan again for rewrites of the passage as it is now."`
+`CHANGED_AROUND = "Your edits elsewhere in this passage changed what this rewrite does: it no longer lowers the score. Scan this passage again for rewrites of it as it is now."`
 
-In the pane, `replace()` reads Word's paragraphs once and sends `passage_now`. That is the text at each `neighbourIndexes` index, skipping the target and any index out of range.
+In the pane, `replace()` reads Word's paragraphs once and sends `passage_now`. That is the text at each `passageNowIndexes` index, skipping the target; a null result refuses the Replace with the message above.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -96,7 +99,41 @@ Expected: PASS; no existing test regresses.
 
 ---
 
-### Task 2: Each paragraph keeps its vetted drafts
+### Task 2: Scan this passage again
+
+**Files:**
+- Modify: `src/provenance/addin/core.py` (extract the per-passage body of `_pinpoint_all` as `Engine.pinpoint_one`)
+- Modify: `src/provenance/addin/api.py` (`POST /rescan-passage`; `replace` marks its 409 `CHANGED_AROUND` with `rescan_passage`)
+- Modify: `src/provenance/addin/rewrite.py` (`RewriteQueue.enqueue`)
+- Modify: `src/provenance/addin/static/taskpane.js`, `logic.mjs`
+- Test: `tests/test_addin_api.py`, `tests/test_addin_rewrite.py`, `tests/js/logic.test.mjs`
+
+**Interfaces:**
+- Consumes: `Api._now_texts`, `passageNowIndexes` (Task 1).
+- Produces: `Engine.pinpoint_one(p: dict, sensitivity: str, score_fn=None) -> None`. It sets `p["spread"]` and each paragraph's `without/drop/key/toward` exactly as a scan does (Weak, cleared or one-paragraph passages: all key). `_pinpoint_all` calls it and keeps counting progress; `/rescan-passage` never touches `_progress`.
+- Produces: `POST /rescan-passage {scan_id, passage_id, passage_now: {pos: text}}` returning
+  `{"passage": {"id", "group" ("cleared" below half the line), "score", "ratio", "ratio_floored", "progress", "spread", "reasons": [], "tip": "", "paragraphs": [{"old_hash", "hash", "text", "pos", "key", "drop", "toward", "replaced"}]}, "phrases": [phrase hits for these paragraphs, as /scan returns them but with "pos" instead of "word_index"]}`.
+  - 410 for an expired scan, 404 for an unknown passage.
+  - Score, group and progress follow the same rule as `_rescore` (progress from the passage's `start_raw`). Share one helper.
+  - Updates the stored passage and its paragraphs' text and hash (`replaced` cleared on a paragraph whose text changed). Records nothing in the review log; a Keep or Declare answer stays.
+  - Calls `queue.enqueue([passage], cutoff)`: unchanged paragraphs keep their jobs, changed ones are queued by the usual rules (nothing starts under Claude).
+- Changes: `enqueue` no longer overwrites `texts`/`original` on a ready job that has rewrites, so `_regrade_if_stale` sees the passage changed and grades them again. (Today a rescan overwrites them first and the old figures stay.)
+- Produces: `passageNowIndexes` is also what the button uses; when it returns null the pane says "Paragraphs were added or removed in this passage. Scan the whole document again." and offers Rescan.
+- Pane: a `[Scan this passage again]` button in the `CHANGED_AROUND` message and in the edited-paragraph warning (`COPY.editedParagraph` becomes "You've changed this paragraph since the scan; these rewrites are for the old text."). After the answer: re-key `S.byHash`, replace this passage's phrase hints, `removeMarks`/`mark`, drop `S.sugg` for its paragraphs, `renderAll`, `renderPassage`, then the message "Scanned this passage again: it is now {zone label}." with `S.busy` held throughout.
+
+- [ ] **Step 1: Write the failing tests**
+  - `test_scanning_a_passage_again_scores_the_text_as_it_is_now`: edit one paragraph; `score == round(eng.passage_score(now), 3)`, the paragraph's new hash comes back with its `old_hash`, the ledger file is unchanged.
+  - `test_scanning_a_passage_again_leaves_the_scan_progress_alone`: `eng.scan_progress()["phase"]` is still `"done"`.
+  - `test_a_ready_rewrite_is_graded_again_after_its_passage_is_scanned_again` (also after a full second `/scan`): the job's rewrite scores match `passage_score` with the edited neighbour.
+  - JS `passageNowIndexes` cases are in Task 1; here add `rescanText(zone)` giving the message above.
+- [ ] **Step 2: Run** `uv run pytest tests/test_addin_api.py tests/test_addin_rewrite.py -v -rfE -k "again" > <scratchpad>/pytest_scan_passage_red.txt 2>&1`. Expected: FAIL (404 Not found; stale rewrite score).
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** both files and `node --test tests/js/*.test.mjs`. Expected: PASS.
+- [ ] **Step 5: Commit** ("Add-in: scan one passage again after editing it")
+
+---
+
+### Task 3: Each paragraph keeps its vetted drafts
 
 **Files:**
 - Modify: `src/provenance/addin/rewrite.py` (`RewriteQueue._do`, new `drafts`)
@@ -117,7 +154,7 @@ Expected: PASS; no existing test regresses.
 
 ---
 
-### Task 3: Combine the drafts of a passage
+### Task 4: Combine the drafts of a passage
 
 **Files:**
 - Modify: `src/provenance/addin/rewrite.py` (new `combine`, `target_for`)
@@ -160,7 +197,7 @@ return None
 
 ---
 
-### Task 4: Passage-level read, request and several-paragraph replace (service)
+### Task 5: Passage-level read, request and several-paragraph replace (service)
 
 **Files:**
 - Modify: `src/provenance/addin/api.py` (routes, `passage_rewrites`, `prioritise_passage`, `replace_set`, `replace_set_logged`, `suggestion_states`)
@@ -168,10 +205,10 @@ return None
 - Test: `tests/test_addin_api.py`
 
 **Interfaces:**
-- Consumes: `combine`, `target_for` (Task 3); `RewriteQueue.drafts` (Task 2); `_now_texts` (Task 1).
+- Consumes: `combine`, `target_for` (Task 4); `RewriteQueue.drafts` (Task 3); `_now_texts` (Task 1).
 - Produces: `RewriteQueue.prioritise_many(hashes: list[str]) -> int`. It queues them in the order given, ahead of non-priority work, and returns how many were queued.
 - Produces: `GET /passage-rewrites?scan_id&passage_id` returns:
-  - `{"written": int, "total": int, "to_write": [hash], "combo": combine-result|null, "whole": whole-state (Task 5; until then null), "seconds_per_paragraph": float|null, "sends_text": bool}`.
+  - `{"written": int, "total": int, "to_write": [hash], "combo": combine-result|null, "whole": whole-state (Task 6; until then null), "seconds_per_paragraph": float|null, "sends_text": bool}`.
   - `total` counts the passage's paragraphs that are neither replaced nor dismissed. A paragraph counts as written when its job is ready.
   - The combo is cached in `stored["combos"][passage_id]`, keyed by `(tuple(p["texts"]), tuple(sorted(ready hashes)))`, so a poll does no scoring unless something changed.
 - Produces: `POST /prioritise-passage {scan_id, passage_id}` returns `{"queued": n}`. It covers every paragraph in `to_write`, in page order.
@@ -201,7 +238,7 @@ return None
 
 ---
 
-### Task 5: Rewrite the whole passage in one go (service)
+### Task 6: Rewrite the whole passage in one go (service)
 
 **Files:**
 - Modify: `src/provenance/addin/rewrite.py` (new `whole_prompt`, `split_paragraphs`; passage jobs in `RewriteQueue`)
@@ -239,7 +276,7 @@ return None
 
 ---
 
-### Task 6: Create rewrites for all (queue and service)
+### Task 7: Create rewrites for all (queue and service)
 
 **Files:**
 - Modify: `src/provenance/addin/rewrite.py` (run state on `RewriteQueue`)
@@ -264,6 +301,7 @@ return None
   - `POST /create-all {scan_id}`: 400 `"Create rewrites for all works only with the rewriter on this PC."` under Claude. Otherwise `start_run(...)` with the scan's `doc_path`, and returns `run_status()`.
   - `POST /stop-all`: `stop_run()`, and returns `run_status()`.
   - In `scan`, after `enqueue`: `queue.withdraw_missing(set of this scan's hashes, doc_path)`.
+  - In `/rescan-passage`, before `enqueue`: waiting run jobs for the paragraphs whose text changed are withdrawn the same way.
 
 - [ ] **Step 1: Write the failing tests.** Use a fake clock and fake hooks.
   - `test_a_run_queues_every_unwritten_paragraph_behind_author_requests`
@@ -280,7 +318,7 @@ return None
 
 ---
 
-### Task 7: Keep-awake and the Windows notification
+### Task 8: Keep-awake and the Windows notification
 
 **Files:**
 - Create: `src/provenance/addin/notify.py`
@@ -313,14 +351,14 @@ return None
 
 ---
 
-### Task 8: Pane copy and models (logic.mjs)
+### Task 9: Pane copy and models (logic.mjs)
 
 **Files:**
 - Modify: `src/provenance/addin/static/logic.mjs`
 - Test: `tests/js/logic.test.mjs`
 
 **Interfaces:**
-- Consumes: the `/passage-rewrites`, `/all-status` and `/suggestion-states` shapes (Tasks 4 to 6).
+- Consumes: the `/passage-rewrites`, `/all-status` and `/suggestion-states` shapes (Tasks 5 to 7).
 - Produces:
   - `offerLine(offer, n) -> string`:
     - `"Replace 3 of 6 paragraphs → under the line"` when `reaches` is "line";
@@ -347,14 +385,14 @@ return None
 
 ---
 
-### Task 9: Pane wiring
+### Task 10: Pane wiring
 
 **Files:**
 - Modify: `src/provenance/addin/static/taskpane.js`, `taskpane.html`, `taskpane.css`
-- Test: `tests/js/copy.test.mjs` (static copy present in the HTML); harness check (Task 10)
+- Test: `tests/js/copy.test.mjs` (static copy present in the HTML); harness check (Task 11)
 
 **Interfaces:**
-- Consumes: everything in Task 8; the endpoints of Tasks 4 to 6.
+- Consumes: everything in Task 9; the endpoints of Tasks 5 to 7.
 - Produces (pane behaviour):
   - **Passage section.** In `renderPassage`, for a passage with at least 2 paragraphs, add a `<div class="section-label">Rewrites for this passage</div><div id="pr-card">` above "Rewrites for this paragraph".
     - It is filled from `S.passageRw.get(passage.id)`, which is fetched on open and polled every 5 s while anything in it is pending or running (the same pattern as `scheduleDetailPoll`).
@@ -379,7 +417,7 @@ return None
 
 ---
 
-### Task 10: Harness check, full suites, hand-over
+### Task 11: Harness check, full suites, hand-over
 
 **Files:**
 - Modify (scratchpad only): `harness/serve.py` canned answers for the new endpoints

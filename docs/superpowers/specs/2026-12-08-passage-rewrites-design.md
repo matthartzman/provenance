@@ -270,8 +270,8 @@ found are fixed here (marked **New**).
   at the same places relative to the one being replaced, since a passage is consecutive paragraphs. The
   service grades the rewrite against that passage before changing anything. If it no longer lowers the
   passage by `MIN_RAW_GAIN`, nothing is replaced and the pane says "Your edits elsewhere in this passage
-  changed what this rewrite does: it no longer lowers the score. Scan again for rewrites of the passage as
-  it is now." Otherwise the replacement goes in, and the score and review log use the passage as it
+  changed what this rewrite does: it no longer lowers the score. Scan this passage again for rewrites of it
+  as it is now." Otherwise the replacement goes in, and the score and review log use the passage as it
   really is.
 - **Paragraphs added or removed.** Paragraphs are found by their text, so moving text around does not
   misplace a Replace. Which paragraphs make up a passage stays as scanned until the next scan.
@@ -284,6 +284,23 @@ found are fixed here (marked **New**).
   on text that is gone. The run's count and time left update.
 - **Edits while Word is closed** (the document edited elsewhere, or by an older copy). The same as the
   previous two: the next scan finds what still matches.
+
+### Scan this passage again
+
+Added after approval (the author asked whether the rescan could be just the passage). A button in the
+message above and in the "You've changed this paragraph since the scan" warning. It takes seconds, not a
+whole-document scan.
+
+- Reads the passage from Word as it is now, scores it, and sets its group, meter and, for a Strong or Mild
+  passage, which paragraphs drive it; updates the underlines and that passage's phrase hints.
+- Keeps the rewrites of unchanged paragraphs, graded again against the new passage; queues new ones only
+  for changed paragraphs, by the usual rules (under Claude nothing is sent until asked).
+- The passage's boundaries stay as scanned. Text moved in or out, and the neighbouring passages, wait for a
+  full scan; so can a flag that a full scan gives a passage because its neighbours are flagged. No gate is
+  loosened: the next full scan is the final word.
+- If paragraphs were added or removed inside the passage, it says so and asks for a full scan instead of
+  scoring the wrong text.
+- Records nothing in the review log (your own edits are not replacements); a Keep or Declare answer stays.
 
 ### Server pieces
 
