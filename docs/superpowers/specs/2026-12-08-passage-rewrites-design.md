@@ -253,6 +253,38 @@ paragraph text) if it kept running; if it was restarted, the drafts on disk are 
 new writing). Paragraphs edited since have new text and need writing again: they are counted in the
 button if the author wants another run.
 
+### Edits made in Word while Provenance runs
+
+Added after approval, from the author's question. Most of this is how it already works. Two gaps it
+found are fixed here (marked **New**).
+
+- **During a scan.** The scan reads the document once, when Scan is pressed. Edits made while it scores
+  are not in the results. Underlines go only on paragraphs whose text still matches (found by text, nearest
+  to where they were). A paragraph edited meanwhile gets no underline until the next scan.
+- **The open paragraph is edited after the scan.** The Showing box says it changed, and Replace is
+  disabled. The service refuses too (`STALE`). Its drafts are for the old text; Scan again to get drafts
+  for the new text.
+- **New: another paragraph of the same passage is edited.** Today a Replace is graded and logged against
+  the passage as it was scanned, so the score it reports can be wrong. Now every Replace (one paragraph, a
+  set, or a whole-passage rewrite) sends the passage **as it is in Word now**. Those are the Word paragraphs
+  at the same places relative to the one being replaced, since a passage is consecutive paragraphs. The
+  service grades the rewrite against that passage before changing anything. If it no longer lowers the
+  passage by `MIN_RAW_GAIN`, nothing is replaced and the pane says "Your edits elsewhere in this passage
+  changed what this rewrite does: it no longer lowers the score. Scan again for rewrites of the passage as
+  it is now." Otherwise the replacement goes in, and the score and review log use the passage as it
+  really is.
+- **Paragraphs added or removed.** Paragraphs are found by their text, so moving text around does not
+  misplace a Replace. Which paragraphs make up a passage stays as scanned until the next scan.
+- **Edits while rewrites are written** (one request or Create rewrites for all). Work continues on the text
+  as scanned. On the next scan, unchanged paragraphs pick up their drafts at once; changed ones count as
+  new work. Combined offers are always worked out against the passage as it is at that scan, so a draft's
+  gain measured in an old passage never carries over.
+- **New: a scan during a Create rewrites for all run.** Paragraphs of that document that are still waiting
+  and no longer appear in it (edited or deleted) are taken out of the run, so the PC does not spend minutes
+  on text that is gone. The run's count and time left update.
+- **Edits while Word is closed** (the document edited elsewhere, or by an older copy). The same as the
+  previous two: the next scan finds what still matches.
+
 ### Server pieces
 
 - `RewriteQueue`: keep each job's best helpful draft and its gain; a passage combination function; a
