@@ -12,17 +12,19 @@ import os
 import re
 import textwrap
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 import docx
 
 from ..segment import normalise
-from .mdinline import Inline, Span, _whole_words, parse_inline, place_spans, render_inline
+from .mdblock import Block, Refused
+from .mdinline import Inline, _whole_words, parse_inline, place_spans, render_inline
+from .mdvalues import replace_value, value_blocks
 
 STALE = "This paragraph changed since the scan; Rescan."
 UNCLOSED = "The settings block at the top starts with --- but never closes with another --- line."
+YAML_SUFFIXES = (".yaml", ".yml")
 SKIPPED_PARTS = ("sources", "references", "bibliography", "works cited", "notes")  # a heading that is exactly one of these
 CHECKED_KINDS = ("paragraph", "item", "value")
 
@@ -37,23 +39,6 @@ _DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]:[ \t]")
 _HTML_BLOCK = re.compile(r"^ {0,3}<(?:(!--)|/?(address|article|aside|blockquote|details|dialog|div|dl|fieldset|figcaption|figure|footer|"
                          r"form|h[1-6]|header|hr|iframe|main|nav|ol|p|pre|script|section|style|summary|table|ul|video)\b)", re.I)
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-
-
-class Refused(ValueError):
-    """A change that is not made, with the reason in the author's words."""
-
-
-@dataclass
-class Block:
-    kind: str  # heading, paragraph, item, quote, value, or other (shown, never listed)
-    text: str  # what a reader sees
-    spans: tuple[Span, ...] = ()
-    start: int = 0  # the characters of the file holding the words
-    end: int = 0
-    locked: str = ""  # why it is never changed automatically
-    checked: bool = False  # whether the scan scores it
-    field: str = ""  # a settings value's name
-    level: int = 0  # a heading's
 
 
 def _lines(source: str, begin: int = 0) -> list[tuple[int, str]]:
@@ -264,7 +249,16 @@ class MarkdownFile:
         self.blocks = self.parse(self.source)
 
     def parse(self, source: str) -> list[Block]:
-        return parse_markdown(source)
+        if self.path.suffix.lower() in YAML_SUFFIXES:
+            return value_blocks(source, 0, len(source))
+        begin, end, _ = settings_block(source)
+        return (value_blocks(source, begin, end) if end else []) + parse_markdown(source)
+
+    def _settings(self) -> tuple[int, int]:
+        """Where this file's settings are: the whole of a .yaml file."""
+        if self.path.suffix.lower() in YAML_SUFFIXES:
+            return 0, len(self.source)
+        return settings_block(self.source)[:2]
 
     @property
     def name(self) -> str:
@@ -307,7 +301,8 @@ class MarkdownFile:
             lost = [block.text[s.start:s.end] for s in block.spans if not _whole_words(new_text, block.text[s.start:s.end])]
             words = ", ".join(f'"{w}"' for w in lost) or "repeated words"
             raise Refused(f"This rewrite changes words that carry a link or formatting ({words}), so it was not used.")
-        rendered = render_inline(new_text, spans)
+        # a settings value is not always passed through Markdown by the site, so no escape is ever added to one
+        rendered = render_inline(new_text, spans, escaping=block.kind != "value")
         if rendered is None:
             raise Refused("This rewrite cannot be written as Markdown without changing the formatting, so it was not used.")
         return rendered
@@ -321,16 +316,14 @@ class MarkdownFile:
         if not new_text:
             raise Refused("An empty paragraph is not written.")
         rendered = self.render(block, new_text)
-        tries = [self._splice(block, rendered)] if block.kind == "value" else [
-            self.source[:block.start] + piece + self.source[block.end:]
-            for piece in (_wrapped(self.source, block, rendered), rendered) if piece is not None]
-        for source in tries:
-            if self._only_changed(source, index, new_text):
-                return source
+        if block.kind == "value":  # reads the settings back itself: only this value may differ
+            return replace_value(self.source, *self._settings(), block, rendered)
+        for piece in (_wrapped(self.source, block, rendered), rendered):
+            if piece is not None:
+                source = self.source[:block.start] + piece + self.source[block.end:]
+                if self._only_changed(source, index, new_text):
+                    return source
         raise Refused("This change could not be written without disturbing the rest of the file, so it was not made.")
-
-    def _splice(self, block: Block, rendered: str) -> str:
-        return self.source[:block.start] + rendered + self.source[block.end:]
 
     def _only_changed(self, source: str, index: int, new_text: str) -> bool:
         """The new file reads as the old one with this one paragraph's words changed."""
