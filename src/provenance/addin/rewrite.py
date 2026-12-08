@@ -83,6 +83,31 @@ def rewrite_prompt(paragraph: str, excerpts: list[str]) -> str:
     return "\n\n".join(parts)
 
 
+def whole_prompt(paragraphs: list[str], excerpts: list[str]) -> str:
+    """Ask for a whole passage rewritten in one go, keeping its paragraphs so each can be put back in its place."""
+    n = len(paragraphs)
+    parts = [INSTRUCTIONS]
+    if excerpts:
+        parts.append(
+            "Match the voice of these excerpts by the same author (do not copy their content):\n\n"
+            + "\n\n---\n\n".join(excerpts)
+        )
+    parts.append(f"The passage has {n} paragraphs, separated by blank lines. Return exactly {n} paragraphs, separated by "
+                 "blank lines, each about the same length as the one it replaces.")
+    parts.append("PASSAGE:\n" + "\n\n".join(paragraphs))
+    return "\n\n".join(parts)
+
+
+def _blocks(reply: str) -> list[str]:
+    return [b.strip() for b in re.split(r"\n\s*\n", tidy(reply).strip()) if b.strip()]
+
+
+def split_paragraphs(reply: str, n: int) -> Optional[list[str]]:
+    """The reply's paragraphs, or None unless there are exactly ``n``."""
+    parts = _blocks(reply)
+    return parts if len(parts) == n else None
+
+
 def sentence_prompt(sentence: str, paragraph: str, avoid: str, excerpts: list[str]) -> str:
     """Ask for three versions of one sentence that do without a stock phrase or pattern."""
     parts = [
@@ -259,7 +284,8 @@ class RewriteQueue:
         self.vet = vet  # why a rewrite is set aside, or None
         self.on_request_only = False  # a rewriter that sends text off the PC writes only the paragraphs the author asks for
         self.on_ready: Callable[[str], None] = lambda h: None  # a job finished; set by the service
-        self._running_units = 1  # paragraphs in the job in hand, for the time left
+        self._per_whole = self._load_timing("|passage")  # seconds per paragraph when a whole passage is written at once
+        self._running_job: Optional[dict] = None
 
     # ------------------------------------------------------------ public
 
@@ -307,6 +333,45 @@ class RewriteQueue:
         many are now waiting to be written."""
         return sum(self.prioritise(h) for h in hashes if self.jobs.get(h, {}).get("state") not in (None, "ready"))
 
+    @staticmethod
+    def passage_key(hashes: list[str]) -> str:
+        """The name a whole passage's job and cache go by: its paragraphs, so any edit makes it a new one."""
+        return "P-" + hashlib.sha1("|".join(hashes).encode("utf-8")).hexdigest()[:16]
+
+    def has_drafts_on_disk(self, key: str) -> bool:
+        return self._cache_file(key).exists()
+
+    def ask_passage(self, key: str, paras: list[dict], texts: list[str], original: float, cutoff: float, group: str = "strong",
+                    window: int = 0, cached_only: bool = False) -> None:
+        """Queue a rewrite of a whole passage (``paras``: hash, pos, text). Asking again after one that could not be used
+        writes a new one. With ``cached_only`` it only reads a draft already on disk."""
+        with self.lock:
+            job = self.jobs.get(key)
+            if job and (cached_only or job["state"] in ("pending", "running")):
+                job["priority"] = job["priority"] or not cached_only
+                if not cached_only and job["state"] == "pending":
+                    self.lock.notify_all()
+                return
+            cached = self._cache_file(key).exists()
+            if cached_only and not cached:
+                return
+            if job and cached:  # asked again: what is on disk was not good enough
+                self._cache_file(key).unlink()
+                cached = False
+            self.jobs[key] = {
+                "kind": "passage", "hash": key, "paras": [dict(p) for p in paras], "texts": list(texts), "original": original,
+                "cutoff": cutoff, "group": group, "window": window, "pos": paras[0]["pos"],
+                "paragraph": "\n\n".join(p["text"] for p in paras), "state": "pending", "auto": False, "cached": cached,
+                "priority": not cached_only, "rewrites": [], "reason": "", "whole": None,
+            }
+            self.lock.notify_all()
+
+    def whole_seconds(self, n: int) -> Optional[float]:
+        """About how long rewriting ``n`` paragraphs in one go takes: from whole passages timed so far, else from the
+        paragraph average."""
+        per = self._per_whole or self._per
+        return None if per is None else round(per * n, 1)
+
     def rename(self, old: str, new: str, text: str) -> None:
         """A paragraph's text changed by a listed word swap: its job, and any rewrites already written, follow it."""
         with self.lock:
@@ -321,17 +386,19 @@ class RewriteQueue:
             job = self.jobs.get(h)
             if not job:
                 return {"state": "unknown", "rewrites": [], "reason": "", "refused": [], "running_for": None, "left": None,
-                        "seconds_per_paragraph": per}
+                        "seconds_per_paragraph": per, "whole": None}
             ahead = sum(self._units(j) for j in self.jobs.values() if j["state"] == "pending" and self._rank(j) < self._rank(job))
             ahead = ahead if job["state"] == "pending" else 0
             in_hand = None if self._running_start is None else self.clock() - self._running_start
             running_for = round(in_hand, 1) if job["state"] == "running" and in_hand is not None else None
             left = None
             if self._per is not None and job["state"] in ("pending", "running"):
-                rest = 0 if in_hand is None else max(self._running_units * self._per - in_hand, 0)  # left of the one in hand
-                left = round(rest if job["state"] == "running" else rest + (ahead + self._units(job)) * self._per)
+                rest = 0 if in_hand is None else max(self._seconds(self._running_job) - in_hand, 0)  # left of the one in hand
+                before = sum(self._seconds(j) for j in self.jobs.values() if j["state"] == "pending" and self._rank(j) < self._rank(job))
+                left = round(rest if job["state"] == "running" else rest + before + self._seconds(job))
             return {"state": job["state"], "rewrites": list(job["rewrites"]), "reason": job["reason"], "refused": list(job.get("refused", [])),
-                    "ahead": ahead, "running_for": running_for, "left": left, "seconds_per_paragraph": per}
+                    "ahead": ahead, "running_for": running_for, "left": left, "seconds_per_paragraph": per,
+                    "whole": job.get("whole")}
 
     def drafts(self, h: str) -> list[str]:
         """A paragraph's drafts that passed the vet, whether or not any lowers its passage on its own."""
@@ -373,7 +440,9 @@ class RewriteQueue:
     def counts(self) -> dict:
         with self.lock:
             active = [j for j in self.jobs.values() if j["priority"] or (j.get("auto", True) and not self.on_request_only)]
-            return {"ready": sum(j["state"] in ("ready", "unavailable") for j in active), "total": len(active)}
+            size = lambda j: len(j["paras"]) if j.get("kind") == "passage" else 1
+            return {"ready": sum(size(j) for j in active if j["state"] in ("ready", "unavailable")),
+                    "total": sum(size(j) for j in active)}
 
     def timing(self) -> dict:
         """Seconds since this round of rewriting began, the average seconds per paragraph, and how long the
@@ -392,7 +461,7 @@ class RewriteQueue:
         and earlier requests made of the old rewriter do not count."""
         with self.lock:
             self.factory, self.rewriter, self.on_request_only = factory, rewriter, on_request_only
-            self._per = self._load_timing()
+            self._per, self._per_whole = self._load_timing(), self._load_timing("|passage")
             for j in self.jobs.values():
                 if j["state"] not in ("pending", "on_request", "unavailable"):
                     continue
@@ -428,7 +497,13 @@ class RewriteQueue:
     @staticmethod
     def _units(j: dict) -> int:
         """Paragraphs' worth of writing in a job; none when its drafts are on disk."""
-        return 0 if j.get("cached") else 1
+        return 0 if j.get("cached") else len(j["paras"]) if j.get("kind") == "passage" else 1
+
+    def _seconds(self, j: Optional[dict]) -> float:
+        """About how long a job's writing takes, once a paragraph has been timed."""
+        if j is None or self._per is None:
+            return 0
+        return self._units(j) * ((self._per_whole or self._per) if j.get("kind") == "passage" else self._per)
 
     def _take(self) -> Optional[dict]:
         with self.lock:
@@ -442,7 +517,7 @@ class RewriteQueue:
             if self._batch_start is None:
                 self._batch_start = now
             self._running_start = now
-            self._running_units = self._units(job)
+            self._running_job = job
             return job
 
     def _loop(self) -> None:
@@ -475,19 +550,24 @@ class RewriteQueue:
     def _timing_file(self) -> Path:
         return self.cache_dir / "timing.json"
 
-    def _load_timing(self) -> Optional[float]:
+    def _load_timing(self, kind: str = "") -> Optional[float]:
         try:
-            return json.loads(self._timing_file().read_text(encoding="utf-8")).get(self.rewriter)
+            return json.loads(self._timing_file().read_text(encoding="utf-8")).get(self.rewriter + kind)
         except (OSError, ValueError, AttributeError):
             return None
 
-    def _record_time(self, seconds: float) -> None:
-        self._per = seconds if self._per is None else 0.7 * self._per + 0.3 * seconds
+    def _record_time(self, seconds: float, passage: bool = False) -> None:
+        was = self._per_whole if passage else self._per
+        new = seconds if was is None else 0.7 * was + 0.3 * seconds
+        if passage:
+            self._per_whole = new
+        else:
+            self._per = new
         try:
             saved = json.loads(self._timing_file().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             saved = {}
-        saved[self.rewriter] = round(self._per, 1)
+        saved[self.rewriter + ("|passage" if passage else "")] = round(new, 1)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._timing_file().write_text(json.dumps(saved), encoding="utf-8")
 
@@ -500,23 +580,7 @@ class RewriteQueue:
                 self._running_start = None
             return
         try:
-            cands = self._candidates(job)
-            raw = cut_raw = None
-            texts, original, cutoff = job["texts"], job["original"], job["cutoff"]
-            if hasattr(self.engine, "passage_both"):  # judge on the raw score: the shown probability is flat at the top
-                raw, cut_raw = self.engine.passage_both(texts)[1], self.engine.logit_at(cutoff)
-            kept, refused = [], []
-            for c in cands:
-                why = self.vet(job["paragraph"], c, self.phrase_finder)
-                (refused if why else kept).append(why or c)
-            found = [qualify(self.engine, texts, job["pos"], c, original, cutoff, raw, cut_raw) for c in kept]
-            rewrites = sorted((f for f in found if f), key=lambda f: f["score"])
-            reason = "" if rewrites else "No rewrite scored lower; try the edit below."
-            if refused and not rewrites:
-                reason = "No usable rewrite (" + "; ".join("one " + r for r in dict.fromkeys(refused)) + "); try the edit below."
-            update = {"state": "ready", "rewrites": rewrites, "reason": reason, "refused": list(dict.fromkeys(refused)), "drafts": kept}
-            if rewrites:
-                update.update(texts=texts, original=original, cutoff=cutoff)  # what they were graded against
+            update = self._write_passage(job) if job.get("kind") == "passage" else self._write_paragraph(job)
         except (OllamaError, OSError) as exc:
             update = {"state": "unavailable", "rewrites": [], "drafts": [], "refused": [], "reason": _plain_reason(exc, self.rewriter)}
         except Exception as exc:  # one bad paragraph must not stop the queue
@@ -525,9 +589,53 @@ class RewriteQueue:
             job.update(update)
             now = self.clock()
             if update["state"] == "ready" and not cached and self._running_start is not None:
-                self._record_time(now - self._running_start)  # only real writing counts toward the average
-            self._running_start = None
+                # only real writing counts toward the averages
+                n = len(job["paras"]) if job.get("kind") == "passage" else 1
+                self._record_time((now - self._running_start) / n, passage=job.get("kind") == "passage")
+            self._running_start = self._running_job = None
             if not any(j["state"] in ("pending", "running") for j in self.jobs.values()) and self._batch_start is not None:
                 self._last_elapsed, self._batch_start = now - self._batch_start, None
             job["cached"] = False
         self.on_ready(job["hash"])
+
+    def _write_passage(self, job: dict) -> dict:
+        cache = self._cache_file(job["hash"], job.get("rewriter"))
+        if cache.exists():
+            reply = json.loads(cache.read_text(encoding="utf-8"))
+        else:
+            factory = job.get("factory", self.factory)
+            prompt = whole_prompt([p["text"] for p in job["paras"]], self.excerpts)
+            reply = getattr(factory, "long", factory)(TEMPERATURES[0])(prompt)  # one long answer: more time than a paragraph
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(reply), encoding="utf-8")
+        n, why = len(job["paras"]), ""
+        parts = split_paragraphs(reply, n)
+        if parts is None:
+            why = (f"The rewrite came back as {len(_blocks(reply))} paragraphs instead of {n}, so it can't be placed; try again.")
+        else:
+            for k, (para, new) in enumerate(zip(job["paras"], parts), 1):
+                refused = None if normalise(new) == normalise(para["text"]) else self.vet(para["text"], new, self.phrase_finder)
+                if refused:
+                    why, parts = f"No usable rewrite of the passage (paragraph {k} {refused}); try again.", None
+                    break
+        return {"state": "ready", "whole": parts, "reason": why, "rewrites": [], "refused": []}
+
+    def _write_paragraph(self, job: dict) -> dict:
+        cands = self._candidates(job)
+        raw = cut_raw = None
+        texts, original, cutoff = job["texts"], job["original"], job["cutoff"]
+        if hasattr(self.engine, "passage_both"):  # judge on the raw score: the shown probability is flat at the top
+            raw, cut_raw = self.engine.passage_both(texts)[1], self.engine.logit_at(cutoff)
+        kept, refused = [], []
+        for c in cands:
+            why = self.vet(job["paragraph"], c, self.phrase_finder)
+            (refused if why else kept).append(why or c)
+        found = [qualify(self.engine, texts, job["pos"], c, original, cutoff, raw, cut_raw) for c in kept]
+        rewrites = sorted((f for f in found if f), key=lambda f: f["score"])
+        reason = "" if rewrites else "No rewrite scored lower; try the edit below."
+        if refused and not rewrites:
+            reason = "No usable rewrite (" + "; ".join("one " + r for r in dict.fromkeys(refused)) + "); try the edit below."
+        update = {"state": "ready", "rewrites": rewrites, "reason": reason, "refused": list(dict.fromkeys(refused)), "drafts": kept}
+        if rewrites:
+            update.update(texts=texts, original=original, cutoff=cutoff)  # what they were graded against
+        return update

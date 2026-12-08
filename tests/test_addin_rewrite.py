@@ -439,3 +439,96 @@ def test_prioritise_many_queues_in_the_order_given_ahead_of_the_rest(tmp_path):
     q.run_pending()
     assert [text for _, text in seen][::2] == ["weak one", "weak two", "strong text here"] and done == ["w1", "w2", "s"]
     assert q.prioritise_many(["w1"]) == 0  # already written
+
+
+# ---------------------------------------------------------------- rewriting a whole passage in one go
+
+
+from provenance.addin.rewrite import split_paragraphs, whole_prompt
+
+TWO = ["The first paragraph mentions 1997 and goes on for a while.", "The second one is here too."]
+
+
+def _paras(texts=TWO):
+    return [{"hash": f"h{i}", "pos": i, "text": t} for i, t in enumerate(texts)]
+
+
+def test_whole_prompt_asks_for_the_same_number_of_paragraphs():
+    p = whole_prompt(TWO, ["Excerpt one."])
+    assert "Return exactly 2 paragraphs, separated by blank lines" in p and "Excerpt one." in p and "do not copy" in p
+    assert p.endswith("PASSAGE:\n" + "\n\n".join(TWO))
+
+
+def test_split_paragraphs_refuses_a_different_count():
+    assert split_paragraphs("one\n\ntwo\n\nthree", 3) == ["one", "two", "three"]
+    assert split_paragraphs("Here is the rewrite:\n\n one \n \n\ntwo\n", 2) == ["one", "two"]
+    assert split_paragraphs("one\n\ntwo", 3) is None
+
+
+def _ask(q, texts=TWO):
+    key = q.passage_key([p["hash"] for p in _paras(texts)])
+    q.ask_passage(key, _paras(texts), list(texts), 0.9, 0.3)
+    return key
+
+
+def test_a_passage_job_writes_once_and_is_cached(tmp_path):
+    q, seen = _queue(tmp_path, reply=lambda prompt: "In 1997, first.\n\nSecond.")
+    key = _ask(q)
+    assert key.startswith("P-") and q.get(key)["state"] == "pending" and q.get(key)["whole"] is None
+    assert q.counts() == {"ready": 0, "total": 2}  # two paragraphs' worth of writing
+    q.run_pending()
+    got = q.get(key)
+    assert got["state"] == "ready" and got["whole"] == ["In 1997, first.", "Second."] and got["reason"] == ""
+    assert len(seen) == 1 and list(tmp_path.glob("P-*.json"))
+    q2, seen2 = _queue(tmp_path, lambda p: (_ for _ in ()).throw(AssertionError("should not be asked")))
+    _ask(q2)
+    q2.run_pending()
+    assert q2.get(key)["whole"] == ["In 1997, first.", "Second."] and not seen2
+
+
+def test_a_whole_passage_draft_that_cannot_be_used_says_why_and_can_be_written_again(tmp_path):
+    replies = iter(["First without the year.\n\nSecond.", "Only one paragraph, 1997.", "In 1997, first.\n\nSecond."])
+    q, _ = _queue(tmp_path, reply=lambda prompt: next(replies))
+    key = _ask(q)
+    q.run_pending()
+    got = q.get(key)
+    assert got["whole"] is None and got["reason"] == "No usable rewrite of the passage (paragraph 1 dropped 1997); try again."
+    _ask(q)
+    q.run_pending()
+    assert q.get(key)["reason"] == "The rewrite came back as 1 paragraphs instead of 2, so it can't be placed; try again."
+    _ask(q)
+    q.run_pending()
+    assert q.get(key)["whole"] == ["In 1997, first.", "Second."]
+
+
+def test_whole_passage_timings_have_their_own_average(tmp_path):
+    (tmp_path / "timing.json").write_text('{"gemma4:latest": 100}', encoding="utf-8")
+    clock = [0.0]
+
+    def reply(prompt):
+        clock[0] += 120
+        return "In 1997, first.\n\nSecond."
+
+    q, _ = _queue(tmp_path, reply)
+    q.clock = lambda: clock[0]
+    assert q.whole_seconds(2) == 200  # none timed yet: the paragraph average times two
+    key = _ask(q)
+    assert q.get(key)["left"] == 200
+    q.run_pending()
+    assert q.whole_seconds(2) == 120 and q.timing()["seconds_per_paragraph"] == 100  # the paragraph figure is untouched
+
+
+def test_the_whole_passage_call_gets_longer_to_answer(tmp_path):
+    from provenance.addin.api import ollama_factory
+
+    assert callable(ollama_factory("some-model").long)
+    used = []
+
+    def factory(t):
+        return lambda prompt: used.append("short") or "In 1997, first.\n\nSecond."
+
+    factory.long = lambda t: (lambda prompt: used.append("long") or "In 1997, first.\n\nSecond.")
+    q = RewriteQueue(FakeEngine(), factory, [], tmp_path, "m")
+    _ask(q)
+    q.run_pending()
+    assert used == ["long"]

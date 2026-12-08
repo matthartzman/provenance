@@ -900,3 +900,57 @@ def test_an_offer_that_cannot_be_worked_out_does_not_keep_the_pane_polling(servi
     assert call(url)[1]["combining"] is True
     api.combine_pending()
     assert call(url)[1]["combining"] is False
+
+
+def _whole_replies(queue, keep_first=False):
+    """A whole-passage reply cuts each paragraph to three words (``keep_first`` returns the first one unchanged)."""
+    asked = []
+
+    def reply(prompt):
+        asked.append(prompt)
+        parts = prompt.rsplit("PASSAGE:\n", 1)[1].split("\n\n")
+        return "\n\n".join(x if keep_first and i == 0 else " ".join(x.split()[:3]) for i, x in enumerate(parts))
+
+    queue.factory = lambda t: reply
+    return asked
+
+
+def test_rewrite_passage_then_replace_set_with_source_whole(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx, on_request=True)
+    asked = _whole_replies(queue)
+    status, _ = call(base + "/rewrite-passage", {"scan_id": out["scan_id"], "passage_id": p["id"]})
+    assert status == 200 and _passage_read(base, out, p)[1]["whole"]["state"] == "pending"
+    queue.run_pending()
+    assert len(asked) == 1 and all(x["text"] in asked[0] for x in p["paragraphs"])
+    pr = _passage_read(base, out, p)[1]
+    offer = pr["whole"]["offer"]
+    assert pr["whole"]["state"] == "ready" and len(offer["paragraphs"]) == len(p["paragraphs"]) and offer["reaches"] == "line"
+    api.combine_pending()
+    assert call(f"{base}/suggestion-states?scan_id={out['scan_id']}")[1]["passages"][p["id"]] == "ready"
+    # scanned again (or after a restart), the draft on disk is found without writing or sending anything
+    queue.jobs.clear()
+    _, again = _scan(base, book_docx)
+    queue.run_pending()
+    assert _passage_read(base, again, p)[1]["whole"]["offer"]["paragraphs"] == offer["paragraphs"] and len(asked) == 1
+    status, checked = call(base + "/replace-set", _set_body(again, p, offer, source="whole"))
+    assert status == 200
+    status, res = call(base + "/replace-set-done", {"scan_id": again["scan_id"], "passage_id": p["id"], "token": checked["token"]})
+    assert status == 200 and len(res["paragraphs"]) == len(p["paragraphs"])
+
+
+def test_the_whole_passage_offer_leaves_out_unchanged_paragraphs(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx, on_request=True)
+    stored = api.engine.scans[out["scan_id"]]["passages"][p["id"]]
+    _whole_replies(queue, keep_first=True)
+    api.engine.passage_both = lambda texts: (0.10, 0.5) if sum(len(t.split()) == 3 for t in texts) else (0.99, 5.0)
+    call(base + "/rewrite-passage", {"scan_id": out["scan_id"], "passage_id": p["id"]})
+    queue.run_pending()
+    offer = _passage_read(base, out, p)[1]["whole"]["offer"]
+    assert [c["hash"] for c in offer["paragraphs"]] == [x["hash"] for x in stored["paragraphs"][1:]]
+    # one that does not help enough is not offered, says so, and asking again writes it afresh
+    api.engine.passage_both = lambda texts: (0.99, 5.0)
+    api.combos.clear()
+    whole = _passage_read(base, out, p)[1]["whole"]
+    assert whole["offer"] is None and "did not lower" in whole["reason"]
+    call(base + "/rewrite-passage", {"scan_id": out["scan_id"], "passage_id": p["id"]})
+    assert _passage_read(base, out, p)[1]["whole"]["state"] == "pending"
