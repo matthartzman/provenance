@@ -1068,3 +1068,20 @@ def test_scanning_a_passage_again_during_a_run_drops_its_old_paragraphs(service,
     gone = p["paragraphs"][0]
     _rescan_passage(base, out, p, {str(gone["pos"]): "Rewritten by hand. " + gone["text"]})
     assert queue.run_status()["total"] == total - 1 and queue.get(gone["hash"])["state"] == "on_request"
+
+
+def test_a_scan_says_how_long_it_waited_for_the_style_examples(service, book_docx):
+    base, api, eng, queue, _ = service
+    now = [0.0]
+    eng.clock = lambda: now[0]
+
+    class Loader:
+        def is_alive(self):
+            return True
+
+        def join(self, timeout=None):
+            now[0] += 25
+
+    api._loader = Loader()
+    status, out = _scan(base, book_docx)
+    assert status == 200 and out["timings"] == {"analyzing": 0.0, "loading": 25.0}

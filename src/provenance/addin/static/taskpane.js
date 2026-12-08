@@ -6,7 +6,7 @@ import {
   navList, canStep, cursorAction, patchState, listFilter, nextMarkedParagraph, noRewriteText, opening, paraHash, passageNowIndexes, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
   replaceHints, replacedText, rescanText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
   say, shouldFollow, showingWhere, statusLine, TOO_SHORT, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
-  waitingProgress, wordDiff, wordText,
+  waitingProgress, wordDiff, wordText, finalSteps, liveSteps, stepTimesText,
   createAllLabel, noComboText, offerDetail, offerLine, passageAsk, passageWait, replaceSetLabel, resumeLabel, runLine, wholeAsk,
 } from "./logic.mjs";
 
@@ -160,7 +160,12 @@ function applyTheme() {
   document.documentElement.classList.toggle("dark", dark ?? matchMedia("(prefers-color-scheme: dark)").matches);
 }
 
-function watchScan() {
+/** Beside the Scan button: how long each finished step of this scan took. */
+function showStepTimes(seconds) {
+  $("step-times").replaceChildren(...stepTimesText(seconds).map((t) => Object.assign(document.createElement("span"), { textContent: t })));
+}
+
+function watchScan(began) {
   // Polls the service once a second while a scan runs; returns a function that stops it.
   const sentAt = Date.now();
   let stopped = false;
@@ -176,6 +181,8 @@ function watchScan() {
     const est = scanEstimate(sp);
     show(scanStep(sp, est, 0, !S.scanCount));
     setBar("scan-bar", est.percent);
+    const over = liveSteps(sp, (Date.now() - began) / 1000, !S.scanCount);
+    if (over.length) showStepTimes(over);
   };
   const timer = setInterval(tick, 1000);
   tick();
@@ -362,20 +369,23 @@ async function scan() {
   $("scan").disabled = true;
   $("try-again").hidden = true;
   updateSaveBanner();
+  showStepTimes([]);
   try {
-    const began = Date.now();
+    const began = Date.now(), first = !S.scanCount;
     const [bytes, paragraphs] = await Promise.all([readFileBytes(), readParagraphs()]);
     if (uploadTooLarge(bytes.length)) {
       setSummary(`This document is ${(bytes.length / 1048576).toFixed(0)} MB; the add-in can send up to about ${MAX_UPLOAD_BYTES / 1048576} MB. Split it into parts and scan each.`, "error");
       return;
     }
-    const stopWatching = watchScan();
+    const stopWatching = watchScan(began);
     let out;
     try {
       out = await api("/scan", { docx_b64: toBase64(bytes), paragraphs, sensitivity: S.sensitivity, doc_path: Office.context.document.url || "" });
     } finally {
       stopWatching();
     }
+    const answered = (Date.now() - began) / 1000;
+    if (out.timings) showStepTimes(finalSteps(answered, 0, out.timings, first).slice(0, -1));  // the last step is still going
     await removeMarks([...S.annIds.keys()]);
     await removePhraseMarks();
     S.scan = out;
@@ -396,6 +406,7 @@ async function scan() {
     renderAll();
     await mark([...S.byHash.keys()]);
     await markPhrases();
+    if (out.timings) showStepTimes(finalSteps(answered, (Date.now() - began) / 1000 - answered, out.timings, first));
     S.scanCount += 1;
     const when = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const short = tooShort();

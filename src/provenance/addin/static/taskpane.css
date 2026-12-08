@@ -57,6 +57,9 @@ label.check { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
 .progress-msg b { font-size: 12px; }
 .progress-msg .muted { margin: 0; }
 #scan-note:empty { display: none; }
+#step-times { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; color: var(--muted); }
+#step-times:empty { display: none; }
+#step-times span { white-space: nowrap; }
 .back { margin-top: 8px; }
 #all-run { margin: 6px 0 0; }
 #create-all { width: 100%; text-align: left; }

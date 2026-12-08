@@ -714,3 +714,37 @@ test("a passage rewrite shows on the list and counts under Ready to replace", ()
   assert.equal(visiblePassages([p], { readyOnly: true }, states, new Set(), ready).length, 1);
   assert.equal(navList([p], { readyOnly: true }, states, new Set(), null, ready).length, 1);
 });
+
+import { durationText, finalSteps, liveSteps, stepTimesText } from "../../src/provenance/addin/static/logic.mjs";
+
+test("a step's duration reads in seconds, minutes or hours", () => {
+  assert.equal(durationText(0.4), "under 1 sec");
+  assert.equal(durationText(45), "45 sec");
+  assert.equal(durationText(59.6), "1 min");
+  assert.equal(durationText(125), "2 min");
+  assert.equal(durationText(1920), "32 min");
+  assert.equal(durationText(3900), "1 h 5 min");
+});
+
+test("the finished steps are listed beside the Scan button", () => {
+  assert.deepEqual(stepTimesText([]), []);
+  assert.deepEqual(stepTimesText([120, 1920, 840]), ["Step 1: 2 min", "Step 2: 32 min", "Step 3: 14 min"]);
+});
+
+test("a step's time appears as soon as the scan has moved past it", () => {
+  assert.deepEqual(liveSteps({ phase: "scoring", elapsed: 50 }, 60, true), []);
+  // 200 s since Scan was pressed, 80 of them analyzing: step 1 took 120
+  assert.deepEqual(liveSteps({ phase: "pinpointing", phase_elapsed: 80 }, 200, true), [120]);
+  assert.deepEqual(liveSteps({ phase: "finishing", phase_elapsed: 30, analyzing: 80 }, 230, true), [120, 80]);
+  // a later scan has two steps, so analyzing is not over until the underlines are
+  assert.deepEqual(liveSteps({ phase: "finishing", phase_elapsed: 30, analyzing: 80 }, 230, false), [120]);
+  // an older service still running says neither: nothing is shown rather than a wrong figure
+  assert.deepEqual(liveSteps({ phase: "finishing", phase_elapsed: 30 }, 230, true), []);
+});
+
+test("the final times come from the service's own timing and the underlining", () => {
+  const timings = { analyzing: 80, loading: 30 };
+  assert.deepEqual(finalSteps(230, 12, timings, true), [120, 80, 42]);
+  assert.deepEqual(finalSteps(230, 12, timings, false), [120, 122]);
+  assert.deepEqual(finalSteps(230, 12, undefined, true), []);
+});
