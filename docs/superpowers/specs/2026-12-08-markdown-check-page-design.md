@@ -12,9 +12,17 @@ Measured with Word 16.0.20625 on throwaway files: one paragraph per source line,
 changes LF to CRLF, adds a byte-order mark to UTF-8 files, and saves a pure-ASCII file as Windows-1252, which garbles
 any curly quote or long dash added to it. So Word is left out.
 
+## What the website is
+
+Looked at read-only; none of its content goes into this repository. A custom Python builder renders the files with
+Python-Markdown (`extra`, `smarty`, `sane_lists`). Files are UTF-8, CRLF, no byte-order mark. There are no site-generator
+tags; the printable download pages use some raw HTML. Counted over 56 content files: about 26,000 words are Markdown
+text, and about 6,200 words of sentences sit in the settings block at the top or in `.yaml` files. The latter are most of
+the words on the home, service and framework pages (the framework pages have no Markdown text at all).
+
 ## Goals
 
-- A desktop icon, "Provenance check". Double-click it to choose a `.md` file, or drop a file on it.
+- A desktop icon, "Provenance check". Double-click it to choose a `.md` or `.yaml` file, or drop a file on it.
 - The file opens in the browser: its text with underlines on the left, the same panel as in Word on the right.
 - Everything the panel does in Word works there: scan, the three groups, per-paragraph and whole-passage rewrites,
   Replace, Keep / Declare, phrase hints, the em-dash fixer, rescanning one passage, Create rewrites for all, Settings.
@@ -24,7 +32,7 @@ any curly quote or long dash added to it. So Word is left out.
 ## Not goals
 
 - Editing text in the check page. The author edits in their own editor; the page picks the change up.
-- Checking front matter, code, tables, HTML blocks, or site-generator tags.
+- Checking code, tables or HTML blocks.
 - Checking a whole folder at once. `.mdx` files. Anything in Word.
 
 ## What would make this a failure
@@ -59,7 +67,7 @@ Everything below is the builder's call ("my call") unless the author is named.
 `provenance check-install` creates the desktop shortcut (and `check-uninstall` removes it). It runs a small launcher
 without a console window, with the checkout as its working folder (the service finds `calibration/` there).
 
-The launcher: takes the file from its arguments, or shows the Windows file picker (`.md`, `.markdown`; it starts in the
+The launcher: takes the file from its arguments, or shows the Windows file picker (`.md`, `.markdown`, `.yaml`; it starts in the
 last folder used); starts the service if it is not running (in a minimised window the author can close, as today), and
 shows that the detector is loading until it is ready; asks the service to open the file; opens the default browser at
 the check page. A failure is shown in a message box, in plain words.
@@ -104,12 +112,24 @@ A new module turns a file into blocks, each knowing exactly which characters of 
 - A block's **text** is what a reader sees: no `#`, list markers, `**`, link addresses. This is what is scored, shown to
   the rewriter and matched by the panel, so the detector gets the same kind of text it was calibrated on, and Markdown
   symbols never count as stock phrasing.
-- Not checked: front matter, fenced and indented code, tables, HTML blocks and comments, link definitions, lines that are
-  only a site-generator tag (`{{ … }}`, `{% … %}`, `:::`, `!!!`, `import` / `export`). They show greyed.
+- Not checked: fenced and indented code, tables, HTML blocks and comments, link definitions. They show greyed.
 - Quotes are skipped from scoring, as quotations are in Word documents.
 
 For the scan the service builds a temporary `.docx` from the blocks (heading and quote styles) and runs the existing
 pipeline unchanged.
+
+### The settings block and `.yaml` files (proposed, to confirm)
+
+Sentences there are checked and fixed like the rest of the page.
+
+- Checked: text values of eight words or more. Shorter ones are labels, names, links and dates. Never checked:
+  `price_range` (the author's private note) and client quotes (`testimonials.yaml`, quoted words).
+- The left column shows them first, each under its field name (summary, lede, when …), then the page text. They are pooled
+  into passages with the page text.
+- The picker also accepts `.yaml`, for the home page.
+- Replace changes that one value and keeps its quoting style. The whole block is then read back the way the builder reads
+  it: only that value may differ, or nothing is written. A value the writer cannot change safely is underlined and left
+  for the author to edit.
 
 ### Short pages
 
@@ -133,8 +153,8 @@ could be scored.
   block's. If not, nothing is written.
 - A rewrite that changes the linked, bold, italic or code words is set aside when it is written, with the reason, the
   way a rewrite that drops a number is today. The rewriter is told to keep those words. This is an added check.
-- A paragraph holding an image, a footnote mark, inline HTML or a site-generator tag is scored and underlined, but not
-  auto-replaced: the panel says to edit it in your editor.
+- A paragraph holding an image, a footnote mark, inline HTML or a template tag (`{{ … }}`, `{% … %}`) is scored and
+  underlined, but not auto-replaced: the panel says to edit it in your editor.
 - If the file changed on disk, the service reads it again before writing; a changed paragraph is refused, as in Word.
 - **Replace saves at once.** "Undo last change" takes back one button press (all the paragraphs of "Replace these 3", or
   every dash of "Change all"), and can be pressed again for the one before, while the page is open. It is refused if the
