@@ -250,6 +250,37 @@ export function scanStep(sp, est, sentFor = 0, first = true) {
   return { head: step1, detail: say(`sending the document to the service on this PC · ${clockText(sentFor)}`) };
 }
 
+// ------------------------------------------------------------------ how long each step took (beside the Scan button)
+
+export function durationText(seconds) {
+  const s = Math.round(seconds || 0);
+  if (s < 1) return "under 1 sec";
+  if (s < 60) return `${s} sec`;
+  const mins = Math.round(s / 60);
+  return mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
+}
+
+export function stepTimesText(seconds) {
+  return seconds.map((s, i) => `Step ${i + 1}: ${durationText(s)}`);
+}
+
+// The steps already over while the scan still runs, from the service's progress. `since`: seconds since Scan was pressed.
+export function liveSteps(sp, since, first = true) {
+  if (sp?.phase === "pinpointing") return [since - sp.phase_elapsed];
+  if (sp?.phase !== "finishing" || sp.analyzing == null) return [];
+  const one = since - sp.phase_elapsed - sp.analyzing;
+  return first ? [one, sp.analyzing] : [one];  // a later scan's second step runs on until the underlines are in
+}
+
+// Every step once the scan is over. `answered`: seconds until the service replied; `marking`: seconds underlining
+// after that; `timings`: what the service itself spent analyzing and loading.
+export function finalSteps(answered, marking, timings, first = true) {
+  if (!timings) return [];  // an older service, still running: keep what its progress showed
+  const { analyzing, loading } = timings;
+  const one = Math.max(0, answered - analyzing - loading);
+  return first ? [one, analyzing, loading + marking] : [one, analyzing + loading + marking];
+}
+
 // After a scan: how long it took, which scan this is, and how passages relate to the paragraphs that get rewrites.
 export function scanSummary(passages, seconds, count, onRequest = false, short = false) {
   const lead = `Scan ${count} took ${clockText(seconds)}`;

@@ -187,7 +187,8 @@ class Engine:
             para.update(f, toward=toward)
 
     def set_scan_phase(self, phase: str, finished: bool = False) -> None:
-        self._progress.update(phase=phase, finished=self.clock() if finished else None)
+        now = self.clock()
+        self._progress.update(phase=phase, phase_started=now, finished=now if finished else None)
 
     def scan(self, docx_bytes: bytes, word_paragraphs: list[str], sensitivity: str, doc_path: str = "") -> dict:
         now = self.clock()
@@ -259,7 +260,10 @@ class Engine:
                     unmatched.append({"passage": passage["id"], "excerpt": p["text"][:80]})
             passages.append(passage)
         passages.sort(key=lambda p: (GROUP_ORDER[p["group"]], p["window"]))
+        began = self.clock()
         self._pinpoint_all(passages, sensitivity)
+        analyzing = round(self.clock() - began, 1)
+        self._progress["analyzing"] = analyzing
 
         scan_id = uuid.uuid4().hex[:12]
         self.scans[scan_id] = {
@@ -284,4 +288,5 @@ class Engine:
             "tables": [{"id": f["id"], "score": f["probability"], "section": f["section"], "words": f["words"]} for f in table_flags],
             "unmatched": unmatched,
             "words_scored": report.meta.get("words_scored"),
+            "timings": {"analyzing": analyzing, "loading": 0.0},  # seconds; the panel shows each step's time
         }

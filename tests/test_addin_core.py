@@ -195,3 +195,22 @@ def test_pinpointing_uses_the_raw_score_so_a_flat_top_still_separates_paragraphs
     a, b, c = passage["paragraphs"]
     assert a["key"] and not b["key"] and not c["key"] and passage["spread"] is False
     assert a["toward"] == 1.0 and b["toward"] == 0.0  # raw 3.0 -> 1.0 clears the 2.0 cut-off; b changes nothing
+
+
+def test_a_scan_says_how_long_the_analyzing_took(book_docx, tmp_path):
+    eng = _engine(Cal(TABLE), tmp_path)
+    now, calls, real = [0.0], [], eng.passage_both
+    eng.clock = lambda: now[0]
+
+    def slow(texts):
+        now[0] += 10
+        calls.append(1)
+        return real(texts)
+
+    eng.passage_both = slow
+    out = eng.scan(book_docx.read_bytes(), [b.text for b in load(book_docx).blocks if b.part == "body"], "balanced")
+    assert calls and out["timings"] == {"analyzing": 10.0 * len(calls), "loading": 0.0}
+    assert eng.scan_progress()["analyzing"] == 10.0 * len(calls)
+    eng.set_scan_phase("finishing")  # each phase is timed from its own start
+    now[0] += 40
+    assert eng.scan_progress()["phase_elapsed"] == 40

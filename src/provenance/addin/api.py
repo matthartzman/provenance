@@ -212,7 +212,9 @@ class Api:
             p["first_group"] = p["group"]  # a flagged passage the author took under the line reads Clear
         if self._loader is not None and self._loader.is_alive():  # the first scan after start waits for the style examples (~40 s)
             self.engine.set_scan_phase("finishing")
+            waited = self.engine.clock()
             self._loader.join(timeout=120)
+            out["timings"]["loading"] = round(self.engine.clock() - waited, 1)
             self.engine.set_scan_phase("done", finished=True)
         with self.lock:
             led, ids = open_ledger(doc_path, stored["report"], stored["flags"], stored["uncertain"], sensitivity, home=self.home)
