@@ -7,6 +7,7 @@ import {
   replaceHints, replacedText, rescanText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
   shouldFollow, showingWhere, statusLine, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
   waitingProgress, wordDiff, wordText,
+  createAllLabel, noComboText, offerDetail, offerLine, passageAsk, passageWait, replaceSetLabel, resumeLabel, runLine, wholeAsk,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -26,6 +27,15 @@ const S = {
   states: {},            // paragraph hash -> { state, ahead, count, refused } from /suggestion-states
   statesKey: "",
   sendsText: false,      // Claude is the rewriter: text leaves this PC, and only on request
+  passageStates: {},     // passage id -> "ready" when the passage has a rewrite of its own to put in
+  combining: false,      // the service is still working some of those out
+  passageRw: new Map(),  // passage id -> the last /passage-rewrites answer, when it came and what it was for
+  passageShown: "",
+  compareOpen: new Set(),  // which offers of the open passage show their comparison
+  all: null,             // the last /all-status answer and when it came
+  runHead: "",
+  rwHead: "",
+  confirmAll: false,     // the author is reading what Create rewrites for all will do
   dismissed: new Set(),  // paragraph hashes whose underline the author dismissed for now
   filter: "all",
   readyOnly: false,
@@ -173,6 +183,7 @@ function watchScan() {
 }
 
 function renderRewriteTimer() {
+  renderRun();
   if (!S.rw) return;
   const { p, at } = S.rw;
   const done = p.ready >= p.total;
@@ -180,11 +191,13 @@ function renderRewriteTimer() {
   const now = { ...p, elapsed: p.elapsed == null ? null : p.elapsed + dt, running_for: p.running_for == null ? null : p.running_for + dt };
   const r = rewriteProgress(now);
   const el = $("rw-line");
-  el.hidden = !r;
-  if (!r) return setBar("rewrite-bar", null);
+  const running = S.all?.run.state === "running";  // a Create rewrites for all run says all of this itself
+  el.hidden = !r || running;
+  if (!r || running) return setBar("rewrite-bar", null);
   el.className = r.done ? "muted" : "progress-msg";
   el.innerHTML = r.done ? esc(r.detail) : `<b>${esc(r.head)}</b> <span class="muted">${esc(r.detail)}</span>`;
-  announce(r.done ? r.detail : r.head);
+  const head = r.done ? r.detail : r.head;
+  if (head !== S.rwHead) { S.rwHead = head; announce(head); }  // once each, so it does not talk over the run's line
   setBar("rewrite-bar", done ? null : rewriteEstimate(now).percent);
 }
 
@@ -369,7 +382,9 @@ async function scan() {
     S.phrases = out.phrases || [];
     S.paragraphs = paragraphs;
     S.sendsText = !!out.rewrites_on_request;
-    for (const m of [S.byHash, S.sugg, S.dismissed, S.phraseDismissed, S.phraseDone, S.contextJobs]) m.clear();
+    for (const m of [S.byHash, S.sugg, S.dismissed, S.phraseDismissed, S.phraseDone, S.contextJobs, S.passageRw]) m.clear();
+    S.passageStates = {}; S.combining = false; S.all = null; S.confirmAll = false; S.rwHead = "";
+    renderRun();
     S.states = {}; S.statesKey = ""; S.current = null; S.hint = null;
     for (const passage of out.passages) {
       passage.first_score = passage.score;  // where it started, so the meter can show what the author's changes did
@@ -409,7 +424,7 @@ function renderAll() {
   for (const g of ["strong", "mild", "weak"]) $(`count-${g}`).textContent = c[g];
   $("count-phrases").textContent = S.phrases.length;
   for (const b of document.querySelectorAll("#tabs .tab")) b.setAttribute("aria-pressed", String(b.dataset.group === S.filter));
-  const ready = out.passages.filter((p) => readyToReplace(p, S.states, S.dismissed)).length;
+  const ready = out.passages.filter((p) => readyToReplace(p, S.states, S.dismissed, S.passageStates)).length;
   $("ready-count").textContent = ready;
   $("ready-label").hidden = S.filter === "phrases";
   $("ready-only").checked = S.readyOnly;
@@ -435,9 +450,9 @@ const firstMarked = (p) => p.paragraphs.find((x) => x.key !== false && !x.replac
   || p.paragraphs.find((x) => x.key !== false) || p.paragraphs[0];
 const groupName = (p) => (badgeFor(p, {}, new Set()).text === "Clear" ? "Clear" : GROUP_TITLE[p.group] || "Clear");
 const listOpts = () => ({ filter: S.filter === "phrases" ? "all" : S.filter, readyOnly: S.readyOnly });
-const listPassages = () => visiblePassages(S.scan?.passages || [], listOpts(), S.states, S.dismissed);
+const listPassages = () => visiblePassages(S.scan?.passages || [], listOpts(), S.states, S.dismissed, S.passageStates);
 // Next and "n of N" keep the passage on screen in the order even when the filter no longer lists it
-const navPassages = () => navList(S.scan?.passages || [], listOpts(), S.states, S.dismissed, S.byHash.get(S.current)?.passage.id);
+const navPassages = () => navList(S.scan?.passages || [], listOpts(), S.states, S.dismissed, S.byHash.get(S.current)?.passage.id, S.passageStates);
 const hintGone = () => new Set([...S.phraseDismissed].filter((k) => !S.phraseDone.has(k)));
 
 function renderList() {
@@ -454,7 +469,7 @@ function renderList() {
     const list = listPassages();
     $("items").innerHTML = list.map((p) => {
       const first = firstMarked(p);
-      const b = badgeFor(p, S.states, S.dismissed, S.sendsText);
+      const b = badgeFor(p, S.states, S.dismissed, S.sendsText, S.passageStates);
       const name = groupName(p);
       const cls = name === "Clear" ? "clear" : p.group;
       return `<button class="item ${esc(cls)}" data-id="${esc(p.id)}" data-hash="${esc(first?.hash || "")}">
@@ -504,6 +519,8 @@ async function openPassage(hash, { select = false } = {}) {
   S.lastOpened = entry.passage.id;
   S.stale = false;
   S.edited = false;
+  S.passageRw.delete(entry.passage.id);  // looked at afresh each time it is opened
+  S.compareOpen.clear();
   clearMessage("passage");
   showView("passage", { focus: false });
   renderNav();
@@ -547,6 +564,142 @@ function meterHtml(m) {
     ${m.changes ? `<p class="changes">${esc(m.changes)}</p>` : ""}`;
 }
 
+// ------------------------------------------------------------------ rewrites for this passage
+
+/** A passage of several paragraphs still waiting for the author gets rewrites of its own. */
+const hasPassageSection = (p) => p.paragraphs.length > 1 && !p.decision && groupName(p) !== "Clear";
+const dismissedIn = (p) => p.paragraphs.map((x) => x.hash).filter((h) => S.dismissed.has(h));
+// what an answer was asked for: after a Replace, a rescan, a word swap or a Dismiss it is for other text
+const passageSig = (p) => JSON.stringify([p.paragraphs.map((x) => x.hash), dismissedIn(p), p.score]);
+const waitingStates = ["pending", "running"];
+const paragraphNumber = (passage) => (pos) => passage.paragraphs.findIndex((x) => x.pos === pos) + 1;
+
+function offerHtml(source, offer, passage) {
+  const whole = source === "whole", open = S.compareOpen.has(source);
+  return `<div class="offer"><b>${esc(offerLine(offer, passage.paragraphs.length, whole))}</b>
+    <div class="muted">${esc(offerDetail(offer, passage.score, paragraphNumber(passage)))}</div>
+    <div class="actions"><button class="primary" data-replace-set="${source}"${S.edited ? " disabled" : ""}>${esc(replaceSetLabel(offer.paragraphs.length))}</button>
+      <button class="link" data-compare-set="${source}" aria-pressed="${open}">${open ? "Hide comparison" : "Compare"}</button></div>
+    <div class="compare"${open ? "" : " hidden"}>${open ? compareHtml(offer, passage) : ""}</div>
+    <div class="caveat">Lower on this detector only.</div></div>`;
+}
+
+function diffHtml(before, after) {
+  return wordDiff(before, after)
+    .map((d) => (d.op === "same" ? esc(d.text) : `<${d.op === "del" ? "del" : "ins"}>${esc(d.text)}</${d.op === "del" ? "del" : "ins"}>`)).join("");
+}
+
+function compareHtml(offer, passage) {
+  const number = paragraphNumber(passage);
+  return offer.paragraphs.map((c) => `<b>¶${number(c.pos)}</b>
+    <div class="text">${diffHtml(passage.paragraphs.find((x) => x.pos === c.pos).text, c.text)}</div>`).join("");
+}
+
+const waitBox = (id) => `<div class="waiting" id="${id}"><b></b> <span></span><div class="bar" id="${id}-bar" hidden><div></div></div></div>`;
+const askHtml = (id, a, primary) => `<button id="${id}"${primary ? ' class="primary"' : ""}>${esc(a.label)}</button><p class="muted ask-note">${esc(a.note)}</p>`;
+
+function passageHtml(passage) {
+  const got = S.passageRw.get(passage.id);
+  if (!got || got.sig !== passageSig(passage)) return `<p class="muted">Loading rewrites for this passage…</p>`;
+  const pr = got.pr, w = pr.whole;
+  const wholeWaiting = waitingStates.includes(w?.state);
+  let html = "";
+  if (pr.combo) html += offerHtml("combo", pr.combo, passage);
+  else if (pr.total && pr.written === pr.total && !w?.offer && !wholeWaiting) html += `<p class="muted">${esc(noComboText())}</p>`;
+  if (pr.busy) html += waitBox("pr-wait");
+  if (pr.to_write.length) html += askHtml("ask-passage", passageAsk(pr), true);
+  if (wholeWaiting) return html + waitBox("pw-wait");
+  if (w?.offer) return html + offerHtml("whole", w.offer, passage);
+  if (w?.reason) html += `<p class="${w.state === "unavailable" ? "error" : "muted"}">${esc(w.reason)}</p>`;
+  const a = wholeAsk(pr, passage.paragraphs.length);
+  return html + askHtml("ask-whole", a, a.primary);
+}
+
+/** The parts of an answer the section shows: it is redrawn only when one changes, so focus and messages survive polls. */
+function passageKey(passage) {
+  const got = S.passageRw.get(passage.id);
+  if (!got) return "";
+  const { busy: b, whole: w, ...pr } = got.pr;
+  return JSON.stringify([got.sig, pr.written, pr.total, pr.to_write, pr.combo, pr.sends_text, pr.seconds_per_paragraph, pr.whole_seconds,
+    !!b, w?.state, w?.reason, w?.offer, S.edited]);
+}
+
+/** The passage's clocks and bars: text only, so focus stays put. */
+function tickPassage() {
+  const entry = S.byHash.get(S.current);
+  const got = entry && S.passageRw.get(entry.passage.id);
+  if (!got || S.view !== "passage" || (!$("pr-wait") && !$("pw-wait"))) { clearInterval(S.passageTicker); return; }
+  const dt = (Date.now() - got.at) / 1000;
+  const { pr } = got;
+  const show = (id, w) => {
+    const box = $(id);
+    box.querySelector("b").textContent = w.head;
+    box.querySelector("span").textContent = w.detail;
+    setBar(`${id}-bar`, w.percent);
+  };
+  if ($("pr-wait") && pr.busy) show("pr-wait", passageWait(pr.busy, pr.written, pr.total, dt, pr.sends_text));
+  if ($("pw-wait") && pr.whole) {
+    show("pw-wait", waitingProgress({ ...pr.whole, seconds_per_paragraph: pr.whole_seconds, sends_text: pr.sends_text }, dt, "Rewriting the whole passage in one go"));
+  }
+}
+
+function startPassageTicker() {
+  clearInterval(S.passageTicker);
+  if ($("pr-wait") || $("pw-wait")) { S.passageTicker = setInterval(tickPassage, 1000); tickPassage(); }
+}
+
+function drawPassage(passage) {
+  const card = $("pr-card");
+  if (!card) return;
+  const key = passageKey(passage);
+  if (key !== S.passageShown) {
+    const had = card.contains(document.activeElement) ? document.activeElement : null;
+    const again = had && (had.id ? `#${had.id}` : had.dataset.replaceSet ? `[data-replace-set="${had.dataset.replaceSet}"]` : `[data-compare-set="${had.dataset.compareSet}"]`);
+    card.innerHTML = passageHtml(passage);
+    S.passageShown = key;
+    if (had) (card.querySelector(again) || $("h-passage")).focus({ preventScroll: true });
+  }
+  startPassageTicker();
+}
+
+/** Ask the service about the open passage's own rewrites, and again every 5 seconds while some are being written. */
+async function refreshPassage() {
+  clearTimeout(S.passageTimer);
+  const entry = S.byHash.get(S.current);
+  if (!S.scan || !entry || !hasPassageSection(entry.passage)) return;
+  const { passage } = entry;
+  const sig = passageSig(passage), set = dismissedIn(passage);
+  let again = false;
+  try {
+    const pr = await api(`/passage-rewrites?scan_id=${encodeURIComponent(S.scan.scan_id)}&passage_id=${encodeURIComponent(passage.id)}`
+      + (set.length ? `&dismissed=${set.join(",")}` : ""));
+    S.passageRw.set(passage.id, { pr, sig, at: Date.now() });
+    S.sendsText = !!pr.sends_text;
+    again = !!pr.busy || waitingStates.includes(pr.whole?.state);
+  } catch (e) {
+    if (e.status === 410) { viewMessage("passage", COPY.expired, "error"); return; }
+    again = true;
+  }
+  if (S.view !== "passage" || S.byHash.get(S.current)?.passage !== passage) return;
+  if (!S.busy) drawPassage(passage);  // not over a write in flight
+  clearTimeout(S.passageTimer);
+  if (again) S.passageTimer = setTimeout(refreshPassage, 5000);
+}
+
+async function askPassage(whole) {
+  const entry = S.byHash.get(S.current);
+  if (!entry || !S.scan) return;
+  const body = { scan_id: S.scan.scan_id, passage_id: entry.passage.id };
+  try {
+    if (whole) await api("/rewrite-passage", body);
+    else await api("/prioritise-passage", { ...body, dismissed: dismissedIn(entry.passage) });
+  } catch (e) { return viewMessage("passage", plainError(e), "error"); }
+  startPolling();
+  await refreshPassage();
+  $("h-passage").focus({ preventScroll: true });
+  await refreshSuggestion(S.current, true);
+}
+
 function rewritesHtml(entry, s) {
   const { passage, para } = entry;
   const n = passage.paragraphs.findIndex((x) => x.hash === para.hash) + 1;
@@ -556,6 +709,7 @@ function rewritesHtml(entry, s) {
   if (S.dismissed.has(para.hash)) return `<p class="muted">You dismissed this paragraph for now.</p>`;
   if (!s || s.state === "unknown") return `<p class="muted">Loading rewrites…</p>`;
   if (s.state === "on_request") {
+    if (hasPassageSection(passage)) return `<p class="muted">Not written yet: ask for this passage's rewrites above.</p>`;
     const b = suggestButton(s);
     return `<button id="suggest" class="primary">${esc(b.label)}</button><p class="muted">${esc(b.note)}</p>`;
   }
@@ -564,7 +718,7 @@ function rewritesHtml(entry, s) {
       <div id="wait-bar" class="bar" hidden><div></div></div><p class="muted wait-hint" id="wait-hint"></p></div>`;
   }
   if (s.state === "unavailable") return `<p class="error">${esc(s.reason)}</p><button id="retry">Try again</button>`;
-  if (!s.rewrites.length) return `<p class="muted">${esc(s.reason && s.reason.startsWith("Your other changes") ? s.reason : noRewriteText(passage, s.refused || []))}</p>`;
+  if (!s.rewrites.length) return `<p class="muted">${esc(s.reason && s.reason.startsWith("Your other changes") ? s.reason : noRewriteText(passage, s.refused || [], hasPassageSection(passage)))}</p>`;
   return s.rewrites.map((r, i) => `<details class="rewrite" data-i="${i}"${i === 0 ? " open" : ""}>
     <summary>Rewrite ${i + 1} · ${esc(rewriteLabel(r))}</summary>
     <div class="body"><div class="text" id="rw-text-${i}">${esc(r.text)}</div>
@@ -594,6 +748,7 @@ function renderPassage() {
     ${reason ? `<p class="why">Why: ${esc(reason)}</p>` : ""}
     <details class="info-tip" data-keep="about"><summary>(i) What this means</summary><p class="muted">${esc(ABOUT_PASSAGES)}</p>${pin ? `<p class="muted">${esc(pin)}</p>` : ""}</details>
     ${phrases ? `<p class="muted">Phrasing common in AI text here: ${phrases}</p>` : ""}
+    ${hasPassageSection(passage) ? `<div class="section-label">Rewrites for this passage</div><div id="pr-card">${passageHtml(passage)}</div>` : ""}
     <div class="section-label">Rewrites for this paragraph</div>
     ${rewritesHtml(entry, s)}
     ${passage.tip && !para.replaced ? `<p class="muted"><b>Edit it yourself:</b> ${esc(passage.tip)}</p>` : ""}
@@ -605,6 +760,11 @@ function renderPassage() {
       <button id="declare" title="Written with an AI tool: recorded, and listed as AI-assisted in the disclosure report">Declare AI-assisted</button></div>`;
   for (const k of open) { const d = document.querySelector(`#p-card details[data-keep="${k}"]`); if (d) d.open = true; }
   S.cardShown = cardKey(s);
+  if ($("pr-card")) {
+    S.passageShown = passageKey(passage);
+    startPassageTicker();
+    if (S.passageRw.get(passage.id)?.sig !== passageSig(passage)) refreshPassage();
+  }
   clearInterval(S.waitTicker);
   if ($("p-wait")) { renderWait(); S.waitTicker = setInterval(renderWait, 1000); }  // the clock moves every second between polls
   scheduleDetailPoll(S.current);
@@ -731,7 +891,99 @@ async function replace(hash, index, btn) {
   renderPassage();
   viewMessage("passage", replacedText(res), "muted", nextStepButton(entry.passage, res.new_hash));
   settleFocus("passage");
+  forgetOffer(entry.passage);
   refreshStates().catch(() => {});  // the other paragraphs' rewrites were graded again against the new text
+}
+
+/** The passage changed: the list's "ready" for it is out of date until the next answer. */
+function forgetOffer(passage) {
+  delete S.passageStates[passage.id];
+  S.statesKey = "";
+  refreshRun().catch(() => {});
+}
+
+/** Swap several paragraphs for a passage offer's rewrites: all of them, or none. */
+async function replaceSet(source, btn) {
+  const entry = S.byHash.get(S.current);
+  const pr = entry && S.passageRw.get(entry.passage.id)?.pr;
+  const offer = source === "whole" ? pr?.whole?.offer : pr?.combo;
+  if (!offer || !S.scan) return;
+  if (!Office.context.document.url) { updateSaveBanner(); viewMessage("passage", "Save the document first, so the review log knows which file the replacement belongs to.", "error"); return; }
+  const { passage, para } = entry;
+  const number = paragraphNumber(passage);
+  const done = busy("passage", btn, "Replacing…");
+  viewMessage("passage", "Replacing, then rescoring the passage…", "waiting");
+  let res = null, at = null;
+  try {
+    await Word.run(async (ctx) => {
+      const read = await readPassage(ctx, passage);
+      at = read.at;
+      for (const c of offer.paragraphs) {  // every one of them is checked before any is touched
+        const p = read.items[at[c.pos]];
+        const check = replaceAllowed({ ...(await countBlockers(ctx, p)), currentHash: await paraHash(wordText(p.text)), scannedHash: c.hash });
+        if (!check.ok) throw new Error(`Nothing was replaced. Paragraph ${number(c.pos)}: ${check.why}`);
+      }
+      const body = { scan_id: S.scan.scan_id, passage_id: passage.id };
+      const checked = await api("/replace-set", { ...body, source, expect: offer.paragraphs.map((c) => c.hash),
+        drafts: offer.paragraphs.map((c) => c.text), passage_now: read.now, dismissed: dismissedIn(passage) });
+      const swapped = [];
+      const putBack = async (head, why = "") => {
+        try {
+          for (const [p, old] of swapped) p.insertText(old, "Replace");
+          await ctx.sync();
+        } catch {
+          return new Error(`${head}, and what was already changed could not be put back: use Undo in Word. ${why}`.trim());
+        }
+        const check = swapped.length ? "Check any bold or italics in the paragraphs it had already changed." : "";
+        return new Error([`${head}; the passage is as it was.`, why, check].filter(Boolean).join(" "));
+      };
+      S.selfSelect = Date.now();
+      for (const [i, c] of offer.paragraphs.entries()) {
+        const p = read.items[at[c.pos]], old = p.text;
+        try {
+          p.insertText(checked.paragraphs[i].text, "Replace");
+          await ctx.sync();
+        } catch {
+          throw await putBack(`Could not replace paragraph ${number(c.pos)}`);
+        }
+        swapped.push([p, old]);
+      }
+      try {
+        res = await api("/replace-set-done", { ...body, token: checked.token });
+      } catch (e) {  // not in the review log, so not in the document either
+        throw await putBack("Could not record the replacement", plainError(e));
+      }
+    });
+  } catch (e) {
+    done();
+    viewMessage("passage", plainError(e), "error", e.data?.rescan_passage ? `<div class="next-step">${RESCAN_BUTTON}</div>` : "");
+    return;
+  }
+  done();
+  await removeMarks(passage.paragraphs.map((x) => x.hash));
+  for (const x of passage.paragraphs) { S.byHash.delete(x.hash); S.sugg.delete(x.hash); x.word_index = at[x.pos]; }
+  offer.paragraphs.forEach((c, i) => {
+    const x = passage.paragraphs.find((q) => q.pos === c.pos);
+    Object.assign(x, { hash: res.paragraphs[i].new_hash, text: res.paragraphs[i].text, replaced: true });
+    S.paragraphs[x.word_index] = x.text;
+  });
+  for (const x of passage.paragraphs) S.byHash.set(x.hash, { passage, para: x });
+  passage.score = res.score;
+  passage.group = res.group || "cleared";
+  passage.progress = res.progress;
+  S.passageRw.delete(passage.id);
+  S.compareOpen.clear();
+  const here = (passage.paragraphs.find((x) => x.pos === para.pos) || passage.paragraphs[0]).hash;
+  S.current = here;
+  forgetOffer(passage);
+  if (res.group) await mark(passage.paragraphs.map((x) => x.hash));
+  renderAll();
+  renderNav();
+  renderPassage();
+  viewMessage("passage", replacedText(res), "muted", nextStepButton(passage, here));
+  settleFocus("passage");
+  refreshStates().catch(() => {});
+  await refreshSuggestion(here, true);
 }
 
 /** The open passage only, read from Word as it is now and scored again: seconds, not a whole scan. */
@@ -763,7 +1015,8 @@ async function rescanPassage(btn) {
     replaceHints(S, new Set(at.values()), res.phrases.map((h) => ({ ...h, word_index: at.get(h.pos) })));
     S.current = (passage.paragraphs.find((x) => x.pos === pos) || passage.paragraphs[0]).hash;
     S.edited = S.stale = false;
-    S.statesKey = "";
+    S.passageRw.delete(passage.id);
+    forgetOffer(passage);
     await mark(passage.paragraphs.map((x) => x.hash));
     await markPhrases();
     done();
@@ -789,6 +1042,7 @@ async function decide(hash, decision, btn) {
     const res = await api("/decide", { scan_id: S.scan.scan_id, passage_id: entry.passage.id, decision });
     done();
     entry.passage.decision = res.status;
+    forgetOffer(entry.passage);
     await removeMarks(entry.passage.paragraphs.map((x) => x.hash));
     renderAll();
     renderPassage();
@@ -809,6 +1063,8 @@ async function dismiss(hash) {
   viewMessage("passage", "Dismissed for now: its underline is hidden. Nothing is recorded.", "muted",
     ` <button class="link" id="undo-dismiss-msg">Undo</button>${nextStepButton(S.byHash.get(hash).passage, hash)}`);
   settleFocus("passage");
+  S.statesKey = "";
+  refreshStates().catch(() => {});  // an offer for the passage leaves a dismissed paragraph alone
 }
 
 async function undoDismiss(hash) {
@@ -818,6 +1074,8 @@ async function undoDismiss(hash) {
   renderAll();
   viewMessage("passage", "Underline back.");
   settleFocus("passage");
+  S.statesKey = "";
+  refreshStates().catch(() => {});
 }
 
 async function askForRewrites() {
@@ -1173,18 +1431,77 @@ async function fixAllDashes(btn) {
 /** Every paragraph's rewrite state in one request; redraws the list (and the nav) only when something changed. */
 async function refreshStates() {
   if (!S.scan) return;
-  const st = await api(`/suggestion-states?scan_id=${encodeURIComponent(S.scan.scan_id)}`);
+  const set = [...S.dismissed];
+  const st = await api(`/suggestion-states?scan_id=${encodeURIComponent(S.scan.scan_id)}${set.length ? `&dismissed=${set.join(",")}` : ""}`);
   S.sendsText = !!st.sends_text;
-  const key = JSON.stringify(st.states);
+  S.combining = !!st.combining;
+  const key = JSON.stringify([st.states, st.passages]);
   if (key === S.statesKey || S.busy) return;  // while a write is in flight the next poll applies it
   const was = JSON.stringify(S.states[S.current]);
   S.statesKey = key;
   S.states = st.states;
+  S.passageStates = st.passages || {};
   renderAll();
   if (S.view === "passage") {
     renderNav();
     if (S.current && was !== JSON.stringify(S.states[S.current])) refreshSuggestion(S.current, true);
+    refreshPassage();  // a paragraph written, or an offer worked out: the passage's section may have more to show
   }
+}
+
+// ------------------------------------------------------------------ Create rewrites for all
+
+async function refreshRun() {
+  if (!S.scan) return;
+  const a = await api(`/all-status?scan_id=${encodeURIComponent(S.scan.scan_id)}`);
+  S.all = { ...a, at: Date.now() };
+  renderRewriteTimer();  // which draws the run too
+}
+
+/** The list header's run: its line, bar and Stop while it goes; otherwise the button to start or resume one. */
+function renderRun() {
+  const a = S.all;
+  $("all-run").hidden = !a;
+  if (!a) return;
+  const dt = a.run.state === "running" ? (Date.now() - a.at) / 1000 : 0;
+  const run = { ...a.run, elapsed: (a.run.elapsed || 0) + dt, left: a.run.left == null ? null : Math.max(0, a.run.left - dt) };
+  const mine = !run.doc || run.doc === (Office.context.document.url || "");  // a stopped run of another file is not resumed here
+  const line = run.state === "running" || mine ? runLine(run) : null;
+  const el = $("all-line");
+  el.hidden = !line;
+  if (line) el.innerHTML = `<b>${esc(line.head)}</b> <span class="muted">${esc(line.detail)}</span>`;
+  if (line && line.head !== S.runHead) announce(line.head);
+  S.runHead = line?.head || "";
+  setBar("all-bar", line?.action === "stop" && run.total ? (100 * run.done) / run.total : null);
+  $("all-stop").hidden = line?.action !== "stop";
+  const offer = a.offered && line?.action !== "stop" && !S.sendsText;
+  const button = $("create-all");
+  button.hidden = !offer || S.confirmAll;
+  if (offer) {
+    button.dataset.resume = line ? "1" : "";
+    button.textContent = (line ? resumeLabel : createAllLabel)(a.to_write, a.seconds_per_paragraph);
+  }
+  $("all-confirm").hidden = !offer || !S.confirmAll;
+}
+
+function askCreateAll() {
+  if ($("create-all").dataset.resume) return startAll();  // already agreed to when the run was started
+  S.confirmAll = true;
+  renderRun();
+  $("all-start").focus();
+}
+
+async function startAll() {
+  S.confirmAll = false;
+  try { await api("/create-all", { scan_id: S.scan.scan_id }); await refreshRun(); }
+  catch (e) { setSummary(plainError(e), "error"); renderRun(); return; }
+  startPolling();
+  ($("all-stop").hidden ? $("h-list") : $("all-stop")).focus();
+}
+
+async function stopAll() {
+  try { await api("/stop-all", {}); await refreshRun(); } catch (e) { return setSummary(plainError(e), "error"); }
+  ($("create-all").hidden ? $("h-list") : $("create-all")).focus();
 }
 
 function startPolling() {
@@ -1195,9 +1512,9 @@ function startPolling() {
     try {
       const p = await api("/progress");
       S.rw = { p, at: Date.now() };
-      renderRewriteTimer();
+      await refreshRun();
       await refreshStates();
-      const working = Object.values(S.states).some((s) => s.state === "pending" || s.state === "running");
+      const working = S.combining || S.all?.run.state === "running" || Object.values(S.states).some((s) => waitingStates.includes(s.state));
       if (!working && (!p.total || p.ready >= p.total)) { clearInterval(S.polling); clearInterval(S.ticker); }
     } catch (e) {
       if (e.status === 410) { clearInterval(S.polling); clearInterval(S.ticker); setSummary(COPY.expired, "error"); }
@@ -1379,14 +1696,28 @@ function onPassageClick(ev) {
   if (!t || t.disabled) return;
   if (t.dataset.replace !== undefined) return replace(S.current, Number(t.dataset.replace), t);
   if (t.dataset.rescan !== undefined) return rescanPassage(t);
+  if (t.dataset.replaceSet !== undefined) return replaceSet(t.dataset.replaceSet, t);
+  if (t.dataset.compareSet !== undefined) {
+    const source = t.dataset.compareSet, passage = S.byHash.get(S.current)?.passage;
+    const pr = S.passageRw.get(passage?.id)?.pr, offer = source === "whole" ? pr?.whole?.offer : pr?.combo;
+    const box = t.closest(".offer")?.querySelector(".compare");
+    if (!offer || !box) return;
+    const on = !S.compareOpen.has(source);
+    if (on) S.compareOpen.add(source); else S.compareOpen.delete(source);
+    t.setAttribute("aria-pressed", String(on));
+    t.textContent = on ? "Hide comparison" : "Compare";
+    box.hidden = !on;
+    box.innerHTML = on ? compareHtml(offer, passage) : "";
+    return;
+  }
+  if (t.id === "ask-passage" || t.id === "ask-whole") return askPassage(t.id === "ask-whole");
   if (t.dataset.compare !== undefined) {
     const i = Number(t.dataset.compare), r = S.sugg.get(S.current)?.rewrites?.[i], box = $(`rw-text-${i}`);
     if (!r || !box) return;
     const on = t.getAttribute("aria-pressed") !== "true";
     t.setAttribute("aria-pressed", String(on));
     t.textContent = on ? "Hide comparison" : "Compare with original";
-    box.innerHTML = on ? wordDiff(S.byHash.get(S.current).para.text, r.text)
-      .map((d) => (d.op === "same" ? esc(d.text) : `<${d.op === "del" ? "del" : "ins"}>${esc(d.text)}</${d.op === "del" ? "del" : "ins"}>`)).join("") : esc(r.text);
+    box.innerHTML = on ? diffHtml(S.byHash.get(S.current).para.text, r.text) : esc(r.text);
     return;
   }
   if (t.dataset.go) return openPassage(t.dataset.go, { select: true });
@@ -1429,6 +1760,10 @@ function wire() {
     remark();
   };
   $("ready-only").onchange = (ev) => { S.readyOnly = ev.target.checked; renderAll(); };
+  $("create-all").onclick = askCreateAll;
+  $("all-start").onclick = startAll;
+  $("all-cancel").onclick = () => { S.confirmAll = false; renderRun(); $("create-all").focus(); };
+  $("all-stop").onclick = stopAll;
   $("view-list").onclick = (ev) => {
     const t = ev.target.closest("button");
     if (!t) return;

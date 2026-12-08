@@ -18,6 +18,11 @@ test("the welcome line doesn't promise that nothing leaves this PC (rewrites may
   assert.ok(!html.includes("Nothing leaves this PC"));
 });
 
+test("the confirm before Create rewrites for all says Word can be closed, but not the service window", () => {
+  const html = readFileSync(new URL("taskpane.html", dir), "utf8");
+  assert.ok(html.includes("You can close Word; keep the Provenance service window open."));
+});
+
 test("clocks that tick every second are not live regions; one quiet region announces real changes", () => {
   const html = readFileSync(new URL("taskpane.html", dir), "utf8");
   const tag = (id) => html.match(new RegExp(`<[^>]*id="${id}"[^>]*>`))?.[0] || "";
