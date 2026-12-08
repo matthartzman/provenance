@@ -34,6 +34,8 @@ select, input[type=text], input[type=password] { font: inherit; color: var(--fg)
 .error { background: var(--error-bg); border: 1px solid var(--error-line); }
 .info, .waiting { background: var(--info-bg); border-left: 3px solid var(--info-line); }
 .waiting { padding: 6px 8px; border-radius: 4px; margin: 8px 0; }
+.waiting .bar { margin: 6px 0 2px; }
+.waiting .wait-hint { margin: 4px 0 0; }
 .msg:empty { display: none; }
 .msg { margin: 8px 0; }
 label.check { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
@@ -56,6 +58,10 @@ label.check { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
 .progress-msg .muted { margin: 0; }
 #scan-note:empty { display: none; }
 .back { margin-top: 8px; }
+#all-run { margin: 6px 0 0; }
+#create-all { width: 100%; text-align: left; }
+#all-confirm { margin: 6px 0 0; }
+#all-confirm p { margin: 0 0 8px; font-size: 12px; }
 
 /* ------------------------------------------------ list view */
 #tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 4px; }
@@ -126,6 +132,11 @@ details > summary { cursor: pointer; }
 .rewrite .caveat { font-size: 11px; color: var(--muted); }
 del { color: var(--del); background: var(--del-bg); }
 ins { color: var(--ins); background: var(--ins-bg); text-decoration: none; }
+.offer { border: 1px solid var(--line); border-radius: 6px; padding: 8px 9px; margin: 6px 0; }
+.offer .caveat { font-size: 11px; color: var(--muted); }
+.offer .compare { margin-top: 8px; }
+.offer .compare .text { white-space: pre-wrap; margin: 2px 0 8px; }
+.ask-note { margin-top: 2px; }
 .section-label { font-size: 12px; font-weight: 700; margin: 12px 0 4px; }
 .decide { display: flex; flex-wrap: wrap; gap: 6px; }
 .decide button { flex: 1 1 140px; }

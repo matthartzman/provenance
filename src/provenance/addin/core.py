@@ -162,25 +162,29 @@ class Engine:
         """Strong and Mild passages get per-paragraph figures; Weak ones are below the cut-off, so all stay marked."""
         todo = [p for p in passages if p["group"] in ("strong", "mild") and len(p["paragraphs"]) > 1]
         self._progress.update(phase="pinpointing", done=0, total=sum(len(p["paragraphs"]) for p in todo), phase_started=self.clock())
+        def counted(texts):
+            raw = self.passage_both(texts)[1]
+            self._progress["done"] += 1
+            return raw
+
         for p in passages:
-            p["spread"] = False
-            if p not in todo:
-                for para in p["paragraphs"]:
-                    para.update(without=None, drop=None, key=True, toward=None)
-                continue
+            self.pinpoint_one(p, sensitivity, counted)
 
-            def counted(texts):
-                raw = self.passage_both(texts)[1]
-                self._progress["done"] += 1
-                return raw
-
-            # on the raw score: the shown probability is flat at the top, so leaving a paragraph out often shows no change
-            base, cut = self.passage_both(p["texts"])[1], self.logit_at(self.threshold(sensitivity))
-            figures, p["spread"] = pinpoint(p["texts"], [x["pos"] for x in p["paragraphs"]], base, counted)
+    def pinpoint_one(self, p: dict, sensitivity: str, score_fn=None) -> None:
+        """One passage's per-paragraph figures; ``score_fn`` gives the raw score of the passage with a paragraph left out."""
+        p["spread"] = False
+        if p["group"] not in ("strong", "mild") or len(p["paragraphs"]) < 2:
             for para in p["paragraphs"]:
-                f = figures[para["pos"]]
-                toward = None if base <= cut else round(min(1.0, max(0.0, f["drop"] / (base - cut))), 2)
-                para.update(f, toward=toward)
+                para.update(without=None, drop=None, key=True, toward=None)
+            return
+        # on the raw score: the shown probability is flat at the top, so leaving a paragraph out often shows no change
+        base, cut = self.passage_both(p["texts"])[1], self.logit_at(self.threshold(sensitivity))
+        figures, p["spread"] = pinpoint(p["texts"], [x["pos"] for x in p["paragraphs"]], base,
+                                        score_fn or (lambda texts: self.passage_both(texts)[1]))
+        for para in p["paragraphs"]:
+            f = figures[para["pos"]]
+            toward = None if base <= cut else round(min(1.0, max(0.0, f["drop"] / (base - cut))), 2)
+            para.update(f, toward=toward)
 
     def set_scan_phase(self, phase: str, finished: bool = False) -> None:
         self._progress.update(phase=phase, finished=self.clock() if finished else None)

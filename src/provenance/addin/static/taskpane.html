@@ -23,6 +23,16 @@
     <div id="rw-line" hidden></div>
     <div id="announce" class="sr-only" aria-live="polite"></div>
     <div id="rewrite-bar" class="bar" hidden><div></div></div>
+    <div id="all-run" hidden>
+      <div id="all-line" class="progress-msg" hidden></div>
+      <div id="all-bar" class="bar" hidden><div></div></div>
+      <button id="all-stop" hidden>Stop</button>
+      <button id="create-all" hidden></button>
+      <div id="all-confirm" class="confirm" role="group" aria-label="Create rewrites for all" hidden>
+        <p>This writes rewrites for every flagged paragraph on this PC. You can close Word; keep the Provenance service window open. The PC won't go to sleep until it's done. When it's finished, Windows will tell you: reopen the document and press Scan.</p>
+        <div class="actions"><button id="all-start" class="primary">Start</button><button id="all-cancel">Cancel</button></div>
+      </div>
+    </div>
     <div id="save-banner" class="warning" role="note" hidden></div>
   </div>
 
