@@ -806,6 +806,22 @@ def test_the_passage_read_offers_combined_drafts_once_its_paragraphs_are_written
     assert _passage_read(base, out, p)[1]["combo"] is None
 
 
+def test_a_paragraph_edited_in_word_is_left_out_of_the_passage_offers(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    queue.run_pending()
+    first, second = p["paragraphs"][0], p["paragraphs"][1]
+    status, _ = call(base + "/replace", _replace_body(out, p, first, passage_now={str(second["pos"]): "Edited by me since the scan."}))
+    assert status == 200
+    pr = _passage_read(base, out, p)[1]
+    assert pr["total"] == len(p["paragraphs"]) - 2  # the one replaced, and the one edited: neither can be swapped
+    assert pr["combo"] is None or second["hash"] not in [c["hash"] for c in pr["combo"]["paragraphs"]]
+    _whole_replies(queue)
+    call(base + "/rewrite-passage", {"scan_id": out["scan_id"], "passage_id": p["id"]})
+    queue.run_pending()
+    offer = _passage_read(base, out, p)[1]["whole"]["offer"]
+    assert offer is None or second["hash"] not in [c["hash"] for c in offer["paragraphs"]]
+
+
 def test_a_set_replace_checks_then_logs_only_after_word_succeeded(service, book_docx):
     base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
     queue.run_pending()
@@ -971,6 +987,40 @@ def test_create_all_is_refused_under_claude(service, book_docx):
     assert status == 400 and "only with the rewriter on this PC" in res["error"]
     queue.run_pending()
     assert written == []
+
+
+def test_create_all_sends_nothing_when_claude_is_chosen_while_it_is_counting(service, book_docx):
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx)
+    count = api._unwritten
+
+    def switched_meanwhile(stored):
+        found = count(stored)
+        queue.set_rewriter(queue.factory, "claude-sonnet-5-5", on_request_only=True)
+        return found
+
+    api._unwritten = switched_meanwhile
+    status, res = call(base + "/create-all", {"scan_id": out["scan_id"]})
+    assert status == 400 and "only with the rewriter on this PC" in res["error"]
+    queue.run_pending()
+    assert written == []
+
+
+def test_a_button_that_said_it_stays_on_this_pc_sends_nothing_once_claude_is_chosen(service, book_docx):
+    # a second pane, or one drawn before the switch, can still show "on this PC"
+    base, api, queue, home, out, p, written = _drafts_shorten(service, book_docx, on_request=True)
+    ids = {"scan_id": out["scan_id"], "passage_id": p["id"]}
+    asks = [("/prioritise-passage", ids), ("/rewrite-passage", ids),
+            ("/prioritise", {"scan_id": out["scan_id"], "hash": p["paragraphs"][0]["hash"]}),
+            ("/phrase-suggest", {"scan_id": out["scan_id"], "word_index": p["paragraphs"][0]["word_index"],
+                                 "hash": p["paragraphs"][0]["hash"], "start": 0, "length": 3, "phrase": "x"})]
+    for path, body in asks:
+        status, res = call(base + path, {**body, "leaves_pc": False})
+        assert status == 409 and res["rewriter_changed"] is True and "Claude" in res["error"], path
+    queue.run_pending()
+    assert written == []
+    assert call(base + "/prioritise-passage", {**ids, "leaves_pc": True})[0] == 200  # told, and asked: it goes
+    queue.run_pending()
+    assert written
 
 
 def test_all_status_counts_only_paragraphs_with_nothing_on_disk(service, book_docx):

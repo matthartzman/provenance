@@ -119,20 +119,37 @@ export function nearestIndex(hashes, want, start) {
  * Where each paragraph of a passage is in Word now: {pos: word index}, or null when paragraphs were added or removed
  * inside it. ``hashes`` and ``texts`` are the document's paragraphs now. Paragraphs still unchanged show how far the
  * passage has moved, and they must all agree. An edited one between two unchanged ones is in its place; any other is
- * taken only if what is there still reads like it, so another paragraph is never taken for it.
+ * taken if what is there still reads like it, or if it is bounded by unchanged text on both sides: ``scanned`` (the
+ * document's paragraphs at the scan) says what stood just outside the passage. So another paragraph is never taken
+ * for it.
  */
-export function passageNowIndexes(passage, hashes, texts) {
+export function passageNowIndexes(passage, hashes, texts, scanned = null) {
   const paras = passage.paragraphs;
   const found = paras.map((x) => nearestIndex(hashes, x.hash, x.word_index));
   const shifts = new Set(paras.map((x, i) => (found[i] < 0 ? null : found[i] - x.word_index)).filter((s) => s !== null));
   if (shifts.size > 1) return null;
   const shift = shifts.size ? [...shifts][0] : 0;
   const anchored = found.map((i, k) => (i >= 0 ? k : -1)).filter((k) => k >= 0);
+  // the text just outside the passage is where it was, read out to the first line that is not blank, or the
+  // document still ends there
+  const held = (x, side) => {
+    if (!scanned) return false;
+    for (let was = x.word_index + side; ; was += side) {
+      const now = was + shift;
+      if (was < 0 || was >= scanned.length) return now < 0 || now >= texts.length;
+      if (now < 0 || now >= texts.length || normalise(texts[now]) !== normalise(scanned[was])) return false;
+      if (normalise(scanned[was]) !== "") return true;
+    }
+  };
   const out = {};
   for (const [k, x] of paras.entries()) {
     const at = x.word_index + shift;
-    const between = anchored.length && k > anchored[0] && k < anchored[anchored.length - 1];
-    if (found[k] < 0 && !(at >= 0 && at < hashes.length && (between || editedVersionOf(x.text, texts[at])))) return null;
+    if (found[k] < 0) {
+      const before = anchored.length && k > anchored[0], after = anchored.length && k < anchored[anchored.length - 1];
+      const bounded = (before || held(paras[0], -1)) && (after || held(paras[paras.length - 1], 1));
+      const inPlace = (before && after) || editedVersionOf(x.text, texts[at]) || (bounded && normalise(texts[at]) !== "");
+      if (!(at >= 0 && at < hashes.length && inPlace)) return null;
+    }
     out[x.pos] = at;
   }
   return out;
@@ -288,7 +305,7 @@ export function suggestButton(s) {
 /** What the open card shows from a suggestion: redraw only when this changes, so focus and messages survive polling. */
 export function cardKey(s) {
   if (!s) return "none";
-  return JSON.stringify([s.state, s.ahead || 0, s.reason || "", s.refused || [], (s.rewrites || []).map((r) => [r.text, r.score])]);
+  return JSON.stringify([s.state, s.ahead || 0, !!s.sends_text, s.reason || "", s.refused || [], (s.rewrites || []).map((r) => [r.text, r.score])]);
 }
 
 // ------------------------------------------------------------------ rewrites for this passage

@@ -257,7 +257,7 @@ async function readPassage(ctx, passage) {
   await ctx.sync();
   const texts = ps.items.map((p) => wordText(p.text));
   const hashes = await Promise.all(texts.map(paraHash));
-  const at = passageNowIndexes(passage, hashes, texts);
+  const at = passageNowIndexes(passage, hashes, texts, S.paragraphs);
   if (!at) throw new Error(say(COPY.paragraphsMoved));
   return { items: ps.items, at, now: Object.fromEntries(Object.entries(at).map(([pos, i]) => [pos, texts[i]])) };
 }
@@ -535,7 +535,8 @@ async function openPassage(hash, { select = false } = {}) {
   if (select) await selectParagraph(entry);
   await refreshSuggestion(hash, true);
   if (S.sugg.get(hash)?.state === "pending") {  // the paragraph the author is looking at goes to the front of the queue
-    try { await api("/prioritise", { scan_id: S.scan.scan_id, hash }); await refreshSuggestion(hash, true); } catch { /* the queue still gets to it */ }
+    try { await api("/prioritise", { scan_id: S.scan.scan_id, hash, leaves_pc: !!S.sugg.get(hash)?.sends_text }); await refreshSuggestion(hash, true); }
+    catch { /* the queue still gets to it */ }
   }
 }
 
@@ -695,11 +696,11 @@ async function refreshPassage() {
 async function askPassage(whole) {
   const entry = S.byHash.get(S.current);
   if (!entry || !S.scan) return;
-  const body = { scan_id: S.scan.scan_id, passage_id: entry.passage.id };
+  const body = { scan_id: S.scan.scan_id, passage_id: entry.passage.id, leaves_pc: !!S.passageRw.get(entry.passage.id)?.pr.sends_text };
   try {
     if (whole) await api("/rewrite-passage", body);
     else await api("/prioritise-passage", { ...body, dismissed: dismissedIn(entry.passage) });
-  } catch (e) { return viewMessage("passage", plainError(e), "error"); }
+  } catch (e) { return askRefused(e); }
   startPolling();
   await refreshPassage();
   $("h-passage").focus({ preventScroll: true });
@@ -885,6 +886,7 @@ async function replace(hash, index, btn) {
   S.byHash.delete(hash);
   entry.para.hash = res.new_hash;
   entry.para.text = res.text;
+  S.paragraphs[entry.para.word_index] = res.text;
   entry.passage.score = res.score;
   entry.passage.group = res.group || "cleared";
   S.byHash.set(res.new_hash, entry);
@@ -1084,8 +1086,28 @@ async function undoDismiss(hash) {
   refreshStates().catch(() => {});
 }
 
+/** Answers that say where rewrites are written go out of date when the rewriter changes: ask again. */
+function forgetRewriterAnswers() {
+  S.sugg.clear();
+  S.passageRw.clear();
+  S.statesKey = "";
+}
+
+/** A request for rewrites was refused. If the rewriter changed since the button was drawn, draw it again. */
+async function askRefused(e) {
+  if (e.data?.rewriter_changed) {
+    forgetRewriterAnswers();
+    S.sendsText = true;
+    try { S.settings = await api("/settings"); renderChip(); } catch { /* the buttons say it regardless */ }
+    renderPassage();
+    await refreshSuggestion(S.current, true);
+  }
+  viewMessage("passage", plainError(e), "error");
+}
+
 async function askForRewrites() {
-  try { await api("/prioritise", { scan_id: S.scan.scan_id, hash: S.current }); } catch (e) { return viewMessage("passage", plainError(e), "error"); }
+  try { await api("/prioritise", { scan_id: S.scan.scan_id, hash: S.current, leaves_pc: !!S.sugg.get(S.current)?.sends_text }); }
+  catch (e) { return askRefused(e); }
   startPolling();  // the paragraph joins the queue: keep the timer and the list status moving
   await refreshSuggestion(S.current, true);
 }
@@ -1314,10 +1336,18 @@ async function suggestInContext(k) {
   $("context").innerHTML = `<p class="waiting">Starting…</p>`;
   try {
     const { job } = await api("/phrase-suggest", { scan_id: S.scan.scan_id, word_index: hit.word_index, hash: hit.hash,
-      start: hit.start, length: hit.length, phrase: hit.phrase });
+      start: hit.start, length: hit.length, phrase: hit.phrase, leaves_pc: S.sendsText });
     S.contextJobs.set(k, job);
     pollVersions(k, job);
-  } catch (e) { $("context").innerHTML = `<p class="error">${esc(plainError(e))}</p>`; }
+  } catch (e) {
+    if (e.data?.rewriter_changed) {  // redraw the button with its note, then say why nothing was sent
+      forgetRewriterAnswers();
+      S.sendsText = true;
+      renderHint();
+      return viewMessage("phrase", plainError(e), "error");
+    }
+    $("context").innerHTML = `<p class="error">${esc(plainError(e))}</p>`;
+  }
 }
 
 /** Show a versions job for hint k while that hint is open; it keeps going on the service if the author moves on. */
@@ -1439,9 +1469,10 @@ async function refreshStates() {
   if (!S.scan) return;
   const set = [...S.dismissed];
   const st = await api(`/suggestion-states?scan_id=${encodeURIComponent(S.scan.scan_id)}${set.length ? `&dismissed=${set.join(",")}` : ""}`);
+  const switched = S.sendsText !== !!st.sends_text;
   S.sendsText = !!st.sends_text;
   S.combining = !!st.combining;
-  const key = JSON.stringify([st.states, st.passages]);
+  const key = JSON.stringify([st.states, st.passages, st.sends_text]);
   if (key === S.statesKey || S.busy) return;  // while a write is in flight the next poll applies it
   const was = JSON.stringify(S.states[S.current]);
   S.statesKey = key;
@@ -1450,7 +1481,7 @@ async function refreshStates() {
   renderAll();
   if (S.view === "passage") {
     renderNav();
-    if (S.current && was !== JSON.stringify(S.states[S.current])) refreshSuggestion(S.current, true);
+    if (S.current && (switched || was !== JSON.stringify(S.states[S.current]))) refreshSuggestion(S.current, true);
     refreshPassage();  // a paragraph written, or an offer worked out: the passage's section may have more to show
   }
 }
@@ -1617,6 +1648,7 @@ async function saveSettings(body) {
     $("claude-confirm").hidden = true;
     $("api-key").value = "";
     S.sendsText = !!s.claude_opt_in;  // the phrase view's "leaves this PC" note and the list badges follow at once
+    forgetRewriterAnswers();          // and no passage button keeps saying "on this PC"
     if (S.scan) startPolling();       // local rewriting may start now; Claude waits to be asked
     viewMessage("settings", `Saved. Rewrites are written ${s.claude_opt_in ? `by Claude (${s.claude_model}); text leaves this PC` : `on this PC (${s.local_rewriter})`}.`);
     settingsNote(s);
@@ -1654,7 +1686,7 @@ function leaveSettings() {
   const to = S.backFrom || "list";
   if (to === "list" || (to === "passage" && !S.current) || (to === "phrase" && S.hint == null)) return backToList();
   showView(to);
-  if (to === "passage") { renderNav(); renderPassage(); }
+  if (to === "passage") { renderNav(); renderPassage(); refreshSuggestion(S.current, true); }
   if (to === "phrase") {
     renderNav();
     renderHint();

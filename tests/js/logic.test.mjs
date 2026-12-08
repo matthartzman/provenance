@@ -600,6 +600,37 @@ test("a passage's phrase hints are replaced, and the others keep their marks, di
   assert.deepEqual([...S.contextJobs], [[2, "kept"]]);
 });
 
+test("a first or last paragraph rewritten by hand is still found when the text around the passage has not moved", () => {
+  const paras = [{ hash: "a", text: "one two three four", word_index: 1, pos: 0 }, { hash: "b", text: "five six seven eight", word_index: 2, pos: 1 }];
+  const scanned = ["A title", paras[0].text, paras[1].text, "A closing line"];
+  const mine = "Entirely different words of my own";
+  const passage = { paragraphs: paras };
+  assert.deepEqual(passageNowIndexes(passage, ["t", "x", "b", "c"], ["A title", mine, paras[1].text, "A closing line"], scanned), { 0: 1, 1: 2 });
+  assert.deepEqual(passageNowIndexes(passage, ["t", "a", "x", "c"], ["A title", paras[0].text, mine, "A closing line"], scanned), { 0: 1, 1: 2 });
+  // a one-paragraph passage, rewritten: both of its neighbours are where they were
+  const one = { paragraphs: [paras[0]] };
+  assert.deepEqual(passageNowIndexes(one, ["t", "x", "c"], ["A title", mine, "A closing line"], ["A title", paras[0].text, "A closing line"]), { 0: 1 });
+  // at the end of the document there is no paragraph after
+  assert.deepEqual(passageNowIndexes(passage, ["t", "a", "x"], ["A title", paras[0].text, mine], scanned.slice(0, 3)), { 0: 1, 1: 2 });
+  // never when the neighbour changed too, or when what is now there is only a blank line left by a deleted paragraph
+  assert.equal(passageNowIndexes(passage, ["z", "x", "b", "c"], ["Another title", mine, paras[1].text, "A closing line"], scanned), null);
+  const gap = { paragraphs: paras.map((x) => ({ ...x, word_index: x.word_index + 1 })) };
+  assert.equal(passageNowIndexes(gap, ["i", "", "b", "c"], ["Intro", "", paras[1].text, "A closing line"], ["Intro", "", paras[0].text, paras[1].text, "A closing line"]), null);
+  // a blank line beside it proves nothing by itself: deleting the last paragraph with its blank line must not
+  // take the next one for it
+  const spaced = ["A title", paras[0].text, paras[1].text, "", "The next section", "", "Its text"];
+  const after = ["A title", paras[0].text, "The next section", "", "Its text"];
+  assert.equal(passageNowIndexes(passage, ["t", "a", "n", "", "m"], after, spaced), null);
+  // with the same text beyond the blank line, a rewrite is still found
+  const kept = ["A title", paras[0].text, mine, "", "The next section", "", "Its text"];
+  assert.deepEqual(passageNowIndexes(passage, ["t", "a", "x", "", "n", "", "m"], kept, spaced), { 0: 1, 1: 2 });
+});
+
+test("a card is redrawn when the rewriter changes, so its button says where the text goes", () => {
+  const s = { state: "on_request", rewrites: [], sends_text: false };
+  assert.notEqual(cardKey(s), cardKey({ ...s, sends_text: true }));
+});
+
 // ---------------------------------------------------------------- rewrites for this passage
 
 const OFFER = { paragraphs: [{ pos: 1 }, { pos: 3 }, { pos: 4 }], score: 0.41, reaches: "line", toward: 1 };
