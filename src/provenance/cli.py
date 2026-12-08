@@ -980,6 +980,32 @@ def addin_uninstall() -> None:
     console.print("Certificate trust removed." if untrust_certificate() else "Certificate was not in your trusted list (nothing to remove).")
 
 
+@app.command("check-install")
+def check_install() -> None:
+    """Put a "Provenance check" icon on the desktop, for checking Markdown web pages before posting them."""
+    _need_addin_extra()
+    from .addin.install import ADDIN_HOME, create_check_shortcut, make_certificate, trust_certificate
+
+    if not Path("calibration/model.json").is_file():
+        console.print("[red]FAIL[/red] no calibration/model.json here: run this in the project folder that holds your calibration.")
+        raise typer.Exit(1)
+    make_certificate(ADDIN_HOME)
+    if not trust_certificate(ADDIN_HOME / "ca.crt"):
+        console.print("[yellow]Certificate not trusted[/yellow] (declined or failed): your browser will warn about the page.")
+    if not create_check_shortcut(Path.cwd()):
+        console.print("[red]FAIL[/red] Windows could not create the desktop icon.")
+        raise typer.Exit(1)
+    console.print("[green]Done[/green] \"Provenance check\" is on your desktop. Double-click it and choose a page, or drag a file onto it.")
+
+
+@app.command("check-uninstall")
+def check_uninstall() -> None:
+    """Remove the "Provenance check" desktop icon."""
+    from .addin.install import remove_check_shortcut
+
+    console.print("Desktop icon removed." if remove_check_shortcut() else "[red]FAIL[/red] Windows could not remove the desktop icon.")
+
+
 @app.command()
 def serve(
     port: int = typer.Option(47811, help="Local port (must match addin-install)."),
