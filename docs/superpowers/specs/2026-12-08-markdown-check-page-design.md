@@ -1,6 +1,6 @@
 # Check page for Markdown files — design
 
-Date: 2026-12-08. Builds on `claude/passage-rewrites-6ca65e` (passage rewrites, one-passage rescan, Create rewrites for all).
+Date: 2026-12-08. Approved by the author 2026-12-08. Builds on `claude/passage-rewrites-6ca65e` (passage rewrites, one-passage rescan, Create rewrites for all).
 
 ## Why
 
@@ -118,12 +118,16 @@ A new module turns a file into blocks, each knowing exactly which characters of 
 For the scan the service builds a temporary `.docx` from the blocks (heading and quote styles) and runs the existing
 pipeline unchanged.
 
-### The settings block and `.yaml` files (proposed, to confirm)
+### The settings block and `.yaml` files (decided by the author)
 
-Sentences there are checked and fixed like the rest of the page.
+The rule is the author's: **scan what will be posted on the website, and nothing else.** So the sentences there that
+appear on a page are checked and fixed like the rest of the page, and hidden fields are not.
 
-- Checked: text values of eight words or more. Shorter ones are labels, names, links and dates. Never checked:
-  `price_range` (the author's private note) and client quotes (`testimonials.yaml`, quoted words).
+- Checked: text values of eight words or more. Shorter ones are labels, names, links and dates.
+- Never checked, because a reader of the page does not see them (read from the site's templates): `description` and
+  `seo_title` (search engines only), `price_range` (the author's note), `price_from`, `price_unit` and
+  `assessment_credit` (pricing is switched off), and client quotes (`testimonials.yaml`, quoted words).
+- A file marked `draft: true` is still checked: checking before posting is the point.
 - The left column shows them first, each under its field name (summary, lede, when …), then the page text. They are pooled
   into passages with the page text.
 - The picker also accepts `.yaml`, for the home page.
