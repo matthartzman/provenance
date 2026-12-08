@@ -269,6 +269,12 @@ class RewriteQueue:
             return {"state": job["state"], "rewrites": list(job["rewrites"]), "reason": job["reason"], "refused": list(job.get("refused", [])),
                     "ahead": ahead, "running_for": running_for, "left": left, "seconds_per_paragraph": per}
 
+    def drafts(self, h: str) -> list[str]:
+        """A paragraph's drafts that passed the vet, whether or not any lowers its passage on its own."""
+        with self.lock:
+            job = self.jobs.get(h)
+            return list(job.get("drafts", [])) if job and job["state"] == "ready" else []
+
     def regrade(self, h: str, texts: list[str], pos: int, original: float, cutoff: float) -> None:
         """Grade a paragraph's ready rewrites again against the passage as it is now (another of its paragraphs was
         replaced), so their figures agree with the passage; one that no longer lowers it drops out."""
@@ -416,22 +422,25 @@ class RewriteQueue:
         try:
             cands = self._candidates(job)
             raw = cut_raw = None
+            texts, original, cutoff = job["texts"], job["original"], job["cutoff"]
             if hasattr(self.engine, "passage_both"):  # judge on the raw score: the shown probability is flat at the top
-                raw, cut_raw = self.engine.passage_both(job["texts"])[1], self.engine.logit_at(job["cutoff"])
+                raw, cut_raw = self.engine.passage_both(texts)[1], self.engine.logit_at(cutoff)
             kept, refused = [], []
             for c in cands:
                 why = self.vet(job["paragraph"], c, self.phrase_finder)
                 (refused if why else kept).append(why or c)
-            found = [qualify(self.engine, job["texts"], job["pos"], c, job["original"], job["cutoff"], raw, cut_raw) for c in kept]
+            found = [qualify(self.engine, texts, job["pos"], c, original, cutoff, raw, cut_raw) for c in kept]
             rewrites = sorted((f for f in found if f), key=lambda f: f["score"])
             reason = "" if rewrites else "No rewrite scored lower; try the edit below."
             if refused and not rewrites:
                 reason = "No usable rewrite (" + "; ".join("one " + r for r in dict.fromkeys(refused)) + "); try the edit below."
-            update = {"state": "ready", "rewrites": rewrites, "reason": reason, "refused": list(dict.fromkeys(refused))}
+            update = {"state": "ready", "rewrites": rewrites, "reason": reason, "refused": list(dict.fromkeys(refused)), "drafts": kept}
+            if rewrites:
+                update.update(texts=texts, original=original, cutoff=cutoff)  # what they were graded against
         except (OllamaError, OSError) as exc:
-            update = {"state": "unavailable", "rewrites": [], "refused": [], "reason": _plain_reason(exc, self.rewriter)}
+            update = {"state": "unavailable", "rewrites": [], "drafts": [], "refused": [], "reason": _plain_reason(exc, self.rewriter)}
         except Exception as exc:  # one bad paragraph must not stop the queue
-            update = {"state": "unavailable", "rewrites": [], "refused": [], "reason": f"The rewriter failed: {str(exc)[:160]}"}
+            update = {"state": "unavailable", "rewrites": [], "drafts": [], "refused": [], "reason": f"The rewriter failed: {str(exc)[:160]}"}
         with self.lock:
             job.update(update)
             now = self.clock()
