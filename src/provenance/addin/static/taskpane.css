@@ -36,6 +36,7 @@ select, input[type=text], input[type=password] { font: inherit; color: var(--fg)
 .waiting { padding: 6px 8px; border-radius: 4px; margin: 8px 0; }
 .waiting .bar { margin: 6px 0 2px; }
 .waiting .wait-hint { margin: 4px 0 0; }
+.waiting [data-move] { margin-top: 6px; }
 .msg:empty { display: none; }
 .msg { margin: 8px 0; }
 label.check { display: flex; gap: 6px; align-items: center; margin: 6px 0; }

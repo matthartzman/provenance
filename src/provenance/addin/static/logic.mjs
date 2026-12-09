@@ -308,6 +308,8 @@ export function aboutText(seconds) {
   return mins < 60 ? `about ${mins} min` : `about ${Math.floor(mins / 60)} h ${mins % 60} min`;
 }
 
+const moveLabel = (move) => (move.left == null ? "Move to next in line" : `Move to next in line (wait ${aboutText(move.left)})`);
+
 // The open paragraph while its rewrites are written: a clock, a bar and the time left, from the average this PC has
 // taken per paragraph. ``dt`` is the seconds since the service last answered, so the clock moves between polls.
 export function waitingProgress(s, dt = 0, heading = "Writing suggestions for this paragraph") {
@@ -324,7 +326,7 @@ export function waitingProgress(s, dt = 0, heading = "Writing suggestions for th
   const n = s.ahead || 0;
   const head = n ? `Waiting its turn: ${n} paragraph${n === 1 ? "" : "s"} ahead of this one` : "Next in line";
   const detail = left == null ? (s.sends_text ? `${usual} a paragraph` : "usually a few minutes a paragraph on this PC") : `${aboutText(left)} until ready`;
-  return { head, detail, percent: null, hint };
+  return { head, detail, percent: null, hint, ...(s.move && { move: moveLabel(s.move) }) };
 }
 
 export function suggestButton(s) {
@@ -391,7 +393,8 @@ export function passageWait(busy, written, total, dt = 0, sendsText = false) {
   if (busy.elapsed != null) bits.push(`${clockText(busy.elapsed + dt)} elapsed`);
   if (busy.left != null) bits.push(leftText(Math.max(0, busy.left - dt)));
   else bits.push(sendsText ? "Claude usually takes under a minute a paragraph" : "usually a few minutes a paragraph on this PC");
-  return { head, detail: bits.join(" · "), percent: total ? Math.round((100 * written) / total) : null };
+  return { head, detail: bits.join(" · "), percent: total ? Math.round((100 * written) / total) : null,
+    ...(busy.move && { move: moveLabel(busy.move) }) };
 }
 
 // ------------------------------------------------------------------ Create rewrites for all

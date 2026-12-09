@@ -162,6 +162,7 @@ class Api:
             ("POST", "/rescan-passage"): self.rescan_passage,
             ("GET", "/passage-rewrites"): self.passage_rewrites,
             ("POST", "/prioritise-passage"): self.prioritise_passage,
+            ("POST", "/next-in-line"): self.next_in_line,
             ("POST", "/rewrite-passage"): self.rewrite_passage,
             ("GET", "/all-status"): self.all_status,
             ("POST", "/create-all"): self.create_all,
@@ -452,7 +453,7 @@ class Api:
         offer = self._offers(stored, p, dismissed)["whole"] if got["state"] == "ready" else None
         reason = got["reason"] or (NO_GAIN_WHOLE if got["state"] == "ready" and offer is None else "")
         return {"state": got["state"], "reason": reason, "offer": offer, "ahead": got.get("ahead", 0),
-                "running_for": got["running_for"], "left": got["left"]}
+                "running_for": got["running_for"], "left": got["left"], "move": got["move"]}
 
     def rewrite_passage(self, body: dict):
         """Ask for the whole passage rewritten in one go: every paragraph of it goes to the rewriter together."""
@@ -527,19 +528,20 @@ class Api:
         got = [(x["hash"], self.queue.get(x["hash"])) for x in members]
         return 200, {"written": sum(r["state"] == "ready" for _, r in got), "total": len(members),
                      "to_write": [h for h, r in got if r["state"] in ("on_request", "unavailable")],
-                     "busy": self._busy(p, [r for _, r in got]), "combo": self._offers(stored, p, dismissed)["combo"],
+                     "busy": self._busy(p, got), "combo": self._offers(stored, p, dismissed)["combo"],
                      "whole": self._whole_state(stored, p, dismissed), "whole_seconds": self.queue.whole_seconds(len(p["paragraphs"])),
                      "seconds_per_paragraph": self.queue.timing()["seconds_per_paragraph"],
                      "sends_text": self.queue.on_request_only}
 
-    def _busy(self, p: dict, answers: list[dict]) -> Optional[dict]:
+    def _busy(self, p: dict, got: list[tuple]) -> Optional[dict]:
         """The passage's wait, from its paragraphs being written or queued: when the last of them will be done."""
-        waiting = [r for r in answers if r["state"] in ("pending", "running")]
+        waiting = [r for _, r in got if r["state"] in ("pending", "running")]
         if not waiting:
             return None
         running = next((r for r in waiting if r["state"] == "running"), None)
         left = [r["left"] for r in waiting]
         return {"state": "running" if running else "pending", "ahead": min(r.get("ahead") or 0 for r in waiting),
+                "move": self.queue.move_offer([h for h, _ in got]),
                 "running_for": running["running_for"] if running else None,
                 "left": None if any(x is None for x in left) else max(left),
                 "elapsed": round(self.queue.clock() - p["asked_at"], 1) if "asked_at" in p else self.queue.timing()["elapsed"]}
@@ -556,6 +558,22 @@ class Api:
         if queued:
             p["asked_at"] = self.queue.clock()
         return 200, {"queued": queued}
+
+    def next_in_line(self, body: dict):
+        """Move what is already waiting (a paragraph, a passage's paragraphs, or its whole-passage rewrite) up."""
+        if "hash" in body:
+            stored = self.engine.scans.get(body.get("scan_id", ""))
+            if stored is None:
+                return EXPIRED
+            if self._passage_for(stored, body["hash"])[0] is None:
+                return 404, {"error": "That paragraph is not in this scan; Rescan."}
+            hashes = [body["hash"]]
+        else:
+            stored, p, error = self._passage(body)
+            if error:
+                return error
+            hashes = [self._whole_key(p)] if body.get("whole") else [x["hash"] for x in self._members(p, self._dismissed(body))]
+        return 200, {"moved": self.queue.move_to_next(hashes)}
 
     def replace_set(self, body: dict):
         """Check a several-paragraph replace before Word makes it: the offer is still the one shown, none of its

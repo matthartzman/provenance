@@ -613,7 +613,14 @@ function compareHtml(offer, passage) {
     <div class="text">${diffHtml(passage.paragraphs.find((x) => x.pos === c.pos).text, c.text)}</div>`).join("");
 }
 
-const waitBox = (id) => `<div class="waiting" id="${id}"><b></b> <span></span><div class="bar" id="${id}-bar" hidden><div></div></div></div>`;
+const waitBox = (id, what) => `<div class="waiting" id="${id}"><b></b> <span></span><div class="bar" id="${id}-bar" hidden><div></div></div>
+  <button data-move="${what}" hidden></button></div>`;
+/** The jump-the-queue button of a wait box: shown only while something else is ahead. */
+function showMove(box, label) {
+  const button = box.querySelector("[data-move]");
+  button.hidden = !label;
+  button.textContent = label || "";
+}
 const askHtml = (id, a, primary) => `<button id="${id}"${primary ? ' class="primary"' : ""}>${esc(a.label)}</button><p class="muted ask-note">${esc(a.note)}</p>`;
 
 function passageHtml(passage) {
@@ -624,9 +631,9 @@ function passageHtml(passage) {
   let html = "";
   if (pr.combo) html += offerHtml("combo", pr.combo, passage);
   else if (pr.total && pr.written === pr.total && !w?.offer && !wholeWaiting) html += `<p class="muted">${esc(noComboText())}</p>`;
-  if (pr.busy) html += waitBox("pr-wait");
+  if (pr.busy) html += waitBox("pr-wait", "passage");
   if (pr.to_write.length) html += askHtml("ask-passage", passageAsk(pr), true);
-  if (wholeWaiting) return html + waitBox("pw-wait");
+  if (wholeWaiting) return html + waitBox("pw-wait", "whole");
   if (w?.offer) return html + offerHtml("whole", w.offer, passage);
   if (w?.reason) html += `<p class="${w.state === "unavailable" ? "error" : "muted"}">${esc(w.reason)}</p>`;
   const a = wholeAsk(pr, passage.paragraphs.length);
@@ -654,6 +661,7 @@ function tickPassage() {
     box.querySelector("b").textContent = w.head;
     box.querySelector("span").textContent = w.detail;
     setBar(`${id}-bar`, w.percent);
+    showMove(box, w.move);
   };
   if ($("pr-wait") && pr.busy) show("pr-wait", passageWait(pr.busy, pr.written, pr.total, dt, pr.sends_text));
   if ($("pw-wait") && pr.whole) {
@@ -672,7 +680,7 @@ function drawPassage(passage) {
   const key = passageKey(passage);
   if (key !== S.passageShown) {
     const had = card.contains(document.activeElement) ? document.activeElement : null;
-    const again = had && (had.id ? `#${had.id}` : had.dataset.replaceSet ? `[data-replace-set="${had.dataset.replaceSet}"]` : `[data-compare-set="${had.dataset.compareSet}"]`);
+    const again = had && (had.id ? `#${had.id}` : had.dataset.move ? `[data-move="${had.dataset.move}"]` : had.dataset.replaceSet ? `[data-replace-set="${had.dataset.replaceSet}"]` : `[data-compare-set="${had.dataset.compareSet}"]`);
     card.innerHTML = passageHtml(passage);
     S.passageShown = key;
     if (had) (card.querySelector(again) || $("h-passage")).focus({ preventScroll: true });
@@ -718,6 +726,19 @@ async function askPassage(whole) {
   await refreshSuggestion(S.current, true);
 }
 
+/** Jump the queue: this paragraph, this passage's paragraphs, or its whole-passage rewrite goes next. */
+async function moveUp(what) {
+  const entry = S.byHash.get(S.current);
+  if (!entry || !S.scan) return;
+  const body = what === "paragraph" ? { scan_id: S.scan.scan_id, hash: S.current }
+    : { scan_id: S.scan.scan_id, passage_id: entry.passage.id, whole: what === "whole", dismissed: dismissedIn(entry.passage) };
+  try { await api("/next-in-line", body); }
+  catch (e) { return viewMessage("passage", plainError(e), "error"); }
+  await refreshSuggestion(S.current, true);
+  await refreshPassage();
+  $("h-passage").focus({ preventScroll: true });
+}
+
 function rewritesHtml(entry, s) {
   const { passage, para } = entry;
   const n = passage.paragraphs.findIndex((x) => x.hash === para.hash) + 1;
@@ -733,7 +754,7 @@ function rewritesHtml(entry, s) {
   }
   if (s.state === "pending" || s.state === "running") {
     return `<div class="waiting" id="p-wait"><b id="wait-head"></b> <span id="wait-detail"></span>
-      <div id="wait-bar" class="bar" hidden><div></div></div><p class="muted wait-hint" id="wait-hint"></p></div>`;
+      <div id="wait-bar" class="bar" hidden><div></div></div><button data-move="paragraph" hidden></button><p class="muted wait-hint" id="wait-hint"></p></div>`;
   }
   if (s.state === "unavailable") return `<p class="error">${esc(s.reason)}</p><button id="retry">Try again</button>`;
   if (!s.rewrites.length) return `<p class="muted">${esc(s.reason && s.reason.startsWith("Your other changes") ? s.reason : noRewriteText(passage, s.refused || [], hasPassageSection(passage)))}</p>`;
@@ -800,6 +821,7 @@ function renderWait() {
   $("wait-detail").textContent = w.detail;
   $("wait-hint").textContent = w.hint;
   setBar("wait-bar", w.percent);
+  showMove($("p-wait"), w.move);
 }
 
 function phrasesIn(para) {
@@ -1748,6 +1770,7 @@ function onPassageClick(ev) {
   if (!t || t.disabled) return;
   if (t.dataset.replace !== undefined) return replace(S.current, Number(t.dataset.replace), t);
   if (t.dataset.rescan !== undefined) return rescanPassage(t);
+  if (t.dataset.move !== undefined) return moveUp(t.dataset.move);
   if (t.dataset.replaceSet !== undefined) return replaceSet(t.dataset.replaceSet, t);
   if (t.dataset.compareSet !== undefined) {
     const source = t.dataset.compareSet, passage = S.byHash.get(S.current)?.passage;

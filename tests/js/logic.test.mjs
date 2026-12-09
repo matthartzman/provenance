@@ -748,3 +748,11 @@ test("the final times come from the service's own timing and the underlining", (
   assert.deepEqual(finalSteps(230, 12, timings, false), [120, 122]);
   assert.deepEqual(finalSteps(230, 12, undefined, true), []);
 });
+
+test("a waiting paragraph or passage offers to be moved to next in line, saying how long that would take", () => {
+  assert.equal(waitingProgress({ state: "pending", ahead: 18, left: 4260, move: { left: 480 } }).move, "Move to next in line (wait about 8 min)");
+  assert.equal(waitingProgress({ state: "pending", ahead: 3, left: null, move: { left: null } }).move, "Move to next in line");
+  assert.equal(waitingProgress({ state: "pending", ahead: 0, left: 50, move: null }).move, undefined);
+  assert.equal(passageWait({ state: "pending", ahead: 2, move: { left: 30 } }, 0, 3).move, "Move to next in line (wait under a minute)");
+  assert.equal(passageWait({ state: "running", ahead: 0, move: { left: 600 } }, 1, 3).move, "Move to next in line (wait about 10 min)");
+});
