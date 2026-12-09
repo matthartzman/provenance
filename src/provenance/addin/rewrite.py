@@ -297,6 +297,7 @@ class RewriteQueue:
         self.on_ready: Callable[[str], None] = lambda h: None  # a job finished; set by the service
         self._per_whole = self._load_timing("|passage")  # seconds per paragraph when a whole passage is written at once
         self._running_job: Optional[dict] = None
+        self._moves = 0  # how many times something was moved to next in line; the latest ranks first
         self._run = dict(IDLE_RUN)  # Create rewrites for all
         self._report: Optional[str] = None  # how the run ended, until the worker has told the author
         self._awake = False
@@ -349,6 +350,37 @@ class RewriteQueue:
         """Ask for several paragraphs at once (a passage's): they go ahead of background work, in page order. Returns how
         many are now waiting to be written."""
         return sum(self.prioritise(h) for h in hashes if self.jobs.get(h, {}).get("state") not in (None, "ready"))
+
+    def _pending(self, hashes: list[str]) -> list[dict]:
+        return [self.jobs[h] for h in dict.fromkeys(hashes) if self.jobs.get(h, {}).get("state") == "pending"]
+
+    def move_offer(self, hashes: list[str]) -> Optional[dict]:
+        """Whether moving these paragraphs to next in line would help, and about how long until they would then be
+        written (``left`` None until a paragraph has been timed). None when nothing else is ahead of them."""
+        with self.lock:
+            mine = self._pending(hashes)
+            if not mine:
+                return None
+            wanted, last = {j["hash"] for j in mine}, max(self._rank(j) for j in mine)
+            if not any(j["state"] == "pending" and j["hash"] not in wanted and self._units(j) and self._rank(j) < last
+                       for j in self.jobs.values()):
+                return None
+            if self._per is None:
+                return {"left": None}
+            rest = 0 if self._running_start is None else max(self._seconds(self._running_job) - (self.clock() - self._running_start), 0)
+            return {"left": round(rest + sum(self._seconds(j) for j in mine))}
+
+    def move_to_next(self, hashes: list[str]) -> int:
+        """Put these waiting paragraphs ahead of everything else not yet started; the latest asked for goes first. Only
+        what is already waiting moves, so nothing new is written or sent. Returns how many."""
+        with self.lock:
+            mine = self._pending(hashes)
+            if mine:
+                self._moves += 1
+                for j in mine:
+                    j.update(next=self._moves, priority=True)
+                self.lock.notify_all()
+            return len(mine)
 
     @staticmethod
     def passage_key(hashes: list[str]) -> str:
@@ -403,7 +435,7 @@ class RewriteQueue:
             job = self.jobs.get(h)
             if not job:
                 return {"state": "unknown", "rewrites": [], "reason": "", "refused": [], "running_for": None, "left": None,
-                        "seconds_per_paragraph": per, "whole": None}
+                        "seconds_per_paragraph": per, "whole": None, "move": None}
             ahead = sum(self._units(j) for j in self.jobs.values() if j["state"] == "pending" and self._rank(j) < self._rank(job))
             ahead = ahead if job["state"] == "pending" else 0
             in_hand = None if self._running_start is None else self.clock() - self._running_start
@@ -415,7 +447,7 @@ class RewriteQueue:
                 left = round(rest if job["state"] == "running" else rest + before + self._seconds(job))
             return {"state": job["state"], "rewrites": list(job["rewrites"]), "reason": job["reason"], "refused": list(job.get("refused", [])),
                     "ahead": ahead, "running_for": running_for, "left": left, "seconds_per_paragraph": per,
-                    "whole": job.get("whole")}
+                    "whole": job.get("whole"), "move": self.move_offer([h])}
 
     def drafts(self, h: str) -> list[str]:
         """A paragraph's drafts that passed the vet, whether or not any lowers its passage on its own."""
@@ -475,6 +507,7 @@ class RewriteQueue:
             gone = [j for j in self._waiting_in_run() if j["hash"] in wanted]
             for j in gone:
                 j["priority"] = False
+                j.pop("next", None)
             self._leave_run(gone)
             self._run["total"] -= len(gone)
             self.lock.notify_all()
@@ -598,6 +631,7 @@ class RewriteQueue:
                     continue
                 if on_request_only:
                     j["state"], j["priority"] = "on_request", False
+                    j.pop("next", None)
                 elif j["state"] == "unavailable" or (j["state"] == "on_request" and j.get("auto", True)):
                     j["state"] = "pending" if (j.get("auto", True) or j["priority"]) else "on_request"
             self.lock.notify_all()
@@ -621,8 +655,8 @@ class RewriteQueue:
 
     @staticmethod
     def _rank(j: dict) -> tuple:
-        # drafts on disk first (they take no time), then what the author asked for
-        return (0 if j.get("cached") else 1, 0 if j["priority"] else 1, GROUP_RANK.get(j["group"], 2), j["window"], j["pos"])
+        # drafts on disk first (they take no time), then what was moved to next in line, then what the author asked for
+        return (0 if j.get("cached") else 1, -j.get("next", 0), 0 if j["priority"] else 1, GROUP_RANK.get(j["group"], 2), j["window"], j["pos"])
 
     @staticmethod
     def _units(j: dict) -> int:
@@ -642,6 +676,7 @@ class RewriteQueue:
                 return None
             job = min(pending, key=self._rank)
             job["state"] = "running"
+            job.pop("next", None)  # its turn came
             job["factory"], job["rewriter"] = self.factory, self.rewriter  # a switch while it runs does not touch this one
             now = self.clock()
             if self._batch_start is None:

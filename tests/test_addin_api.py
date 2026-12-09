@@ -1085,3 +1085,42 @@ def test_a_scan_says_how_long_it_waited_for_the_style_examples(service, book_doc
     api._loader = Loader()
     status, out = _scan(base, book_docx)
     assert status == 200 and out["timings"] == {"analyzing": 0.0, "loading": 25.0}
+
+
+def _queued_behind_another(service, book_docx):
+    """A scan with something else already asked for, ahead of every paragraph of the scan."""
+    base, api, eng, queue, _ = service
+    status, out = _scan(base, book_docx)
+    queue.enqueue([{"group": "strong", "window": 0, "score": 0.9, "texts": ["Another."],
+                    "paragraphs": [{"hash": "other", "text": "Another.", "pos": 0, "key": True}]}], cutoff=0.3)
+    queue.prioritise("other")
+    p = next(p for p in out["passages"] if p["group"] in ("strong", "mild") and len(p["paragraphs"]) > 1)
+    return base, queue, out, p
+
+
+def test_a_waiting_paragraph_is_moved_to_next_in_line(service, book_docx):
+    base, queue, out, p = _queued_behind_another(service, book_docx)
+    h = p["paragraphs"][0]["hash"]
+    queue.prioritise(h)
+    where = f"{base}/suggestions?scan_id={out['scan_id']}&hash={h}"
+    assert call(where)[1]["move"] == {"left": None}
+    assert call(base + "/next-in-line", {"scan_id": out["scan_id"], "hash": h}) == (200, {"moved": 1})
+    s = call(where)[1]
+    assert (s["ahead"], s["move"]) == (0, None) and queue.get("other")["ahead"] == 1
+    assert call(base + "/next-in-line", {"scan_id": out["scan_id"], "hash": "nope"})[0] == 404
+    assert call(base + "/next-in-line", {"scan_id": "nope", "hash": h})[0] == 410
+
+
+def test_a_waiting_passage_is_moved_to_next_in_line_by_paragraphs_or_whole(service, book_docx):
+    base, queue, out, p = _queued_behind_another(service, book_docx)
+    body = {"scan_id": out["scan_id"], "passage_id": p["id"]}
+    read = f"{base}/passage-rewrites?scan_id={out['scan_id']}&passage_id={p['id']}"
+    call(base + "/prioritise-passage", body)
+    assert call(read)[1]["busy"]["move"] == {"left": None}
+    status, moved = call(base + "/next-in-line", body)
+    assert status == 200 and moved["moved"] == len(p["paragraphs"])
+    assert call(read)[1]["busy"]["move"] is None and queue.get("other")["ahead"] == len(p["paragraphs"])
+    call(base + "/rewrite-passage", body)
+    assert call(read)[1]["whole"]["move"] == {"left": None}  # behind the paragraphs just moved up
+    assert call(base + "/next-in-line", {**body, "whole": True}) == (200, {"moved": 1})
+    assert call(read)[1]["whole"]["move"] is None

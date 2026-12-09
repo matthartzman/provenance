@@ -673,3 +673,37 @@ def test_prompts_name_the_words_a_page_needs_kept():
     assert line in whole_prompt(["One.", "Two."], [], ["price list", "never"])
     with_keep = rewrite_prompt("One two.", ["an excerpt"], ["price list"])
     assert with_keep.replace('Keep these words exactly as they are, once each: "price list".\n\n', "") == rewrite_prompt("One two.", ["an excerpt"])
+
+
+def test_a_paragraph_can_be_moved_to_next_in_line(tmp_path):
+    (tmp_path / "timing.json").write_text('{"gemma4:latest": 100}', encoding="utf-8")
+    clock = [0.0]
+    q, _ = _queue(tmp_path)
+    q.clock = lambda: clock[0]
+    q.enqueue([_passage("strong", "a", "text a", 1), _passage("strong", "b", "text b", 2),
+               _passage("strong", "c", "text c", 3), _passage("weak", "d", "text d", 4)], cutoff=0.3)
+    q.prioritise_many(["a", "b", "c", "d"])  # all asked for, so opening one cannot get it past the others
+    q._take()  # "a" starts
+    clock[0] = 40
+    assert q.get("d")["ahead"] == 2 and q.get("d")["move"] == {"left": 160}  # the rest of "a", then its own
+    assert q.get("b")["move"] is None and q.get("a")["move"] is None  # already next; already being written
+    assert q.move_offer(["c", "d"]) == {"left": 260}  # both, one after the other
+    assert q.move_to_next(["d", "a", "nope"]) == 1  # only what is still waiting
+    d = q.get("d")
+    assert (d["ahead"], d["left"], d["move"]) == (0, 160, None) and q.get("b")["ahead"] == 1
+    assert q.move_to_next(["b"]) == 1  # the latest one asked for goes first
+    done = []
+    q.on_ready = done.append
+    q.run_pending()
+    assert done == ["b", "d", "c"]
+
+
+def test_a_moved_paragraph_loses_its_place_when_the_queue_drops_it(tmp_path):
+    q, _ = _queue(tmp_path)
+    q.enqueue([_passage("strong", "b", "text b", 2), _passage("strong", "c", "text c", 3)], cutoff=0.3)
+    assert q.get("c")["move"] == {"left": None}  # nothing timed yet: offered, with no guess
+    q.move_to_next(["c"])
+    q.set_rewriter(q.factory, "claude", on_request_only=True)  # nothing waiting is sent
+    q.prioritise("c")
+    q.prioritise("b")  # both asked again: page order, the old jump forgotten
+    assert q.get("b")["ahead"] == 0 and q.get("c")["ahead"] == 1
