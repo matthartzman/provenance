@@ -217,6 +217,7 @@ def ollama_completer(model: str, host: str = "http://localhost:11434", temperatu
                 "model": model,
                 "messages": [{"role": "user", "content": prompt}],
                 "stream": False,
+                "think": False,  # a thinking model (qwen4) otherwise reasons for minutes first; others ignore this
                 "keep_alive": "30m",  # keep the model in memory between samples
                 "options": {"temperature": temperature, "seed": counter["n"]},
             }
