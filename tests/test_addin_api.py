@@ -1124,3 +1124,41 @@ def test_a_waiting_passage_is_moved_to_next_in_line_by_paragraphs_or_whole(servi
     assert call(read)[1]["whole"]["move"] == {"left": None}  # behind the paragraphs just moved up
     assert call(base + "/next-in-line", {**body, "whole": True}) == (200, {"moved": 1})
     assert call(read)[1]["whole"]["move"] is None
+
+
+def test_a_replace_check_returns_the_text_and_logs_nothing_until_word_has_made_the_change(service, book_docx):
+    base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
+    ledger = ledger_path("C:/books/draft.docx", home)
+    before = ledger.read_text(encoding="utf-8")
+    body = {"scan_id": out["scan_id"], "passage_id": p["id"], "hash": para["hash"], "current_text": para["text"],
+            "rewrite_index": 0}
+    status, checked = call(base + "/replace", {**body, "check": True})
+    assert status == 200 and checked["text"] and ledger.read_text(encoding="utf-8") == before
+    status, done = call(base + "/replace", body)
+    assert status == 200 and done["text"] == checked["text"] and ledger.read_text(encoding="utf-8") != before
+
+
+def test_offers_asked_for_while_they_are_being_worked_out_are_not_worked_out_again(service, book_docx, monkeypatch):
+    import threading
+    import time
+
+    from provenance.addin import api as api_module
+
+    base, out, p, para, home = _with_a_qualifying_rewrite(service, book_docx)
+    api = service[1]
+    stored = api.engine.scans[out["scan_id"]]
+    calls = []
+
+    def slow_combine(*args):
+        calls.append(1)
+        time.sleep(0.3)
+        return None
+
+    monkeypatch.setattr(api_module, "combine", slow_combine)
+    api.combos.clear()
+    asks = [threading.Thread(target=api._offers, args=(stored, stored["passages"][p["id"]], frozenset())) for _ in range(4)]
+    for t in asks:
+        t.start()
+    for t in asks:
+        t.join()
+    assert len(calls) == 1

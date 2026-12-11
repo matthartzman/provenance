@@ -125,6 +125,7 @@ class Api:
         self.combos: "OrderedDict[tuple, Optional[dict]]" = OrderedDict()
         self.dirty: "OrderedDict[tuple, frozenset]" = OrderedDict()  # (scan, passage) whose offer is to be worked out
         self.dirty_cond = threading.Condition()
+        self.grading = threading.Lock()  # one working-out of offers at a time (see _offers)
         self.sets: dict = {}  # several-paragraph replaces checked and waiting for Word, by token
         queue.on_ready = self._paragraph_ready
         self.phrases: dict = {}  # phrase -> counts in your writing and the AI samples; built with the style examples
@@ -419,9 +420,12 @@ class Api:
         key, texts, options, changes, cutoff = job
         found = self.combos.get(key)
         if found is None:
-            found = {"combo": combine(self.engine, texts, options, cutoff),
-                     "whole": grade_set(self.engine, texts, changes, cutoff) if changes else None}
-            self._keep(key, found)
+            with self.grading:  # minutes of scoring for a long passage: a second ask waits for the first's answer
+                found = self.combos.get(key)
+                if found is None:
+                    found = {"combo": combine(self.engine, texts, options, cutoff),
+                             "whole": grade_set(self.engine, texts, changes, cutoff) if changes else None}
+                    self._keep(key, found)
         return found
 
     def _keep(self, key: tuple, found: dict) -> None:
@@ -708,6 +712,8 @@ class Api:
             score_before = round(score_before, 3)
             if qualify(self.engine, now, para["pos"], text, score_before, cutoff, raw, cut_raw) is None:
                 return 409, {"error": CHANGED_AROUND, "rescan_passage": True}
+        if body.get("check"):  # the pane asks first, and records only once Word has made the change
+            return 200, {"text": text}
         texts, score, group, progress = self._rescore(stored, p, now, {para["pos"]: text})
         before = para["hash"]
         with self.lock:
