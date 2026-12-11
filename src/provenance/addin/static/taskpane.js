@@ -7,7 +7,7 @@ import {
   replaceHints, replacedText, rescanText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
   say, shouldFollow, showingWhere, statusLine, TOO_SHORT, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
   waitingProgress, wordDiff, wordText, finalSteps, liveSteps, stepTimesText,
-  createAllLabel, noComboText, offerDetail, offerLine, passageAsk, passageWait, replaceSetLabel, resumeLabel, runLine, wholeAsk,
+  createAllLabel, noComboText, saveProblem, errorText, passageLoading, paragraphNote, passageNote, replaceStep, wholeResult, whyLine, offerDetail, offerLine, passageAsk, passageWait, replaceSetLabel, resumeLabel, runLine, wholeAsk,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -86,7 +86,7 @@ async function api(path, body) {
   return data;
 }
 
-const plainError = (e) => (String(e?.message).includes("Failed to fetch") ? COPY.serviceDown : e.message);
+const plainError = (e) => (String(e?.message).includes("Failed to fetch") ? COPY.serviceDown : errorText(e));
 
 // ------------------------------------------------------------------ views
 
@@ -149,8 +149,24 @@ function renderChip() {
   chip.classList.toggle("claude", !!S.settings?.claude_opt_in);
 }
 
-function updateSaveBanner() {
-  const unsaved = !Office.context.document.url;
+/** The document's path now. ``document.url`` can still be empty after a new document is first saved, so ask Word. */
+function docUrl() {
+  const doc = Office.context.document;
+  if (!doc.getFilePropertiesAsync) return Promise.resolve(doc.url || "");  // the Markdown check page
+  return new Promise((done) => doc.getFilePropertiesAsync((r) => done((r.status === Office.AsyncResultStatus.Succeeded && r.value.url) || doc.url || "")));
+}
+
+/** True, after saying why under ``view``, when an action cannot be recorded against the file yet. */
+async function blockedUnsaved(view, saveText) {
+  const why = saveProblem(await docUrl(), S.scanPath, saveText);
+  if (!why) return false;
+  await updateSaveBanner();
+  viewMessage(view, why, "error");
+  return true;
+}
+
+async function updateSaveBanner() {
+  const unsaved = !(await docUrl());
   $("save-banner").hidden = !unsaved;
   $("save-banner").textContent = unsaved ? COPY.saveFirst : "";
 }
@@ -379,8 +395,9 @@ async function scan() {
     }
     const stopWatching = watchScan(began);
     let out;
+    const scanPath = await docUrl();
     try {
-      out = await api("/scan", { docx_b64: toBase64(bytes), paragraphs, sensitivity: S.sensitivity, doc_path: Office.context.document.url || "" });
+      out = await api("/scan", { docx_b64: toBase64(bytes), paragraphs, sensitivity: S.sensitivity, doc_path: scanPath });
     } finally {
       stopWatching();
     }
@@ -389,6 +406,7 @@ async function scan() {
     await removeMarks([...S.annIds.keys()]);
     await removePhraseMarks();
     S.scan = out;
+    S.scanPath = scanPath;
     S.thresholds = out.thresholds || { strong: Math.max(out.threshold, 0.95), flag: out.threshold, weak: out.threshold / 2 };
     S.phrases = out.phrases || [];
     S.paragraphs = paragraphs;
@@ -531,6 +549,7 @@ async function goNext() {
 async function openPassage(hash, { select = false } = {}) {
   const entry = S.byHash.get(hash);
   if (!entry) return;
+  if (S.lastOpened !== entry.passage.id) S.how = "para";  // another passage starts on its paragraph
   S.current = hash;
   S.hint = null;
   S.lastOpened = entry.passage.id;
@@ -623,9 +642,15 @@ function showMove(box, label) {
 }
 const askHtml = (id, a, primary) => `<button id="${id}"${primary ? ' class="primary"' : ""}>${esc(a.label)}</button><p class="muted ask-note">${esc(a.note)}</p>`;
 
+/** What the passage section says while it has no answer for this passage. */
+function loadingText(passage) {
+  const l = S.passageLoad?.id === passage.id ? S.passageLoad : null;
+  return passageLoading(l ? (Date.now() - l.since) / 1000 : 0, l?.error || "");
+}
+
 function passageHtml(passage) {
   const got = S.passageRw.get(passage.id);
-  if (!got || got.sig !== passageSig(passage)) return `<p class="muted">Loading rewrites for this passage…</p>`;
+  if (!got || got.sig !== passageSig(passage)) return `<p class="muted" id="pr-loading">${esc(loadingText(passage))}</p>`;
   const pr = got.pr, w = pr.whole;
   const wholeWaiting = waitingStates.includes(w?.state);
   let html = "";
@@ -635,7 +660,7 @@ function passageHtml(passage) {
   if (pr.to_write.length) html += askHtml("ask-passage", passageAsk(pr), true);
   if (wholeWaiting) return html + waitBox("pw-wait", "whole");
   if (w?.offer) return html + offerHtml("whole", w.offer, passage);
-  if (w?.reason) html += `<p class="${w.state === "unavailable" ? "error" : "muted"}">${esc(w.reason)}</p>`;
+  if (w?.reason) html += `<p class="${w.state === "unavailable" ? "error" : "info result"}">${esc(wholeResult(w))}</p>`;
   const a = wholeAsk(pr, passage.paragraphs.length);
   return html + askHtml("ask-whole", a, a.primary);
 }
@@ -653,6 +678,7 @@ function passageKey(passage) {
 function tickPassage() {
   const entry = S.byHash.get(S.current);
   const got = entry && S.passageRw.get(entry.passage.id);
+  if ($("pr-loading") && entry && S.view === "passage") { $("pr-loading").textContent = loadingText(entry.passage); return; }
   if (!got || S.view !== "passage" || (!$("pr-wait") && !$("pw-wait"))) { clearInterval(S.passageTicker); return; }
   const dt = (Date.now() - got.at) / 1000;
   const { pr } = got;
@@ -671,12 +697,14 @@ function tickPassage() {
 
 function startPassageTicker() {
   clearInterval(S.passageTicker);
-  if ($("pr-wait") || $("pw-wait")) { S.passageTicker = setInterval(tickPassage, 1000); tickPassage(); }
+  if ($("pr-loading") || $("pr-wait") || $("pw-wait")) { S.passageTicker = setInterval(tickPassage, 1000); tickPassage(); }
 }
 
 function drawPassage(passage) {
   const card = $("pr-card");
   if (!card) return;
+  const note = $("note-passage");
+  if (note) note.textContent = howNote("passage", passage);
   const key = passageKey(passage);
   if (key !== S.passageShown) {
     const had = card.contains(document.activeElement) ? document.activeElement : null;
@@ -696,18 +724,22 @@ async function refreshPassage() {
   const { passage } = entry;
   const sig = passageSig(passage), set = dismissedIn(passage);
   let again = false;
+  if (S.passageLoad?.id !== passage.id) S.passageLoad = { id: passage.id, since: Date.now(), error: "" };
   try {
     const pr = await api(`/passage-rewrites?scan_id=${encodeURIComponent(S.scan.scan_id)}&passage_id=${encodeURIComponent(passage.id)}`
       + (set.length ? `&dismissed=${set.join(",")}` : ""));
     S.passageRw.set(passage.id, { pr, sig, at: Date.now() });
+    S.passageLoad = null;
     S.sendsText = !!pr.sends_text;
     again = !!pr.busy || waitingStates.includes(pr.whole?.state);
   } catch (e) {
     if (e.status === 410) { viewMessage("passage", COPY.expired, "error"); return; }
+    if (S.passageLoad) S.passageLoad.error = plainError(e);
     again = true;
   }
   if (S.view !== "passage" || S.byHash.get(S.current)?.passage !== passage) return;
   if (!S.busy) drawPassage(passage);  // not over a write in flight
+  if (S.busy || passageSig(passage) !== sig) again = true;  // this answer was not shown, or is already out of date
   clearTimeout(S.passageTimer);
   if (again) S.passageTimer = setTimeout(refreshPassage, 5000);
 }
@@ -741,6 +773,7 @@ async function moveUp(what) {
 
 function rewritesHtml(entry, s) {
   const { passage, para } = entry;
+  const elsewhere = `<div class="actions">${hasPassageSection(passage) ? `<button class="primary" data-how="passage">Try the whole passage</button>` : ""}<button data-how="self">Edit it myself</button></div>`;
   const n = passage.paragraphs.findIndex((x) => x.hash === para.hash) + 1;
   if (passage.group === "cleared") return `<p>This passage is now clear. Lower on this detector only.</p>`;
   if (passage.decision) return `<p class="muted">${esc(decisionText(passage.decision))} You can change your answer below.</p>`;
@@ -748,7 +781,7 @@ function rewritesHtml(entry, s) {
   if (S.dismissed.has(para.hash)) return `<p class="muted">You dismissed this paragraph for now.</p>`;
   if (!s || s.state === "unknown") return `<p class="muted">Loading rewrites…</p>`;
   if (s.state === "on_request") {
-    if (hasPassageSection(passage)) return `<p class="muted">Not written yet: ask for this passage's rewrites above.</p>`;
+    if (hasPassageSection(passage)) return `<p class="muted">Not written yet: ask for the rewrites on the Whole passage tab.</p>${elsewhere}`;
     const b = suggestButton(s);
     return `<button id="suggest" class="primary">${esc(b.label)}</button><p class="muted">${esc(b.note)}</p>`;
   }
@@ -757,7 +790,7 @@ function rewritesHtml(entry, s) {
       <div id="wait-bar" class="bar" hidden><div></div></div><button data-move="paragraph" hidden></button><p class="muted wait-hint" id="wait-hint"></p></div>`;
   }
   if (s.state === "unavailable") return `<p class="error">${esc(s.reason)}</p><button id="retry">Try again</button>`;
-  if (!s.rewrites.length) return `<p class="muted">${esc(s.reason && s.reason.startsWith("Your other changes") ? s.reason : noRewriteText(passage, s.refused || [], hasPassageSection(passage)))}</p>`;
+  if (!s.rewrites.length) return `<p class="muted">${esc(s.reason && s.reason.startsWith("Your other changes") ? s.reason : noRewriteText(passage, s.refused || [], hasPassageSection(passage)))}</p>${elsewhere}`;
   return s.rewrites.map((r, i) => `<details class="rewrite" data-i="${i}"${i === 0 ? " open" : ""}>
     <summary>Rewrite ${i + 1} · ${esc(rewriteLabel(r))}</summary>
     <div class="body"><div class="text" id="rw-text-${i}">${esc(r.text)}</div>
@@ -766,14 +799,33 @@ function rewritesHtml(entry, s) {
       <div class="caveat">Lower on this detector only.</div></div></details>`).join("");
 }
 
+const howTabs = (passage) => [["para", "This paragraph"], ...(hasPassageSection(passage) ? [["passage", "Whole passage"]] : []), ["self", "Myself"]];
+
+function howNote(how, passage, s) {
+  if (how === "para") return paragraphNote(s);
+  if (how !== "passage") return "";
+  const got = S.passageRw.get(passage.id);
+  return passageNote(got && got.sig === passageSig(passage) ? got.pr : null);
+}
+
+/** Show one way of dealing with the passage; the others keep their rewrites and carry on behind their tabs. */
+function showHow(how) {
+  S.how = how;
+  for (const panel of document.querySelectorAll("#p-card [data-panel]")) panel.hidden = panel.dataset.panel !== how;
+  for (const b of document.querySelectorAll("#p-card .how button")) b.setAttribute("aria-pressed", String(b.dataset.how === how));
+  if (!S.busy) clearMessage("passage");
+  document.querySelector(`#p-card .how button[data-how="${how}"]`)?.focus({ preventScroll: true });
+}
+
 function renderPassage() {
   const entry = S.byHash.get(S.current);
   if (!entry) return;
   const { passage, para } = entry;
+  if (!howTabs(passage).some(([how]) => how === S.how)) S.how = "para";
   const s = S.sugg.get(S.current);
   const m = meterModel(passage, S.thresholds);
   const n = passage.paragraphs.findIndex((x) => x.hash === para.hash) + 1;
-  const reason = (passage.reasons || [])[0];
+  const reason = whyLine(passage.reasons);
   const pin = passage.group !== "cleared" && !para.replaced ? pinpointText(para, passage) : "";
   const phrases = phrasesIn(para);
   renderShowing();
@@ -787,12 +839,14 @@ function renderPassage() {
     ${reason ? `<p class="why">Why: ${esc(reason)}</p>` : ""}
     <details class="info-tip" data-keep="about"><summary>(i) What this means</summary><p class="muted">${esc(ABOUT_PASSAGES)}</p>${pin ? `<p class="muted">${esc(pin)}</p>` : ""}</details>
     ${phrases ? `<p class="muted">Phrasing common in AI text here: ${phrases}</p>` : ""}
-    ${hasPassageSection(passage) ? `<div class="section-label">Rewrites for this passage</div><div id="pr-card">${passageHtml(passage)}</div>` : ""}
-    <div class="section-label">Rewrites for this paragraph</div>
-    ${rewritesHtml(entry, s)}
-    ${passage.tip && !para.replaced ? `<p class="muted"><b>Edit it yourself:</b> ${esc(passage.tip)}</p>` : ""}
-    <div class="para-actions">${para.replaced || passage.decision ? "" : S.dismissed.has(para.hash)
-      ? `<button id="undo-dismiss">Undo dismiss</button>` : `<button id="dismiss">Dismiss paragraph ${n} for now</button>`}</div>
+    <div class="how" role="group" aria-label="How to deal with it">${howTabs(passage).map(([how, label]) =>
+      `<button data-how="${how}" aria-pressed="${how === S.how}">${label}<small id="note-${how}">${esc(howNote(how, passage, s))}</small></button>`).join("")}</div>
+    <div data-panel="para"${S.how === "para" ? "" : " hidden"}>${rewritesHtml(entry, s)}</div>
+    ${hasPassageSection(passage) ? `<div data-panel="passage"${S.how === "passage" ? "" : " hidden"}><div id="pr-card">${passageHtml(passage)}</div></div>` : ""}
+    <div data-panel="self"${S.how === "self" ? "" : " hidden"}>
+      <p class="muted">${passage.tip && !para.replaced ? esc(passage.tip) : "Rewrite it in Word in your own words, then Scan again."}</p>
+      <div class="para-actions">${para.replaced || passage.decision ? "" : S.dismissed.has(para.hash)
+        ? `<button id="undo-dismiss">Undo dismiss</button>` : `<button id="dismiss">Dismiss paragraph ${n} for now</button>`}</div></div>
     <div class="section-label">Your decision (whole passage)</div>
     <div class="decide">
       <button id="keep" title="Your own writing: recorded, and listed as kept in the disclosure report">Keep: my own writing</button>
@@ -869,6 +923,15 @@ async function countBlockers(ctx, p) {
   return n;
 }
 
+/** The message under a replacement: which step it is on, with a clock, until stopped. */
+function replacingSteps() {
+  let label = "Replacing", since = Date.now();
+  const show = () => viewMessage("passage", replaceStep(label, (Date.now() - since) / 1000), "waiting");
+  show();
+  const timer = setInterval(show, 1000);
+  return { say: (next) => { label = next; since = Date.now(); show(); }, stop: () => clearInterval(timer) };
+}
+
 /** Grey out a view's buttons while one of them changes the document, and say what it is doing; returns the undo. */
 function busy(view, btn, text) {
   const all = [...document.querySelectorAll(`#view-${view} button, #nav button`)].filter((b) => !b.disabled);
@@ -889,9 +952,9 @@ function nextStepButton(passage, hash) {
 async function replace(hash, index, btn) {
   const entry = S.byHash.get(hash);
   if (!entry || !S.scan) return;
-  if (!Office.context.document.url) { updateSaveBanner(); viewMessage("passage", "Save the document first, so the review log knows which file the replacement belongs to.", "error"); return; }
   const done = busy("passage", btn, "Replacing…");
-  viewMessage("passage", "Replacing, then rescoring the passage…", "waiting");
+  if (await blockedUnsaved("passage", "Save the document first, so the review log knows which file the replacement belongs to.")) { done(); return; }
+  const step = replacingSteps();
   let res = null;
   try {
     await Word.run(async (ctx) => {
@@ -901,17 +964,38 @@ async function replace(hash, index, btn) {
       const check = replaceAllowed({ ...(await countBlockers(ctx, p)), currentHash: await paraHash(current), scannedHash: hash });
       if (!check.ok) throw new Error(check.why);
       const { now } = await readPassage(ctx, entry.passage);
-      res = await api("/replace", { scan_id: S.scan.scan_id, passage_id: entry.passage.id, hash, current_text: current, rewrite_index: index,
-        passage_now: now });
+      const body = { scan_id: S.scan.scan_id, passage_id: entry.passage.id, hash, current_text: current, rewrite_index: index,
+        passage_now: now };
+      step.say("Checking the change");
+      const checked = await api("/replace", { ...body, check: true });
+      // Word drops its handle on a paragraph while the service works, so find it again just before writing
+      const target = await findParagraph(ctx, entry);
+      if (!target) throw new Error("This paragraph changed since the scan; Rescan.");
       S.selfSelect = Date.now();
-      p.insertText(res.text, "Replace");
+      step.say("Putting the rewrite into Word");
+      target.insertText(checked.text, "Replace");
       await ctx.sync();
+      step.say("Scoring the passage again");
+      try {
+        res = await api("/replace", body);
+      } catch (e) {  // not in the review log, so not in the document either
+        try {
+          const written = await findParagraph(ctx, { para: { hash: await paraHash(checked.text), word_index: entry.para.word_index } });
+          written.insertText(current, "Replace");
+          await ctx.sync();
+        } catch {
+          throw new Error(`Could not record the replacement, and the paragraph could not be put back: ${say("use Undo in Word")}. ${plainError(e)}`);
+        }
+        throw e;
+      }
     });
   } catch (e) {
+    step.stop();
     done();
     viewMessage("passage", plainError(e), "error", e.data?.rescan_passage ? `<div class="next-step">${RESCAN_BUTTON}</div>` : "");
     return;
   }
+  step.stop();
   done();
   await removeMarks(entry.passage.paragraphs.map((x) => x.hash));
   entry.para.replaced = true;
@@ -949,11 +1033,11 @@ async function replaceSet(source, btn) {
   const pr = entry && S.passageRw.get(entry.passage.id)?.pr;
   const offer = source === "whole" ? pr?.whole?.offer : pr?.combo;
   if (!offer || !S.scan) return;
-  if (!Office.context.document.url) { updateSaveBanner(); viewMessage("passage", "Save the document first, so the review log knows which file the replacement belongs to.", "error"); return; }
   const { passage, para } = entry;
   const number = paragraphNumber(passage);
   const done = busy("passage", btn, "Replacing…");
-  viewMessage("passage", "Replacing, then rescoring the passage…", "waiting");
+  if (await blockedUnsaved("passage", "Save the document first, so the review log knows which file the replacement belongs to.")) { done(); return; }
+  const step = replacingSteps();
   let res = null, at = null;
   try {
     await Word.run(async (ctx) => {
@@ -965,12 +1049,16 @@ async function replaceSet(source, btn) {
         if (!check.ok) throw new Error(`Nothing was replaced. Paragraph ${number(c.pos)}: ${check.why}`);
       }
       const body = { scan_id: S.scan.scan_id, passage_id: passage.id };
+      step.say("Checking the passage");
       const checked = await api("/replace-set", { ...body, source, expect: offer.paragraphs.map((c) => c.hash),
         drafts: offer.paragraphs.map((c) => c.text), passage_now: read.now, dismissed: dismissedIn(passage) });
       const swapped = [];
       const putBack = async (head, why = "") => {
         try {
-          for (const [p, old] of swapped) p.insertText(old, "Replace");
+          const ps = ctx.document.body.paragraphs;
+          ps.load("items/text");
+          await ctx.sync();
+          for (const [i, old] of swapped) ps.items[i].insertText(old, "Replace");
           await ctx.sync();
         } catch {
           return new Error(`${head}, and what was already changed could not be put back: ${say("use Undo in Word")}. ${why}`.trim());
@@ -978,17 +1066,24 @@ async function replaceSet(source, btn) {
         const check = swapped.length ? "Check any bold or italics in the paragraphs it had already changed." : "";
         return new Error([`${head}; the passage is as it was.`, why, check].filter(Boolean).join(" "));
       };
+      const live = await readPassage(ctx, passage);  // the handles read before the service worked are dropped by Word
+      at = live.at;
+      for (const c of offer.paragraphs) {
+        if ((await paraHash(wordText(live.items[at[c.pos]].text))) !== c.hash) throw new Error(`Nothing was replaced. Paragraph ${number(c.pos)} changed; Rescan.`);
+      }
       S.selfSelect = Date.now();
+      step.say("Putting the rewrites into Word");
       for (const [i, c] of offer.paragraphs.entries()) {
-        const p = read.items[at[c.pos]], old = p.text;
+        const p = live.items[at[c.pos]], old = p.text;
         try {
           p.insertText(checked.paragraphs[i].text, "Replace");
           await ctx.sync();
         } catch {
           throw await putBack(`Could not replace paragraph ${number(c.pos)}`);
         }
-        swapped.push([p, old]);
+        swapped.push([at[c.pos], old]);
       }
+      step.say("Scoring the passage again");
       try {
         res = await api("/replace-set-done", { ...body, token: checked.token });
       } catch (e) {  // not in the review log, so not in the document either
@@ -996,10 +1091,12 @@ async function replaceSet(source, btn) {
       }
     });
   } catch (e) {
+    step.stop();
     done();
     viewMessage("passage", plainError(e), "error", e.data?.rescan_passage ? `<div class="next-step">${RESCAN_BUTTON}</div>` : "");
     return;
   }
+  step.stop();
   done();
   await removeMarks(passage.paragraphs.map((x) => x.hash));
   for (const x of passage.paragraphs) { S.byHash.delete(x.hash); S.sugg.delete(x.hash); x.word_index = at[x.pos]; }
@@ -1077,7 +1174,7 @@ async function rescanPassage(btn) {
 async function decide(hash, decision, btn) {
   const entry = S.byHash.get(hash);
   if (!entry || !S.scan) return;
-  if (!Office.context.document.url) { updateSaveBanner(); viewMessage("passage", "Save the document first, so the review log knows which file the answer belongs to.", "error"); return; }
+  if (await blockedUnsaved("passage", "Save the document first, so the review log knows which file the answer belongs to.")) return;
   const done = busy("passage", btn, "Recording…");
   try {
     const res = await api("/decide", { scan_id: S.scan.scan_id, passage_id: entry.passage.id, decision });
@@ -1410,7 +1507,7 @@ function pollVersions(k, job) {
 async function useInContext(k, job, i, btn) {
   const hit = S.phrases[k];
   if (!hit || !S.scan) return;
-  if (!Office.context.document.url) { updateSaveBanner(); viewMessage("phrase", "Save the document first, so the review log knows which file the change belongs to.", "error"); return; }
+  if (await blockedUnsaved("phrase", "Save the document first, so the review log knows which file the change belongs to.")) return;
   const done = busy("phrase", btn, "Changing…");
   try {
     let res;
@@ -1536,7 +1633,7 @@ function renderRun() {
   if (!a) return;
   const dt = a.run.state === "running" ? (Date.now() - a.at) / 1000 : 0;
   const run = { ...a.run, elapsed: (a.run.elapsed || 0) + dt, left: a.run.left == null ? null : Math.max(0, a.run.left - dt) };
-  const mine = !run.doc || run.doc === (Office.context.document.url || "");  // a stopped run of another file is not resumed here
+  const mine = !run.doc || run.doc === (S.scanPath || Office.context.document.url || "");  // a stopped run of another file is not resumed here
   const line = run.state === "running" || mine ? runLine(run) : null;
   const el = $("all-line");
   el.hidden = !line;
@@ -1795,6 +1892,7 @@ function onPassageClick(ev) {
     box.innerHTML = on ? diffHtml(S.byHash.get(S.current).para.text, r.text) : esc(r.text);
     return;
   }
+  if (t.dataset.how) return showHow(t.dataset.how);
   if (t.dataset.go) return openPassage(t.dataset.go, { select: true });
   if (t.dataset.nextPassage !== undefined) return goNext();
   if (t.dataset.show !== undefined) { S.stale = false; renderShowing(); return selectParagraph(S.byHash.get(S.current)); }

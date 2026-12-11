@@ -299,7 +299,7 @@ export function noRewriteText(passage, refused = [], hasSection = false) {
     : `The drafts written for this paragraph did not lower the passage's score (${Number(passage.score).toFixed(2)}), so none is shown.`;
   const alone = `${base} This paragraph is one of ${n} in the passage, so changing it alone moves the score little.`;
   if (n < 2) return base;
-  return hasSection ? `${alone} See Rewrites for this passage above.` : alone;
+  return hasSection ? `${alone} Try Whole passage, or edit it yourself.` : alone;
 }
 
 export function aboutText(seconds) {
@@ -365,13 +365,12 @@ const sendsNote = (n) => (n === 1
   : `Sends these ${n} paragraphs to Anthropic; they leave this PC.`);
 
 export function passageAsk(pr) {
-  const n = pr.to_write.length, per = pr.seconds_per_paragraph;
-  if (pr.sends_text) {
-    return { label: n === 1 ? "Ask Claude to rewrite this paragraph" : `Ask Claude to rewrite these ${n} paragraphs`, note: sendsNote(n) };
-  }
+  const n = pr.to_write.length, per = pr.seconds_per_paragraph, done = pr.total - n;
+  const label = !done ? "Rewrite paragraph by paragraph" : n === 1 ? "Rewrite the other paragraph" : `Rewrite the other ${n} one by one`;
+  const had = done ? `${done} of ${pr.total} are already written` : "";
+  if (pr.sends_text) return { label, note: had ? `${had}. ${sendsNote(n)}` : sendsNote(n) };
   const time = `${per ? aboutText(n * per) : n === 1 ? "a few minutes" : "a few minutes each"} on this PC`;
-  if (n === pr.total) return { label: "Suggest rewrites for this passage", note: `${n} paragraphs · ${time}` };
-  return { label: n === 1 ? "Write the other paragraph too" : `Write the other ${n} paragraphs too`, note: time };
+  return { label, note: [had || (n > 1 ? `${n} paragraphs` : "1 paragraph"), time].join(" · ") };
 }
 
 export function wholeAsk(pr, n) {
@@ -379,7 +378,13 @@ export function wholeAsk(pr, n) {
   if (pr.sends_text) note = sendsNote(n);
   else if (pr.whole_seconds) note = `${aboutText(pr.whole_seconds)} on this PC`;
   // first choice only once every paragraph is written and no set of them is enough
-  return { label: "Rewrite the whole passage in one go", note, primary: pr.total > 0 && pr.written === pr.total && !pr.combo };
+  const label = pr.whole?.reason ? `Try all ${n} together again` : `Rewrite all ${n} together`;
+  return { label, note, primary: pr.total > 0 && pr.written === pr.total && !pr.combo };
+}
+
+/** What became of a one-go rewrite that has nothing to offer. */
+export function wholeResult(whole) {
+  return whole.state === "unavailable" ? whole.reason : `Finished: nothing to show, and your text is unchanged. ${whole.reason}`;
 }
 
 export const noComboText = () => "Even together, the drafts for these paragraphs do not lower the passage enough. Rewriting the whole passage in one go may.";
@@ -775,4 +780,55 @@ export function statusLine(passages, hints, when, short = false) {
   if (passages) bits.push(`${passages} passage${passages === 1 ? "" : "s"}`);
   if (hints) bits.push(`${hints} phrase hint${hints === 1 ? "" : "s"}`);
   return `${bits.length ? bits.join(" · ") : short ? TOO_SHORT : "Nothing flagged"} · scanned ${when}`;
+}
+
+/** Why Replace, Keep or a phrase change cannot be recorded yet, or null. The service files them under the name the
+    document had when it was scanned, so a scan made before the first save has to be made again. */
+export function saveProblem(urlNow, scanPath, saveText) {
+  if (!urlNow) return saveText;
+  return scanPath ? null : "This document had not been saved when it was scanned. Press Scan again, then retry.";
+}
+
+/** Word's own errors ("GeneralException") say nothing alone, so name the call that failed. */
+export function errorText(e) {
+  const at = e?.debugInfo?.errorLocation;
+  return at ? `${e.message} (Word step: ${at})` : e?.message;
+}
+
+/** The passage section before the service has answered: still asking, and for how long, or why it could not. */
+export function passageLoading(seconds, error) {
+  if (error) return `Could not get this passage's rewrites: ${error} Trying again every 5 seconds.`;
+  const s = Math.floor(seconds);
+  return `Checking for rewrites of this passage…${s ? ` ${s} s so far` : ""}`;
+}
+
+/** What the This paragraph tab has behind it, in a word or two (from the service's answer for the paragraph). */
+export function paragraphNote(s) {
+  if (!s || s.state === "unknown") return "";
+  if (s.state === "pending" || s.state === "running") return "writing…";
+  if (s.state === "on_request") return "not written";
+  if (s.state === "unavailable") return "failed";
+  return s.rewrites?.length ? `${s.rewrites.length} ready` : "none found";
+}
+
+/** The same for the Whole passage tab (from its passage-rewrites answer). */
+export function passageNote(pr) {
+  if (!pr) return "checking…";
+  if (pr.combo || pr.whole?.offer) return "ready";
+  if (pr.busy) return `${pr.written} of ${pr.total}`;
+  if (["pending", "running"].includes(pr.whole?.state)) return "writing…";
+  if (pr.total && pr.written === pr.total) return "none found";
+  return pr.whole?.reason ? "no gain" : "";
+}
+
+/** A replacement under way: its step, and how long that step has taken. */
+export function replaceStep(step, seconds) {
+  const s = Math.floor(seconds);
+  return `${step}…${s ? ` ${s} s so far` : ""}`;
+}
+
+/** The reasons shown under Why. The parentheses one is left out: nearly any text without them gets it, so it says
+ * nothing about this passage ("paren rate" is how older calibrations worded it). */
+export function whyLine(reasons) {
+  return (reasons || []).filter((r) => !/parenthes|paren rate/.test(r)).join("; ");
 }

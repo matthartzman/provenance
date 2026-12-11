@@ -162,3 +162,8 @@ legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
 .confirm { border: 1px solid var(--warn-line); border-radius: 6px; padding: 8px; margin: 6px 0 6px 22px; }
 .confirm input[type=password] { width: 100%; }
 .radios label { display: flex; gap: 6px; align-items: center; margin: 3px 0; }
+.how { display: flex; gap: 4px; margin: 12px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.how button { flex: 1; font-weight: 600; font-size: 12px; padding: 4px; }
+.how button small { display: block; font-weight: 400; min-height: 1.3em; }
+.how button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.result { padding: 6px 8px; border-radius: 4px; margin: 8px 0; }
