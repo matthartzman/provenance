@@ -5,7 +5,7 @@ import {
   colourFor, groupCounts, joinSlices, normalise, paraHash, replaceAllowed, rewriteLabel, replacedText, meterPosition, meterModel, ratioLine, detailsRows, METER,
   readyToReplace, badgeFor, wordDiff, opening, showingWhere, rewriterChip, REWRITER_CARDS, COPY, isDarkColour, editedVersionOf, statusLine, toBase64, wordText,
   passageNowIndexes, rescanText, replaceHints, offerLine, offerDetail, replaceSetLabel, passageAsk, wholeAsk, noComboText, passageWait,
-  createAllLabel, resumeLabel, runLine,
+  createAllLabel, resumeLabel, runLine, saveProblem, errorText, passageLoading, paragraphNote, passageNote, replaceStep, wholeResult, whyLine,
 } from "../../src/provenance/addin/static/logic.mjs";
 
 test("normalise and hash match the Python side", async () => {
@@ -650,14 +650,14 @@ test("a passage offer says how many paragraphs it replaces and where that takes 
 
 test("asking for a passage names the paragraphs still to write, the time, and what would leave this PC", () => {
   const pr = { written: 0, total: 6, to_write: ["a", "b", "c", "d", "e", "f"], seconds_per_paragraph: 160, whole_seconds: 960, sends_text: false, combo: null };
-  assert.deepEqual(passageAsk(pr), { label: "Suggest rewrites for this passage", note: "6 paragraphs · about 16 min on this PC" });
-  assert.deepEqual(passageAsk({ ...pr, written: 3, to_write: ["d", "e", "f"] }), { label: "Write the other 3 paragraphs too", note: "about 8 min on this PC" });
-  assert.deepEqual(passageAsk({ ...pr, seconds_per_paragraph: null }), { label: "Suggest rewrites for this passage", note: "6 paragraphs · a few minutes each on this PC" });
-  assert.deepEqual(passageAsk({ ...pr, sends_text: true }), { label: "Ask Claude to rewrite these 6 paragraphs", note: "Sends these 6 paragraphs to Anthropic; they leave this PC." });
-  assert.deepEqual(passageAsk({ ...pr, sends_text: true, to_write: ["a"] }), { label: "Ask Claude to rewrite this paragraph", note: "Sends this paragraph to Anthropic; it leaves this PC." });
-  assert.deepEqual(passageAsk({ ...pr, written: 5, to_write: ["f"] }), { label: "Write the other paragraph too", note: "about 3 min on this PC" });
-  assert.equal(passageAsk({ ...pr, written: 5, to_write: ["f"], seconds_per_paragraph: null }).note, "a few minutes on this PC");
-  assert.deepEqual(wholeAsk(pr, 6), { label: "Rewrite the whole passage in one go", note: "about 16 min on this PC", primary: false });
+  assert.deepEqual(passageAsk(pr), { label: "Rewrite paragraph by paragraph", note: "6 paragraphs · about 16 min on this PC" });
+  assert.deepEqual(passageAsk({ ...pr, written: 3, to_write: ["d", "e", "f"] }), { label: "Rewrite the other 3 one by one", note: "3 of 6 are already written · about 8 min on this PC" });
+  assert.deepEqual(passageAsk({ ...pr, seconds_per_paragraph: null }), { label: "Rewrite paragraph by paragraph", note: "6 paragraphs · a few minutes each on this PC" });
+  assert.deepEqual(passageAsk({ ...pr, sends_text: true }), { label: "Rewrite paragraph by paragraph", note: "Sends these 6 paragraphs to Anthropic; they leave this PC." });
+  assert.deepEqual(passageAsk({ ...pr, sends_text: true, to_write: ["a"] }), { label: "Rewrite the other paragraph", note: "5 of 6 are already written. Sends this paragraph to Anthropic; it leaves this PC." });
+  assert.deepEqual(passageAsk({ ...pr, written: 5, to_write: ["f"] }), { label: "Rewrite the other paragraph", note: "5 of 6 are already written · about 3 min on this PC" });
+  assert.equal(passageAsk({ ...pr, written: 5, to_write: ["f"], seconds_per_paragraph: null }).note, "5 of 6 are already written · a few minutes on this PC");
+  assert.deepEqual(wholeAsk(pr, 6), { label: "Rewrite all 6 together", note: "about 16 min on this PC", primary: false });
   assert.equal(wholeAsk({ ...pr, whole_seconds: null }, 6).note, "a few minutes a paragraph on this PC");
   assert.equal(wholeAsk({ ...pr, sends_text: true }, 6).note, "Sends these 6 paragraphs to Anthropic; they leave this PC.");
   assert.equal(wholeAsk({ ...pr, written: 6, to_write: [] }, 6).primary, true);
@@ -676,9 +676,9 @@ test("the passage's wait shows paragraphs written, time elapsed and time left", 
 
 test("a paragraph with no rewrite of its own points to the passage's section", () => {
   const passage = { score: 0.67, paragraphs: [{}, {}, {}] };
-  assert.ok(noRewriteText(passage, [], true).endsWith("so changing it alone moves the score little. See Rewrites for this passage above."));
+  assert.ok(noRewriteText(passage, [], true).endsWith("so changing it alone moves the score little. Try Whole passage, or edit it yourself."));
   assert.ok(noRewriteText(passage).endsWith("so changing it alone moves the score little."));
-  assert.ok(!noRewriteText({ score: 0.67, paragraphs: [{}] }, [], true).includes("above"));
+  assert.ok(!noRewriteText({ score: 0.67, paragraphs: [{}] }, [], true).includes("Whole passage"));
 });
 
 // ---------------------------------------------------------------- Create rewrites for all
@@ -755,4 +755,54 @@ test("a waiting paragraph or passage offers to be moved to next in line, saying 
   assert.equal(waitingProgress({ state: "pending", ahead: 0, left: 50, move: null }).move, undefined);
   assert.equal(passageWait({ state: "pending", ahead: 2, move: { left: 30 } }, 0, 3).move, "Move to next in line (wait under a minute)");
   assert.equal(passageWait({ state: "running", ahead: 0, move: { left: 600 } }, 1, 3).move, "Move to next in line (wait about 10 min)");
+});
+
+test("an action on an unsaved document, or on a scan made before it was saved, says what to do", () => {
+  assert.equal(saveProblem("", "", "Save first."), "Save first.");
+  assert.match(saveProblem("C:\a.docx", "", "Save first."), /Scan again/);
+  assert.equal(saveProblem("C:\a.docx", "C:\a.docx", "Save first."), null);
+});
+
+test("a Word error names the call that failed", () => {
+  assert.equal(errorText({ message: "GeneralException", debugInfo: { errorLocation: "Paragraph.insertText" } }), "GeneralException (Word step: Paragraph.insertText)");
+  assert.equal(errorText({ message: "Rescan." }), "Rescan.");
+});
+
+test("waiting for a passage's rewrites counts the seconds, and a failure says so", () => {
+  assert.equal(passageLoading(0.4, ""), "Checking for rewrites of this passage…");
+  assert.equal(passageLoading(12.6, ""), "Checking for rewrites of this passage… 12 s so far");
+  assert.equal(passageLoading(12, "The service stopped."), "Could not get this passage's rewrites: The service stopped. Trying again every 5 seconds.");
+});
+
+test("each tab says what is waiting behind it", () => {
+  assert.equal(paragraphNote(undefined), "");
+  assert.equal(paragraphNote({ state: "running" }), "writing…");
+  assert.equal(paragraphNote({ state: "ready", rewrites: [{}, {}] }), "2 ready");
+  assert.equal(paragraphNote({ state: "ready", rewrites: [] }), "none found");
+  assert.equal(paragraphNote({ state: "on_request" }), "not written");
+  assert.equal(passageNote(undefined), "checking…");
+  assert.equal(passageNote({ combo: {}, total: 8, written: 8 }), "ready");
+  assert.equal(passageNote({ busy: {}, total: 8, written: 3 }), "3 of 8");
+  assert.equal(passageNote({ total: 8, written: 8, whole: { state: "ready" } }), "none found");
+  assert.equal(passageNote({ total: 8, written: 0 }), "");
+});
+
+test("a replacement says which step it is on and for how long", () => {
+  assert.equal(replaceStep("Checking the passage", 0.2), "Checking the passage…");
+  assert.equal(replaceStep("Scoring the passage again", 41.9), "Scoring the passage again… 41 s so far");
+});
+
+test("a one-go rewrite that gave nothing says so, on the button and the tab", () => {
+  const pr = { total: 8, written: 2, to_write: ["a"], whole: { state: "ready", reason: "No gain." } };
+  assert.equal(wholeAsk(pr, 8).label, "Try all 8 together again");
+  assert.equal(passageNote(pr), "no gain");
+  assert.equal(wholeResult(pr.whole), "Finished: nothing to show, and your text is unchanged. No gain.");
+  assert.equal(wholeResult({ state: "unavailable", reason: "Claude refused." }), "Claude refused.");
+});
+
+test("the Why line gives every reason but the parentheses one", () => {
+  assert.equal(whyLine(["few or no parentheses, as in AI text", "limited word variety", "the wording is unusually predictable"]),
+    "limited word variety; the wording is unusually predictable");
+  assert.equal(whyLine(["unusual paren rate"]), "");
+  assert.equal(whyLine(undefined), "");
 });
