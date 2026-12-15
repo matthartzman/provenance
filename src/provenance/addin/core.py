@@ -73,6 +73,14 @@ def block_positions(order: list[int], blocks: dict[int, str], word_paragraphs: l
     return dict(zip(order, map_paragraphs([blocks[i] for i in order], word_paragraphs)))
 
 
+def locate_blocks(indexes: list[int], where: dict, blocks: dict) -> dict:
+    """Where a stretch of the document is in Word: its first block that Word has, by place, hash and an excerpt."""
+    for i in indexes:
+        if where.get(i) is not None:
+            return {"word_index": where[i], "hash": para_hash(blocks[i]), "excerpt": blocks[i][:100]}
+    return {"word_index": None, "hash": None, "excerpt": ""}
+
+
 MIN_DROP = 0.05  # a paragraph whose removal moves the passage less than this does not stand out
 
 
@@ -285,8 +293,11 @@ class Engine:
             "gates_passed": bool(getattr(self.cal, "gates_passed", False)),
             "ranges": ranges(self.cal, sensitivity) if hasattr(self.cal, "ratio_for") else {},
             "passages": [{k: v for k, v in p.items() if k != "texts"} for p in passages],
-            "tables": [{"id": f["id"], "score": f["probability"], "section": f["section"], "words": f["words"]} for f in table_flags],
+            "tables": [{"id": f["id"], "score": f["probability"], "section": f["section"], "words": f["words"],
+                        **locate_blocks(f["block_indexes"], where, blocks)} for f in table_flags],
             "unmatched": unmatched,
+            "short": [{"id": f"S-{n:03d}", "section": r["section"], "words": r["words"], **locate_blocks(r["blocks"], where, blocks)}
+                      for n, r in enumerate((r for r in report.windows if r.get("insufficient")), 1)],
             "words_scored": report.meta.get("words_scored"),
             "timings": {"analyzing": analyzing, "loading": 0.0},  # seconds; the panel shows each step's time
         }
