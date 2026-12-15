@@ -47,6 +47,7 @@
   <section class="view" id="view-list" aria-labelledby="h-list">
     <h2 id="h-list" tabindex="-1" class="sr-only">Findings</h2>
     <p id="scan-note" class="muted"></p>
+    <div id="types" aria-label="Kinds of check" hidden></div>
     <p id="welcome" class="muted">Scan this document to find passages that read like AI text. The scan runs on this PC.</p>
     <div id="filters" hidden>
       <div id="tabs" role="group" aria-label="Show">
@@ -54,7 +55,6 @@
         <button class="tab strong" data-group="strong" aria-pressed="false"><span class="dot" aria-hidden="true"></span>Strong <span class="count" id="count-strong"></span></button>
         <button class="tab mild" data-group="mild" aria-pressed="false"><span class="dot" aria-hidden="true"></span>Mild <span class="count" id="count-mild"></span></button>
         <button class="tab weak" data-group="weak" aria-pressed="false"><span class="dot" aria-hidden="true"></span>Weak <span class="count" id="count-weak"></span></button>
-        <button class="tab phrases" data-group="phrases" aria-pressed="false"><span class="dot" aria-hidden="true"></span>Phrases <span class="count" id="count-phrases"></span></button>
       </div>
       <label class="check" id="ready-label"><input type="checkbox" id="ready-only">Ready to replace (<span id="ready-count">0</span>)</label>
     </div>
@@ -79,7 +79,7 @@
 
   <section class="view" id="view-dashes" aria-labelledby="h-dashes" hidden>
     <button class="back" data-back>&lt; Back to list</button>
-    <h2 id="h-dashes" tabindex="-1">Fix em dashes</h2>
+    <h2 id="h-dashes" tabindex="-1">Change them all</h2>
     <div id="d-card"></div>
     <div class="msg" id="msg-dashes" aria-live="polite"></div>
   </section>

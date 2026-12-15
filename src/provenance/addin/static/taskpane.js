@@ -3,11 +3,11 @@
 import {
   CARD_TITLE, COPY, GROUP_TITLE, MAX_UPLOAD_BYTES, REWRITER_CARDS, alternativeLine, badgeFor, cardKey, colourFor, contextLabel,
   contextWaitText, decisionText, detailsRows, editedVersionOf, groupCounts, isDarkColour, joinSlices, meterModel, moveHash, nearestIndex,
-  navList, canStep, cursorAction, patchState, listFilter, nextMarkedParagraph, noRewriteText, opening, paraHash, passageNowIndexes, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
+  navList, canStep, cursorAction, patchState, pageOrder, passageStatus, nextMarkedParagraph, noRewriteText, opening, paraHash, passageNowIndexes, phraseLine, pinpointText, positionText, ratioLine, readyToReplace, replaceAllowed,
   replaceHints, replacedText, rescanText, rewriteLabel, rewriteProgress, rewriteEstimate, rewriterChip, scanEstimate, scanStep, scanSummary, sentenceSpan,
   say, shouldFollow, showingWhere, statusLine, TOO_SHORT, stepHint, stepIn, suggestButton, toBase64, underlined, uploadTooLarge, usageLine, visiblePassages,
   waitingProgress, wordDiff, wordText, finalSteps, liveSteps, stepTimesText,
-  createAllLabel, noComboText, saveProblem, errorText, passageLoading, paragraphNote, passageNote, replaceStep, wholeResult, whyLine, offerDetail, offerLine, passageAsk, passageWait, replaceSetLabel, resumeLabel, runLine, wholeAsk,
+  createAllLabel, noComboText, saveProblem, errorText, passageLoading, paragraphNote, passageNote, replaceStep, wholeResult, whyLine, TYPES, HINT_TYPES, typeCounts, typeCell, startHere, clearedHits, passageMarked, hasRhythmReason, paraBadge, offerDetail, offerLine, passageAsk, passageWait, replaceSetLabel, resumeLabel, runLine, wholeAsk,
 } from "./logic.mjs";
 
 const API = location.origin + "/api";
@@ -38,6 +38,10 @@ const S = {
   confirmAll: false,     // the author is reading what Create rewrites for all will do
   dismissed: new Set(),  // paragraph hashes whose underline the author dismissed for now
   filter: "all",
+  type: null,            // the kind of check on show: symbols, words, phrases, patterns, paragraphs, passages, rhythm, tables, short
+  typePicked: false,     // the author chose one; until then it follows "start here"
+  phraseGone: new Set(), // hints that went with a rewrite of their paragraph
+  bulk: "symbols",       // the hint kind the change-all preview is for
   readyOnly: false,
   view: "list",
   backFrom: "list",      // the view Settings returns to
@@ -118,7 +122,7 @@ function settleFocus(view) {
 
 function backToList() {
   showView("list", { focus: false });
-  renderList();
+  renderAll();
   window.scrollTo(0, S.listScroll);
   const item = S.lastOpened != null && document.querySelector(`#items [data-id="${CSS.escape(String(S.lastOpened))}"]`);
   (item || $("h-list")).focus({ preventScroll: true });
@@ -339,7 +343,7 @@ async function mark(hashes) {
       if (entry.para.key === false) continue;  // part of the passage, but not what drives its score
       if (entry.para.replaced) continue;       // already swapped for a suggestion
       if (passage.decision) continue;          // the author answered for this passage: kept or declared
-      if (!underlined(S.filter, passage.group)) continue;  // only the tab selected is underlined
+      if (!passageMarked(S.type, S.filter, passage)) continue;  // only the kind of check on show is underlined
       const p = await locate(ps.items, entry);
       if (!p) continue;  // its text changed in Word since the scan: no mark rather than a wrong one
       const result = p.insertAnnotations({
@@ -411,7 +415,7 @@ async function scan() {
     S.phrases = out.phrases || [];
     S.paragraphs = paragraphs;
     S.sendsText = !!out.rewrites_on_request;
-    for (const m of [S.byHash, S.sugg, S.dismissed, S.phraseDismissed, S.phraseDone, S.contextJobs, S.passageRw]) m.clear();
+    for (const m of [S.byHash, S.sugg, S.dismissed, S.phraseDismissed, S.phraseDone, S.phraseGone, S.contextJobs, S.passageRw]) m.clear();
     S.passageStates = {}; S.combining = false; S.all = null; S.confirmAll = false; S.rwHead = "";
     renderRun();
     S.states = {}; S.statesKey = ""; S.current = null; S.hint = null;
@@ -448,24 +452,42 @@ async function scan() {
 /** On the check page a short file is common: say so, rather than let it read as clear. */
 const tooShort = () => !!globalThis.PROVENANCE_PAGE && S.scan?.words_scored === 0;
 
+const hintKind = (hit) => (HINT_TYPES.includes(hit.kind) ? hit.kind : "phrases");
+const countsNow = () => typeCounts({ phrases: S.phrases, done: S.phraseDone, dismissed: S.phraseDismissed, gone: S.phraseGone,
+  passages: S.scan?.passages || [], states: S.states, passageStates: S.passageStates, dismissedParas: S.dismissed,
+  tables: S.scan?.tables || [], short: S.scan?.short || [] });
+const SCORED_TYPES = ["paragraphs", "passages", "rhythm"];
+const GROUPS = [["Quick hints: a click each", ["symbols", "words", "phrases", "patterns"]], ["Scored findings: rewrites work in the background", ["paragraphs", "passages", "rhythm"]], ["Notes", ["tables", "short"]]];
+
+/** The summary at the top: each kind of check, how much is left, and what is working; one is on show at a time. */
+function renderTypes(counts) {
+  const start = startHere(counts), edited = S.phraseDone.size > 0;
+  const cell = (id) => {
+    const c = typeCell(id, counts[id], { edited });
+    return `<button class="type ${c.state}" data-type="${id}" aria-pressed="${id === S.type}"><b>${esc(c.label)}</b><span class="main">${esc(c.main)}</span>${c.sub ? `<small>${esc(c.sub)}</small>` : ""}${id === start ? `<em class="start">start here</em>` : ""}</button>`;
+  };
+  $("types").hidden = false;
+  $("types").innerHTML = GROUPS.map(([title, ids]) => `<div class="group-label">${esc(title)}</div><div class="cells">${ids.map(cell).join("")}</div>`).join("");
+}
+
 function renderAll() {
   const out = S.scan;
   if (!out) return;
   const c = groupCounts(out.passages, out.tables);
+  const counts = countsNow();
+  if (!S.typePicked || !counts[S.type]) S.type = startHere(counts) || "passages";
   $("welcome").hidden = true;
-  $("filters").hidden = !out.passages.length && !S.phrases.length;   // nothing to filter: just "Nothing flagged"
-  S.filter = listFilter(S.filter, out.passages.length, S.phrases.length);
+  renderTypes(counts);
+  $("filters").hidden = !SCORED_TYPES.includes(S.type);
+  $("tabs").hidden = S.type !== "passages";
   $("count-all").textContent = out.passages.length;
   for (const g of ["strong", "mild", "weak"]) $(`count-${g}`).textContent = c[g];
-  $("count-phrases").textContent = S.phrases.length;
   for (const b of document.querySelectorAll("#tabs .tab")) b.setAttribute("aria-pressed", String(b.dataset.group === S.filter));
   const ready = out.passages.filter((p) => readyToReplace(p, S.states, S.dismissed, S.passageStates)).length;
   $("ready-count").textContent = ready;
-  $("ready-label").hidden = S.filter === "phrases";
   $("ready-only").checked = S.readyOnly;
   renderList();
   const notes = [];
-  if (c.tables) notes.push(`<p>${esc(COPY.tables(c.tables))}</p>`);
   const um = out.unmatched || [];
   if (um.length) notes.push(`<p>${um.length} paragraph${um.length === 1 ? "" : "s"} could not be underlined: ${um.length === 1 ? "its" : "their"} ${say("text differs in Word")}. `
     + um.slice(0, 3).map((u) => `"${esc(u.excerpt)}…"`).join("; ") + "</p>");
@@ -484,35 +506,87 @@ function phraseContext(hit) {
 const firstMarked = (p) => p.paragraphs.find((x) => x.key !== false && !x.replaced && !S.dismissed.has(x.hash))
   || p.paragraphs.find((x) => x.key !== false) || p.paragraphs[0];
 const groupName = (p) => (badgeFor(p, {}, new Set()).text === "Clear" ? "Clear" : GROUP_TITLE[p.group] || "Clear");
-const listOpts = () => ({ filter: S.filter === "phrases" ? "all" : S.filter, readyOnly: S.readyOnly });
+const listOpts = () => ({ filter: S.type === "passages" ? S.filter : "all", readyOnly: S.readyOnly });
 const listPassages = () => visiblePassages(S.scan?.passages || [], listOpts(), S.states, S.dismissed, S.passageStates);
 // Next and "n of N" keep the passage on screen in the order even when the filter no longer lists it
 const navPassages = () => navList(S.scan?.passages || [], listOpts(), S.states, S.dismissed, S.byHash.get(S.current)?.passage.id, S.passageStates);
-const hintGone = () => new Set([...S.phraseDismissed].filter((k) => !S.phraseDone.has(k)));
+const hintGone = () => new Set([...[...S.phraseDismissed].filter((k) => !S.phraseDone.has(k)), ...S.phraseGone]);
+
+function hintListHtml(kind) {
+  const gone = hintGone();
+  const mine = S.phrases.map((hit, k) => [hit, k]).filter(([hit, k]) => hintKind(hit) === kind && !gone.has(k));
+  const bulk = bulkKeys(kind).length;
+  const items = mine.map(([hit, k]) => `<button class="item phrases${S.phraseDone.has(k) ? " done" : ""}" data-phrase="${k}" data-id="h${k}">
+      <span class="meta">${S.phraseDone.has(k) ? "Changed · " : ""}${esc(phraseLine(hit))}</span><span class="excerpt">${phraseContext(hit)}</span></button>`).join("");
+  const found = S.phrases.filter((hit) => hintKind(hit) === kind).length;
+  const none = S.scan.phrases_ready === false ? esc(COPY.phrasesNotReady) : found ? "All of these are dealt with." : "None of this kind found.";
+  return (bulk ? `<button id="fix-all" data-kind="${kind}">${esc(bulkLabel(kind, bulk))}</button>` : "") + (items || `<p class="muted">${none}</p>`);
+}
+
+function paragraphListHtml() {
+  const rows = [];
+  for (const p of pageOrder(S.scan.passages)) {
+    if (!["strong", "mild", "weak"].includes(p.first_group) && !["strong", "mild", "weak"].includes(p.group)) continue;
+    if (passageStatus(p, S.dismissed) !== "left") continue;
+    const keyed = p.paragraphs.filter((x) => x.key !== false);
+    keyed.forEach((x) => {
+      if (x.replaced || S.dismissed.has(x.hash)) return;
+      const b = paraBadge(S.states[x.hash], S.sendsText);
+      if (S.readyOnly && b.kind !== "ready") return;
+      rows.push(`<button class="item ${esc(p.group)}" data-id="${esc(p.id)}:${esc(x.hash)}" data-hash="${esc(x.hash)}" data-how="para">
+        <span class="meta"><span class="dot ${esc(p.group)}" aria-hidden="true"></span>Paragraph ${keyed.indexOf(x) + 1} of ${keyed.length}${p.section ? " · " + esc(p.section) : ""}</span>
+        <span class="excerpt">"${esc(opening(x.text, 140))}"</span>${b.text ? `<span class="badge ${esc(b.kind)}">${esc(b.text)}</span>` : ""}</button>`);
+    });
+  }
+  return rows.join("") || `<p class="muted">${S.readyOnly ? "No rewrites are ready yet." : "No paragraphs left to deal with."}</p>`;
+}
+
+function passageListHtml(type) {
+  const list = listPassages().filter((p) => type !== "rhythm" || hasRhythmReason(p));
+  return list.map((p) => {
+    const first = firstMarked(p);
+    const b = badgeFor(p, S.states, S.dismissed, S.sendsText, S.passageStates);
+    const name = groupName(p);
+    const cls = name === "Clear" ? "clear" : p.group;
+    return `<button class="item ${esc(cls)}" data-id="${esc(p.id)}" data-hash="${esc(first?.hash || "")}" data-how="passage">
+      <span class="meta"><span class="dot ${esc(cls)}" aria-hidden="true"></span>${esc(name)}${p.section ? " · " + esc(p.section) : ""}</span>
+      <span class="excerpt">${first ? `"${esc(opening(first.text, 140))}"` : say("(could not be found in Word)")}</span>
+      ${b.text ? `<span class="badge ${esc(b.kind)}">${esc(b.text)}</span>` : ""}</button>`;
+  }).join("") || `<p class="muted">${!S.scan.passages.length ? (tooShort() ? TOO_SHORT : "Nothing flagged.") : S.readyOnly ? "No rewrites are ready yet in this group." : "Nothing in this group."}</p>`;
+}
+
+function noteListHtml(type) {
+  const rows = type === "tables" ? S.scan.tables || [] : S.scan.short || [];
+  const row = (r, i) => {
+    const body = `<span class="meta">${type === "tables" ? "Table" : "Short stretch"}${r.section ? " · " + esc(r.section) : ""} · ${esc(r.words)} words</span>
+      <span class="excerpt">${r.word_index == null ? say("(could not be found in Word)") : `"${esc(opening(r.excerpt || "", 140))}"`}</span>`;
+    return r.word_index == null ? `<div class="item note">${body}</div>` : `<button class="item note" data-note="${type}" data-i="${i}" data-id="n-${type}-${i}">${body}</button>`;
+  };
+  const intro = type === "tables" ? COPY.tables(rows.length) : "These stretches were too short to score, so they are not flagged either way. Click one to see it in the document.";
+  return rows.length ? `<p class="muted">${esc(intro)}</p>${rows.map(row).join("")}` : `<p class="muted">None found.</p>`;
+}
+
+/** Select a table passage or a short stretch in the document. */
+async function selectNote(type, i) {
+  const r = (type === "tables" ? S.scan.tables : S.scan.short)?.[i];
+  if (!r || r.word_index == null) return;
+  clearMessage("list");
+  await selectInWord(async (ctx) => {
+    const ps = ctx.document.body.paragraphs;
+    ps.load("items/text");
+    await ctx.sync();
+    const at = nearestIndex(await Promise.all(ps.items.map((p) => paraHash(p.text))), r.hash, r.word_index);
+    return at < 0 ? null : ps.items[at].getRange("Whole");
+  });
+  viewMessage("list", say("Selected in the document."), "muted");
+}
 
 function renderList() {
   if (!S.scan) return;
   const focused = document.activeElement?.closest?.("#items [data-id]")?.dataset.id;
-  if (S.filter === "phrases") {
-    const dashes = dashKeys().length;
-    const gone = hintGone();
-    const items = S.phrases.map((hit, k) => (gone.has(k) ? "" : `<button class="item phrases${S.phraseDone.has(k) ? " done" : ""}" data-phrase="${k}" data-id="h${k}">
-      <span class="meta">${S.phraseDone.has(k) ? "Changed · " : ""}${esc(phraseLine(hit))}</span><span class="excerpt">${phraseContext(hit)}</span></button>`)).join("");
-    $("items").innerHTML = (dashes ? `<button id="fix-dashes">Fix all ${dashes} em dash${dashes === 1 ? "" : "es"}…</button>` : "")
-      + (items || `<p class="muted">${S.scan.phrases_ready === false ? esc(COPY.phrasesNotReady) : "No stock AI phrasing found."}</p>`);
-  } else {
-    const list = listPassages();
-    $("items").innerHTML = list.map((p) => {
-      const first = firstMarked(p);
-      const b = badgeFor(p, S.states, S.dismissed, S.sendsText, S.passageStates);
-      const name = groupName(p);
-      const cls = name === "Clear" ? "clear" : p.group;
-      return `<button class="item ${esc(cls)}" data-id="${esc(p.id)}" data-hash="${esc(first?.hash || "")}">
-        <span class="meta"><span class="dot ${esc(cls)}" aria-hidden="true"></span>${esc(name)}${p.section ? " · " + esc(p.section) : ""}</span>
-        <span class="excerpt">${first ? `"${esc(opening(first.text, 140))}"` : say("(could not be found in Word)")}</span>
-        ${b.text ? `<span class="badge ${esc(b.kind)}">${esc(b.text)}</span>` : ""}</button>`;
-    }).join("") || `<p class="muted">${!S.scan.passages.length ? (tooShort() ? TOO_SHORT : "Nothing flagged.") : S.readyOnly ? "No rewrites are ready yet in this group." : "Nothing in this group."}</p>`;
-  }
+  const t = S.type;
+  $("items").innerHTML = HINT_TYPES.includes(t) ? hintListHtml(t) : t === "paragraphs" ? paragraphListHtml()
+    : t === "passages" || t === "rhythm" ? passageListHtml(t) : noteListHtml(t);
   if (focused) document.querySelector(`#items [data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });  // polling redraws keep focus
 }
 
@@ -546,10 +620,11 @@ async function goNext() {
 
 // ------------------------------------------------------------------ passage view
 
-async function openPassage(hash, { select = false } = {}) {
+async function openPassage(hash, { select = false, how = null } = {}) {
   const entry = S.byHash.get(hash);
   if (!entry) return;
   if (S.lastOpened !== entry.passage.id) S.how = "para";  // another passage starts on its paragraph
+  if (how) S.how = how;
   S.current = hash;
   S.hint = null;
   S.lastOpened = entry.passage.id;
@@ -1000,6 +1075,7 @@ async function replace(hash, index, btn) {
   await removeMarks(entry.passage.paragraphs.map((x) => x.hash));
   entry.para.replaced = true;
   entry.passage.progress = res.progress;
+  await goneWithRewrite(hash, entry.para.text, res.text);
   S.byHash.delete(hash);
   entry.para.hash = res.new_hash;
   entry.para.text = res.text;
@@ -1100,6 +1176,7 @@ async function replaceSet(source, btn) {
   done();
   await removeMarks(passage.paragraphs.map((x) => x.hash));
   for (const x of passage.paragraphs) { S.byHash.delete(x.hash); S.sugg.delete(x.hash); x.word_index = at[x.pos]; }
+  for (const [i, c] of offer.paragraphs.entries()) await goneWithRewrite(c.hash, passage.paragraphs.find((q) => q.pos === c.pos).text, res.paragraphs[i].text);
   offer.paragraphs.forEach((c, i) => {
     const x = passage.paragraphs.find((q) => q.pos === c.pos);
     Object.assign(x, { hash: res.paragraphs[i].new_hash, text: res.paragraphs[i].text, replaced: true });
@@ -1266,7 +1343,7 @@ async function phraseRange(ctx, hit) {
 }
 
 async function markPhrases() {
-  if (!S.annotations || !S.phrases.length || !underlined(S.filter, "phrases")) return;
+  if (!S.annotations || !S.phrases.length || !HINT_TYPES.includes(S.type)) return;  // only the kind on show
   await Word.run(async (ctx) => {
     const ps = ctx.document.body.paragraphs;
     ps.load("items/text");
@@ -1274,7 +1351,7 @@ async function markPhrases() {
     const hashes = await Promise.all(ps.items.map((p) => paraHash(p.text)));
     const byPara = new Map();
     S.phrases.forEach((hit, k) => {
-      if (S.phraseDismissed.has(k)) return;
+      if (S.phraseDismissed.has(k) || hintKind(hit) !== S.type) return;
       const i = nearestIndex(hashes, hit.hash, hit.word_index);
       if (i < 0) return;  // edited since the scan: no mark rather than a wrong one
       if (!byPara.has(i)) byPara.set(i, []);
@@ -1440,7 +1517,7 @@ async function useAlternative(k, i, btn) {
     done();
     renderHint();
     renderNav();
-    renderList();
+    renderAll();
     viewMessage("phrase", `✓ Changed to "${alt.text.trim() || alt.text}" ${say("(selected in the document)")}.`, "muted", nextHintButton(k));
     settleFocus("phrase");
     refreshStates().catch(() => {});  // the paragraph's passage changed: its rewrites are graded again
@@ -1452,7 +1529,7 @@ async function useAlternative(k, i, btn) {
 
 async function removeHint(k) {
   await dropPhraseMarks([k]);
-  renderList();
+  renderAll();
   renderNav();
   $("h-card").innerHTML = `<p class="muted">Mark removed.</p>`;
   viewMessage("phrase", "", "muted", nextHintButton(k));
@@ -1554,11 +1631,25 @@ async function useInContext(k, job, i, btn) {
   }
 }
 
-// ------------------------------------------------------------------ em-dash preview
-
-function dashKeys() {
-  return S.phrases.map((_, k) => k).filter((k) => S.phrases[k].phrase === "em_dash" && !S.phraseDismissed.has(k) && S.phrases[k].alternatives?.length);
+/** Hints in a paragraph a rewrite just replaced, whose words are not in the rewrite, went with it. */
+async function goneWithRewrite(oldHash, oldText, newText) {
+  const ks = clearedHits(S.phrases, oldHash, oldText, newText, S.phraseDone);
+  if (!ks.length) return;
+  await dropPhraseMarks(ks);
+  for (const k of ks) S.phraseGone.add(k);
 }
+
+// ------------------------------------------------------------------ change all (the em dash preview, for any hint kind)
+
+const KIND_NAMES = { symbols: "symbols and formatting marks", words: "words", phrases: "phrases", patterns: "patterns" };
+
+function bulkKeys(kind) {
+  return S.phrases.map((_, k) => k).filter((k) => hintKind(S.phrases[k]) === kind && !S.phraseDismissed.has(k) && !S.phraseDone.has(k)
+    && !S.phraseGone.has(k) && S.phrases[k].alternatives?.length);
+}
+
+const allDashes = (ks) => ks.length > 0 && ks.every((k) => S.phrases[k].phrase === "em_dash");
+const bulkLabel = (kind, n) => (allDashes(bulkKeys(kind)) ? `Fix all ${n} em dash${n === 1 ? "" : "es"}…` : `Change all ${n} ${KIND_NAMES[kind]}…`);
 
 function dashPreview(k) {
   const hit = S.phrases[k], alt = hit.alternatives[0];
@@ -1568,18 +1659,20 @@ function dashPreview(k) {
     + `${esc(text.slice(hit.start + hit.length, b))}${b < text.length ? "…" : ""}`;
 }
 
-function openDashes() {
-  const ks = dashKeys();
+function openBulk(kind) {
+  S.bulk = kind;
+  const ks = bulkKeys(kind);
   clearMessage("dashes");
   showView("dashes");
-  $("d-card").innerHTML = `<p>${esc(COPY.dashSummary(ks.length))}</p>
+  $("h-dashes").textContent = allDashes(ks) ? "Fix em dashes" : `Change ${KIND_NAMES[kind]}`;
+  $("d-card").innerHTML = `<p>${esc(allDashes(ks) ? COPY.dashSummary(ks.length) : COPY.bulkSummary(ks.length))}</p>
     <details><summary>Show the ${ks.length} change${ks.length === 1 ? "" : "s"}</summary>
       ${ks.map((k) => `<p><button class="link" data-goto-phrase="${k}" title="${say("Show it in Word")}">${dashPreview(k)}</button></p>`).join("")}</details>
     <div class="actions"><button class="primary" id="dashes-go">Change all ${ks.length}</button><button data-back>Cancel</button></div>`;
 }
 
 async function fixAllDashes(btn) {
-  const ks = dashKeys();
+  const ks = bulkKeys(S.bulk);
   const done = busy("dashes", btn, `Changing ${ks.length}…`);
   let changed = 0;
   const missed = [];
@@ -1940,10 +2033,12 @@ function wire() {
   $("view-list").onclick = (ev) => {
     const t = ev.target.closest("button");
     if (!t) return;
-    if (t.id === "fix-dashes") return openDashes();
+    if (t.dataset.type) { S.type = t.dataset.type; S.typePicked = true; S.filter = "all"; renderAll(); return remark(); }
+    if (t.dataset.note) return selectNote(t.dataset.note, Number(t.dataset.i));
+    if (t.id === "fix-all") return openBulk(t.dataset.kind);
     if (t.id === "clear-marks") return clearAllMarks("list");
     if (t.dataset.phrase !== undefined) return openHint(Number(t.dataset.phrase), { select: true });
-    if (t.dataset.hash) return openPassage(t.dataset.hash, { select: true });
+    if (t.dataset.hash) return openPassage(t.dataset.hash, { select: true, how: t.dataset.how });
   };
   $("view-passage").onclick = onPassageClick;
   $("view-phrase").onclick = onPhraseClick;

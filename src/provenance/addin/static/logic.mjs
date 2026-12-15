@@ -747,6 +747,7 @@ export const COPY = {
   tables: (n) => `${n} passage${n === 1 ? " in tables was not checked closely and is" : "s in tables were not checked closely and are"} not underlined.`,
   paragraphsMoved: "Paragraphs were added or removed in this passage. Scan the whole document again.",
   dashSummary: (n) => (n === 1 ? "1 change, to the punctuation its sentence needs." : `${n} changes, each to the punctuation its sentence needs.`),
+  bulkSummary: (n) => (n === 1 ? "1 change, to the first option listed for it." : `${n} changes, each to the first option listed for it.`),
   dashDone: (changed, missed) => `Changed ${changed}.${missed ? ` ${missed} could not be found (their paragraphs changed); Rescan.` : ""} Use Undo in Word to reverse.`,
 };
 
@@ -831,4 +832,127 @@ export function replaceStep(step, seconds) {
  * nothing about this passage ("paren rate" is how older calibrations worded it). */
 export function whyLine(reasons) {
   return (reasons || []).filter((r) => !/parenthes|paren rate/.test(r)).join("; ");
+}
+
+// ------------------------------------------------------------------ the nine kinds of check, one at a time
+
+/** In the order they are worked through: the four hints (quick, a click each), then the scored findings, then notes. */
+export const TYPES = [
+  ["symbols", "Symbols and formatting"], ["words", "Words"], ["phrases", "Phrases"], ["patterns", "Patterns"],
+  ["paragraphs", "Paragraphs"], ["passages", "Passages"], ["rhythm", "Rhythm and variety"], ["tables", "Tables"], ["short", "Too short to judge"],
+];
+export const HINT_TYPES = ["symbols", "words", "phrases", "patterns"];
+const FIRST_SIX = ["symbols", "words", "phrases", "patterns", "paragraphs", "passages"];
+const RHYTHM = /variety|rhythm|uniform|predictab|varied|sentence/i;
+const FLAGGED = ["strong", "mild", "weak"];
+
+const blank = () => ({ found: 0, fixed: 0, kept: 0, gone: 0, left: 0, working: 0, ready: 0 });
+const isBusy = (s) => s && (s.state === "pending" || s.state === "running");
+
+/** A passage as the author has dealt with it: kept or declared, cleared (by rewriting or editing), or still open. */
+export function passageStatus(p, dismissedParas = new Set()) {
+  if (p.decision) return "kept";
+  if (p.group === "cleared" || ((p.first_group === "strong" || p.first_group === "mild") && p.group === "weak")) return "fixed";
+  const keyed = p.paragraphs.filter((x) => x.key !== false);
+  const marked = keyed.length ? keyed : p.paragraphs;
+  if (marked.length && marked.every((x) => dismissedParas.has(x.hash))) return "kept";
+  return "left";
+}
+
+/** For each kind of check: how many there were, and what became of them. ``phrases`` is the list of hints, tagged by kind. */
+export function typeCounts({ phrases, done, dismissed, gone, passages, states, passageStates, dismissedParas, tables, short }) {
+  const c = Object.fromEntries(TYPES.map(([id]) => [id, blank()]));
+  phrases.forEach((hit, k) => {
+    const t = c[HINT_TYPES.includes(hit.kind) ? hit.kind : "phrases"];
+    t.found += 1;
+    if (done.has(k)) t.fixed += 1;
+    else if (gone.has(k)) t.gone += 1;
+    else if (dismissed.has(k)) t.kept += 1;
+    else t.left += 1;
+  });
+  for (const p of passages) {
+    if (!FLAGGED.includes(p.first_group) && !FLAGGED.includes(p.group)) continue;
+    const status = passageStatus(p, dismissedParas);
+    const rows = [c.passages, ...(hasRhythmReason(p) ? [c.rhythm] : [])];
+    const keyed = p.paragraphs.filter((x) => x.key !== false);
+    let busy = false, ready = false;
+    for (const x of keyed) {
+      const t = c.paragraphs;
+      t.found += 1;
+      if (x.replaced) t.fixed += 1;
+      else if (p.decision || dismissedParas.has(x.hash)) t.kept += 1;
+      else if (p.group === "cleared") t.gone += 1;
+      else {
+        t.left += 1;
+        const s = states[x.hash];
+        if (isBusy(s)) { t.working += 1; busy = true; }
+        if (s && s.state === "ready" && s.count > 0) { t.ready += 1; ready = true; }
+      }
+    }
+    for (const t of rows) {
+      t.found += 1;
+      if (status === "left") {
+        t.left += 1;
+        if (busy) t.working += 1;
+        if (ready || passageStates[p.id] === "ready") t.ready += 1;
+      } else t[status] += 1;
+    }
+  }
+  c.tables.found = c.tables.left = tables.length;
+  c.short.found = c.short.left = short.length;
+  return c;
+}
+
+/** The words on one cell of the summary. */
+export function typeCell(id, c, { edited = false } = {}) {
+  const label = TYPES.find(([t]) => t === id)[1];
+  if (id === "tables") return { label, main: c.found ? `${c.found} not checked closely` : "none found", sub: c.found ? "not underlined" : "", state: c.found ? "open" : "none" };
+  if (id === "short") return { label, main: c.found ? `${c.found} too short to judge` : "none found", sub: c.found ? "not scored" : "", state: c.found ? "open" : "none" };
+  const bits = [];
+  if (c.found) bits.push(`${c.found} found`);
+  if (c.fixed) bits.push(`${c.fixed} fixed`);
+  if (c.kept) bits.push(`${c.kept} kept`);
+  if (c.gone) bits.push(`${c.gone} cleared by a rewrite`);
+  if (c.working) bits.push(`${c.working} writing`);
+  if (c.ready) bits.push(`${c.ready} ready`);
+  if (edited && c.ready) bits.push("may refresh after your edits");
+  if (!c.found) return { label, main: "none found", sub: "", state: "none" };
+  return { label, main: c.left ? `${c.left} left` : "✓ all dealt with", sub: bits.join(" · "), state: c.left ? "open" : "done" };
+}
+
+/** The first of the six checks that still has something left: where to begin. */
+export function startHere(counts) {
+  return FIRST_SIX.find((id) => counts[id]?.left > 0) || null;
+}
+
+/** Hints in a paragraph a rewrite replaced whose words are no longer in it: they went with the rewrite. */
+export function clearedHits(phrases, oldHash, oldText, newText, done) {
+  const now = newText.toLowerCase();
+  const out = [];
+  phrases.forEach((hit, k) => {
+    if (hit.hash !== oldHash || done.has(k)) return;
+    const matched = oldText.slice(hit.start, hit.start + hit.length).trim().toLowerCase();
+    if (matched && !now.includes(matched)) out.push(k);
+  });
+  return out;
+}
+
+export const hasRhythmReason = (p) => (p.reasons || []).some((r) => RHYTHM.test(r));
+
+/** Whether a passage's paragraphs are underlined in Word while ``type`` is the kind of check on show. */
+export function passageMarked(type, filter, p) {
+  if (type === "paragraphs") return true;
+  if (type === "passages") return underlined(filter, p.group);
+  return type === "rhythm" && hasRhythmReason(p);
+}
+
+/** The small badge on a paragraph in the Paragraphs list. */
+export function paraBadge(s, sendsText) {
+  if (!s) return { text: "", kind: "" };
+  if (s.state === "ready") return s.count ? { text: `${s.count} rewrite${s.count === 1 ? "" : "s"} ready`, kind: "ready" } : { text: "No rewrite: see why", kind: "none" };
+  if (s.state === "running") return { text: "Writing…", kind: "busy" };
+  if (s.state === "pending") return { text: `In queue (#${(s.ahead || 0) + 1})`, kind: "queue" };
+  if (s.state === "on_request") return { text: sendsText ? "Ask Claude" : "Ask for rewrites", kind: "ask" };
+  if (s.state === "unavailable") return { text: "Rewriter unavailable", kind: "none" };
+  return { text: "", kind: "" };
 }
