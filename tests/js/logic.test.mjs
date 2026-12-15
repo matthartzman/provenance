@@ -5,7 +5,7 @@ import {
   colourFor, groupCounts, joinSlices, normalise, paraHash, replaceAllowed, rewriteLabel, replacedText, meterPosition, meterModel, ratioLine, detailsRows, METER,
   readyToReplace, badgeFor, wordDiff, opening, showingWhere, rewriterChip, REWRITER_CARDS, COPY, isDarkColour, editedVersionOf, statusLine, toBase64, wordText,
   passageNowIndexes, rescanText, replaceHints, offerLine, offerDetail, replaceSetLabel, passageAsk, wholeAsk, noComboText, passageWait,
-  createAllLabel, resumeLabel, runLine, saveProblem, errorText, passageLoading, paragraphNote, passageNote, replaceStep, wholeResult, whyLine,
+  createAllLabel, resumeLabel, runLine, saveProblem, errorText, passageLoading, paragraphNote, passageNote, replaceStep, wholeResult, whyLine, typeCounts, typeCell, startHere, clearedHits, passageMarked, hasRhythmReason, paraBadge,
 } from "../../src/provenance/addin/static/logic.mjs";
 
 test("normalise and hash match the Python side", async () => {
@@ -805,4 +805,86 @@ test("the Why line gives every reason but the parentheses one", () => {
     "limited word variety; the wording is unusually predictable");
   assert.equal(whyLine(["unusual paren rate"]), "");
   assert.equal(whyLine(undefined), "");
+});
+
+// ------------------------------------------------------------------ the nine kinds of check
+
+const PS = (group, first, paras, extra = {}) => ({ id: "x", group, first_group: first, reasons: [], paragraphs: paras, ...extra });
+const para = (hash, extra = {}) => ({ hash, key: true, ...extra });
+
+test("hints are counted by kind: found, fixed, kept, and gone with a rewrite", () => {
+  const phrases = [{ kind: "symbols" }, { kind: "symbols" }, { kind: "symbols" }, { kind: "symbols" }, { kind: "words" }, {}];
+  const c = typeCounts({ phrases, done: new Set([0]), dismissed: new Set([1]), gone: new Set([2]), passages: [], states: {}, passageStates: {},
+    dismissedParas: new Set(), tables: [], short: [] });
+  assert.deepEqual(c.symbols, { found: 4, fixed: 1, kept: 1, gone: 1, left: 1, working: 0, ready: 0 });
+  assert.equal(c.words.left, 1);
+  assert.equal(c.phrases.left, 1);  // a hint with no kind from an older service counts as a phrase
+});
+
+test("paragraphs and passages are counted from the scan, the answers and the author's choices", () => {
+  const passages = [
+    PS("strong", "strong", [para("a"), para("b", { replaced: true }), para("c"), para("d", { key: false })]),
+    PS("cleared", "mild", [para("e")]),
+    PS("mild", "mild", [para("f")], { decision: "kept" }),
+  ];
+  const c = typeCounts({ phrases: [], done: new Set(), dismissed: new Set(), gone: new Set(), passages,
+    states: { a: { state: "running" }, c: { state: "ready", count: 2 } }, passageStates: {}, dismissedParas: new Set(["c"]), tables: [], short: [] });
+  assert.deepEqual(c.paragraphs, { found: 5, fixed: 1, kept: 2, gone: 1, left: 1, working: 1, ready: 0 });
+  assert.deepEqual(c.passages, { found: 3, fixed: 1, kept: 1, gone: 0, left: 1, working: 1, ready: 0 });
+});
+
+test("rhythm counts the passages that carry a rhythm or variety reason; tables and short windows are only counted", () => {
+  const passages = [PS("strong", "strong", [para("a")], { reasons: ["limited word variety"] }), PS("mild", "mild", [para("b")], { reasons: ["stock phrasing"] })];
+  const c = typeCounts({ phrases: [], done: new Set(), dismissed: new Set(), gone: new Set(), passages, states: {}, passageStates: {},
+    dismissedParas: new Set(), tables: [{}, {}], short: [{}] });
+  assert.equal(c.rhythm.found, 1);
+  assert.deepEqual([c.tables.found, c.tables.left, c.short.found], [2, 2, 1]);
+});
+
+test("a cell says what is left, what was done, and what is working", () => {
+  assert.deepEqual(typeCell("words", { found: 4, fixed: 1, kept: 1, gone: 0, left: 2, working: 0, ready: 0 }),
+    { label: "Words", main: "2 left", sub: "4 found · 1 fixed · 1 kept", state: "open" });
+  assert.equal(typeCell("words", { found: 4, fixed: 3, kept: 1, gone: 0, left: 0, working: 0, ready: 0 }).main, "✓ all dealt with");
+  assert.equal(typeCell("words", { found: 0, fixed: 0, kept: 0, gone: 0, left: 0, working: 0, ready: 0 }).main, "none found");
+  const p = typeCell("paragraphs", { found: 8, fixed: 0, kept: 0, gone: 0, left: 8, working: 3, ready: 2 }, { edited: true });
+  assert.equal(p.sub, "8 found · 3 writing · 2 ready · may refresh after your edits");
+  assert.equal(typeCell("symbols", { found: 3, fixed: 0, kept: 0, gone: 1, left: 2, working: 0, ready: 0 }).sub, "3 found · 1 cleared by a rewrite");
+  assert.equal(typeCell("tables", { found: 2, left: 2 }).main, "2 not checked closely");
+  assert.equal(typeCell("symbols", { found: 4, fixed: 0, kept: 0, gone: 0, left: 4, working: 0, ready: 0 }).label, "Symbols and formatting");
+});
+
+test("start here is the first of the six checks, easiest first, that still has something left", () => {
+  const none = { found: 0, left: 0 };
+  assert.equal(startHere({ symbols: none, words: { found: 2, left: 0 }, phrases: { found: 3, left: 2 }, patterns: none, paragraphs: { found: 5, left: 5 }, passages: none }), "phrases");
+  assert.equal(startHere({ symbols: none, words: none, phrases: none, patterns: none, paragraphs: none, passages: none }), null);
+});
+
+test("hints inside a paragraph a rewrite replaced are gone when the rewrite no longer has the words", () => {
+  const oldText = "The robust plan. It is \u2014 fine";
+  const phrases = [
+    { hash: "h1", start: 4, length: 6 },    // robust: not in the rewrite
+    { hash: "h1", start: 22, length: 3 },   // " \u2014 ": not in the rewrite
+    { hash: "h2", start: 0, length: 3 },    // another paragraph
+    { hash: "h1", start: 0, length: 3 },    // "The": still in the rewrite
+    { hash: "h1", start: 4, length: 6 },    // already changed by the author
+  ];
+  assert.deepEqual(clearedHits(phrases, "h1", oldText, "The plan holds, it is fine", new Set([4])), [0, 1]);
+});
+
+test("only the selected kind of check is underlined in the document", () => {
+  const rhythm = PS("strong", "strong", [], { reasons: ["limited word variety"] }), plain = PS("mild", "mild", []);
+  assert.deepEqual([passageMarked("paragraphs", "all", plain), passageMarked("paragraphs", "strong", plain)], [true, true]);
+  assert.deepEqual([passageMarked("passages", "strong", rhythm), passageMarked("passages", "strong", plain)], [true, false]);
+  assert.deepEqual([passageMarked("rhythm", "all", rhythm), passageMarked("rhythm", "all", plain)], [true, false]);
+  assert.deepEqual(["symbols", "words", "tables", "short"].map((t) => passageMarked(t, "all", rhythm)), [false, false, false, false]);
+  assert.equal(hasRhythmReason(rhythm), true);
+});
+
+test("a paragraph in the list wears the state of its rewrites", () => {
+  assert.deepEqual(paraBadge({ state: "ready", count: 2 }, false), { text: "2 rewrites ready", kind: "ready" });
+  assert.deepEqual(paraBadge({ state: "ready", count: 0 }, false), { text: "No rewrite: see why", kind: "none" });
+  assert.deepEqual(paraBadge({ state: "running" }, false), { text: "Writing…", kind: "busy" });
+  assert.deepEqual(paraBadge({ state: "pending", ahead: 2 }, false), { text: "In queue (#3)", kind: "queue" });
+  assert.deepEqual(paraBadge({ state: "on_request" }, true), { text: "Ask Claude", kind: "ask" });
+  assert.deepEqual(paraBadge(undefined, false), { text: "", kind: "" });
 });
