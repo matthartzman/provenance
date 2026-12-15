@@ -2,7 +2,7 @@
 
 import pytest
 
-from provenance.addin.core import Engine, group_for, map_paragraphs, ranges
+from provenance.addin.core import Engine, group_for, map_paragraphs, para_hash, ranges
 from provenance.docx_io import load
 from provenance.signals.lexicon import load_lexicon
 from test_remediate import FakeScorer, StubModel
@@ -214,3 +214,20 @@ def test_a_scan_says_how_long_the_analyzing_took(book_docx, tmp_path):
     eng.set_scan_phase("finishing")  # each phase is timed from its own start
     now[0] += 40
     assert eng.scan_progress()["phase_elapsed"] == 40
+
+
+def test_a_scan_lists_the_windows_too_short_to_judge_and_the_tables_with_where_they_are(book_docx, tmp_path):
+    eng = _engine(Cal(p=0.5), tmp_path)
+    word = [b.text for b in load(book_docx).blocks if b.part == "body"]
+    out = eng.scan(book_docx.read_bytes(), word, "balanced")
+    assert "short" in out and "tables" in out
+    assert all({"id", "section", "words", "word_index", "hash", "excerpt"} <= set(u) for u in out["short"] + out["tables"])
+
+
+def test_a_note_is_placed_at_its_first_paragraph_that_word_has():
+    from provenance.addin.core import locate_blocks
+
+    blocks = {4: "Alpha beta.", 5: "Gamma.", 6: "Delta."}
+    assert locate_blocks([5, 6], {4: 10, 5: None, 6: 12}, blocks) == {"word_index": 12, "hash": para_hash("Delta."), "excerpt": "Delta."}
+    assert locate_blocks([5], {5: None}, blocks) == {"word_index": None, "hash": None, "excerpt": ""}
+    assert locate_blocks([], {}, blocks)["word_index"] is None

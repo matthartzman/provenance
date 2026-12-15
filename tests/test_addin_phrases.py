@@ -52,3 +52,13 @@ def test_an_em_dash_mark_takes_the_spaces_around_it():
     text = "One — two—three."
     hits = find_phrases(text, pats, table)
     assert [text[h["start"]: h["start"] + h["length"]] for h in hits] == [" — ", "—"]
+
+
+def test_each_hint_says_which_kind_of_check_it_belongs_to():
+    from provenance.addin.phrases import hint_kind
+
+    assert [hint_kind(k) for k in ("em_dash", "markdown_emphasis", "colon_lead_in", "template_placeholder")] == ["symbols"] * 4
+    assert [hint_kind(k) for k in ("contrast_frame", "triplet_series", "while_opening", "three_adjectives")] == ["patterns"] * 4
+    assert [hint_kind(k) for k in ("delve", "robust", "ever-evolving")] == ["words"] * 3
+    assert [hint_kind(k) for k in ("it is important to note", "paradigm shift")] == ["phrases"] * 2
+    assert all(h["kind"] == "words" for h in find_phrases("We delve.", PATTERNS, {"delve": {"ratio": 5.0, "own_hits": 0, "ai_hits": 9, "label": "delve"}}))

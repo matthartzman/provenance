@@ -42,6 +42,19 @@ STRUCTURE_LABELS = {
 }
 
 
+SYMBOL_KEYS = {"em_dash", "colon_lead_in", "markdown_emphasis", "numbered_item", "bullet_item", "template_placeholder"}
+
+
+def hint_kind(key: str) -> str:
+    """Which of the four hint checks a marked phrase belongs to: a symbol or formatting mark, a sentence pattern, a
+    single word, or a longer phrase."""
+    if key in SYMBOL_KEYS:
+        return "symbols"
+    if key in STRUCTURE_LABELS:
+        return "patterns"
+    return "phrases" if any(c.isspace() for c in key) else "words"
+
+
 def phrase_patterns(path: Optional[Path] = None) -> dict[str, tuple[str, re.Pattern]]:
     """Every lexicon phrase and structure on its own: key -> (plain label, pattern)."""
     raw = yaml.safe_load(Path(path or default_lexicon_path()).read_text(encoding="utf-8")) or {}
@@ -93,7 +106,7 @@ def find_phrases(text: str, patterns: dict, table: dict) -> list[dict]:
         if start < end:
             continue
         info = table[key]
-        out.append({"start": start, "length": -neg_len, "phrase": key, "label": info["label"], "ratio": info["ratio"],
+        out.append({"start": start, "length": -neg_len, "phrase": key, "kind": hint_kind(key), "label": info["label"], "ratio": info["ratio"],
                     "own_hits": info["own_hits"], "ai_hits": info["ai_hits"]})
         end = start - neg_len
     return out
