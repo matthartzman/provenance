@@ -20,3 +20,7 @@ manuscripts/
 manifest.sha256
 reports/
 ledger.json
+
+# Stray runtime/scratch files
+*.log
+chatgpt.txt
