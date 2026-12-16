@@ -161,3 +161,12 @@ def book_docx(tmp_path: Path) -> Path:
     path = tmp_path / "book.docx"
     d.save(path)
     return path
+
+
+@pytest.fixture(autouse=True)
+def _mail_index_in_tmp(tmp_path_factory, monkeypatch):
+    """Keep the mail index out of the real home folder."""
+    from provenance import mail
+
+    monkeypatch.setattr(mail, "INDEX_DIR", tmp_path_factory.mktemp("mail-index"))
+    mail._SCAN_CACHE.clear()

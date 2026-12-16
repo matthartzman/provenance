@@ -191,7 +191,7 @@ already running, in a minimised window; closing that window stops it.
 | `inspect` | Show what the parser sees: paragraphs, words, tables, headings, styles | 1 (done) |
 | `roundtrip` | Prove that annotating changes nothing but comments and highlights | 1 (done) |
 | `extract-sent` | Copy only your sent mail out of a big Takeout export, once, so the big file can be deleted | 3 (done) |
-| `import-mail` | Check your sent mail from a Google Takeout MBOX: what is used, what is skipped (local only) | 3 (done) |
+| `import-mail` | Check your sent mail from a Google Takeout MBOX: what is used, what is skipped (local only). The first read of an export indexes where your messages sit (positions only, no text, in `~/.provenance/mail-index`); later runs skip that slow pass | 3 (done) |
 | `sources` | Read every calibration source and report usable words per stratum and what is missing | 3 (done) |
 | `generate-ai` | Make AI-written calibration text from generic topic prompts, with a local Ollama model (`--model`, no key) or the Anthropic API (`--backend anthropic`: uses the saved key, costs API tokens, counted in the usage log) | 3 (done) |
 | `api-key` | Save your Anthropic API key once, typed hidden, encrypted for your Windows account; shared with the add-in (`--status`, `--forget`) | |
