@@ -173,3 +173,50 @@ def test_two_strata_read_the_export_only_once(tmp_path, monkeypatch):
     monkeypatch.setattr(mb, "mbox", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("export was read again")))
     b = load_mail(path, "B", "2022-01-01", "2025-01-01")
     assert a.messages_kept == 1 and b.messages_kept == 1
+
+
+def test_a_later_run_reuses_the_index_and_reads_only_your_messages(tmp_path, monkeypatch):
+    import mailbox as mb
+
+    from provenance import mail
+
+    msgs = [message(eng(130, "a"), (2019, 3, 1)), message(eng(130, "b"), (2020, 3, 1), labels="Inbox"),
+            message("Auto", (2019, 4, 1), subject="Out of office: away", extra={"Auto-Submitted": "auto-replied"})]
+    path = write_mbox(tmp_path, msgs)
+    seen = []
+    first = load_mail(path, "A", date_limit="2022-01-01", progress=lambda n, k: seen.append((n, k)))
+    assert seen and seen[0] == (0, 0)
+    files = list(mail.INDEX_DIR.glob("*.json"))
+    assert len(files) == 1
+    stored = files[0].read_text(encoding="utf-8")
+    assert "review the" not in stored and "pat@example.com" not in stored  # positions and counts only
+
+    mail._SCAN_CACHE.clear()  # as in a new run
+    monkeypatch.setattr(mb, "mbox", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("export was indexed again")))
+    second = load_mail(path, "A", date_limit="2022-01-01", progress=lambda n, k: seen.append("again"))
+    assert "again" not in seen
+    assert [s.text for s in second.samples] == [s.text for s in first.samples]
+    assert second.skipped == first.skipped
+
+
+def test_a_changed_export_is_indexed_again(tmp_path):
+    from provenance import mail
+
+    path = write_mbox(tmp_path, [message(eng(130, "a"), (2019, 3, 1))])
+    assert load_mail(path, "A", date_limit="2022-01-01").messages_kept == 1
+    box = mailbox.mbox(str(path))
+    box.add(message(eng(130, "z"), (2019, 5, 1), to="sam@example.com"))
+    box.flush()
+    box.close()
+    mail._SCAN_CACHE.clear()
+    assert load_mail(path, "A", date_limit="2022-01-01").messages_kept == 2
+
+
+def test_an_unwritable_index_folder_is_not_fatal(tmp_path, monkeypatch):
+    from provenance import mail
+
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    monkeypatch.setattr(mail, "INDEX_DIR", blocker / "sub")
+    path = write_mbox(tmp_path, [message(eng(130, "a"), (2019, 3, 1))])
+    assert load_mail(path, "A", date_limit="2022-01-01").messages_kept == 1
