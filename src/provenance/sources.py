@@ -82,7 +82,8 @@ def _resolve(raw: str, sources_file: Path) -> Path:
     return Path.cwd() / p
 
 
-def collect(sources_file: str | Path, window_words: int = 150) -> Collected:
+def collect(sources_file: str | Path, window_words: int = 150, progress=None) -> Collected:
+    """``progress(text)`` is told what is being read, for a status line."""
     sources_file = Path(sources_file)
     out = Collected()
     dupes = NearDuplicateIndex()
@@ -105,7 +106,11 @@ def collect(sources_file: str | Path, window_words: int = 150) -> Collected:
         elif spec.kind == "email-export":
             files = sorted(path.glob("*.mbox")) if path.is_dir() else [path]
             for f in files:
-                m = load_mail(f, spec.stratum, spec.date_from, spec.date_limit, spec.my_addresses, window_words=window_words)
+                tick = None
+                if progress:
+                    progress(f"Reading {f.name}...")
+                    tick = lambda n, k, name=f.name: progress(f"Indexing {name} (first time only): {n:,} messages checked, {k:,} sent by you")
+                m = load_mail(f, spec.stratum, spec.date_from, spec.date_limit, spec.my_addresses, window_words=window_words, progress=tick)
                 keep_own(m.samples, spec.role)
                 for reason, n in m.skipped.items():
                     out.skipped.append((f"{spec.id}: {n} messages", reason))

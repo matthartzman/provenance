@@ -173,8 +173,9 @@ def import_mail(
     if not export.is_file():
         console.print(f"[red]FAIL[/red] file not found: {export}")
         raise typer.Exit(1)
-    with console.status("Reading mail..."):
-        c = load_mail(export, stratum, date_from, date_limit, my_address or ())
+    with console.status("Reading mail...") as status:
+        tick = lambda n, k: status.update(f"Indexing {export.name} (first time only): {n:,} messages checked, {k:,} sent by you")
+        c = load_mail(export, stratum, date_from, date_limit, my_address or (), progress=tick)
     console.print(
         f"[green]{len(c.samples)} windows[/green] from {c.messages_kept} of your messages, {c.words:,} words "
         f"(stratum {stratum}, {date_from or 'start'} to {date_limit}). Text is read in memory only."
@@ -197,8 +198,8 @@ def sources(
     if not file.is_file():
         console.print(f"[red]FAIL[/red] {file} not found: copy docs/calibration-sources.example.yaml there and edit it")
         raise typer.Exit(1)
-    with console.status("Reading sources (large mail exports take a minute)..."):
-        c = collect(file)
+    with console.status("Reading sources (a large mail export is slow the first time only)...") as status:
+        c = collect(file, progress=status.update)
     s = summarize(c)
     t = Table("Stratum", "Windows", "Words", "Sources")
     labels = {"A": "A  mail before 2022", "B": "B  mail/docs 2022-2024", "D": "D  your documents", "E": "E  other people's writing", "AI": "AI text", "B (test only)": "B  mail 2022-24 (test only)", "A (test only)": "A  mail (test only)", "D (test only)": "D  documents (test only)"}
@@ -494,8 +495,8 @@ def calibrate(
     if not sources.is_file():
         console.print(f"[red]FAIL[/red] {sources} not found: copy docs/sources.starter.yaml there and edit it")
         raise typer.Exit(1)
-    with console.status("Reading sources..."):
-        c = collect(sources, window_words=window_words)
+    with console.status("Reading sources...") as status:
+        c = collect(sources, window_words=window_words, progress=status.update)
     s = summarize(c)
     console.print(
         "Windows by stratum: " + ", ".join(f"{k} {v['windows']} ({v['words']:,} words)" for k, v in sorted(s["strata"].items()))

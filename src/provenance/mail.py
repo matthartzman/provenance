@@ -1,7 +1,9 @@
 """Gmail export (MBOX) importer: your sent mail as calibration text (strata A and B).
 
 Runs on your PC. Reads the Sent folder of a Google Takeout export, keeps only what you
-wrote, and yields windows of text. Nothing is stored except the numbers computed later.
+wrote, and yields windows of text. Nothing is stored except the numbers computed later, and an
+index of where your own messages sit in the export (byte positions and skip counts, no text) in
+``~/.provenance/mail-index``, so the next run does not re-read every header of a large export.
 
 What is removed from each message: quoted replies and forwards, signatures and closing
 lines, disclaimers, URLs and e-mail addresses. What is skipped altogether, and counted by
@@ -12,8 +14,11 @@ a 10% share per recipient (so one relationship's tone does not dominate).
 
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import mailbox
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -166,47 +171,113 @@ class _Scanned:
 
 _SCAN_CACHE: dict = {}
 
+# Where each export's index is kept between runs. It holds the byte positions of the messages
+# you sent and the counts of those skipped: no text, no addresses, no subjects.
+INDEX_DIR = Path.home() / ".provenance" / "mail-index"
+_INDEX_VERSION = 1
 
-def _scan_mbox(path: Path, my_addresses: tuple) -> tuple[list[_Scanned], Counter]:
-    """Read every message once. The result is cached so strata A and B do not each re-read a 1 GB export."""
+
+def _index_file(key: tuple) -> Path:
+    return INDEX_DIR / (hashlib.sha256(repr(key).encode("utf-8")).hexdigest()[:32] + ".json")
+
+
+def _load_index(key: tuple) -> Optional[tuple[list[tuple[int, int]], Counter]]:
+    try:
+        data = json.loads(_index_file(key).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if data.get("version") != _INDEX_VERSION or data.get("key") != repr(key):
+        return None
+    return [(int(a), int(b)) for a, b in data["sent"]], Counter(data["skipped"])
+
+
+def _save_index(key: tuple, sent: list[tuple[int, int]], skipped: Counter) -> None:
+    """Best effort: a run that cannot write the index still works, it is only slower next time."""
+    target = _index_file(key)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"version": _INDEX_VERSION, "key": repr(key), "sent": sent, "skipped": dict(skipped)}), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError:
+        pass
+
+
+def _read_message(fh, start: int, stop: int) -> mailbox.mboxMessage:
+    """The message at these byte positions, read as mailbox.mbox would read it."""
+    fh.seek(start)
+    from_line = fh.readline().replace(mailbox.linesep, b"").decode("ascii", "replace")
+    msg = mailbox.mboxMessage(fh.read(stop - fh.tell()).replace(mailbox.linesep, b"\n"))
+    msg.set_unixfrom(from_line)
+    msg.set_from(from_line[5:])
+    return msg
+
+
+def _find_sent(path: Path, my_addresses: tuple, progress=None) -> tuple[list[tuple[int, int]], Counter]:
+    """Byte positions of the messages you sent. Reads every header once: slow on a 1 GB export."""
+    skipped: Counter = Counter()
+    sent_at: list[tuple[int, int]] = []
+    if progress:
+        progress(0, 0)
+    box = mailbox.mbox(str(path))
+    headers = BytesHeaderParser()
+    try:
+        for n, k in enumerate(box.iterkeys(), 1):
+            # read only the headers: most of an all-mail export was not sent by you, and is skipped cheaply
+            with box.get_file(k) as fh:
+                sent = _sent_by_you(headers.parse(fh), my_addresses)
+            if sent is None:
+                skipped["cannot tell it was sent by you (no Gmail label; give your address)"] += 1
+            elif not sent:
+                skipped["not sent by you"] += 1
+            else:
+                sent_at.append(tuple(box._toc[k]))  # (start, stop) in bytes; mailbox has no public call for it
+            if progress and n % 1000 == 0:
+                progress(n, len(sent_at))
+    finally:
+        box.close()
+    return sent_at, skipped
+
+
+def _scan_one(msg: Message, found: list, skipped: Counter) -> None:
+    subject = str(msg.get("Subject") or "")
+    auto = (msg.get("Auto-Submitted") or "no").lower() != "no" or msg.get("X-Autoreply") or msg.get("X-Autorespond")
+    if auto or _AUTO_SUBJECT.match(subject.strip()):
+        skipped["automatic reply or bounce"] += 1
+        return
+    try:
+        when = parsedate_to_datetime(str(msg.get("Date"))).date()
+    except (TypeError, ValueError):
+        skipped["no readable date"] += 1
+        return
+    text = clean_body(body_text(msg))
+    words = len(text.split())
+    if words < MIN_WORDS:
+        found.append(_Scanned(when, "", "", words, "short"))
+    elif not looks_english(text):
+        found.append(_Scanned(when, "", "", words, "english"))
+    else:
+        to = getaddresses(msg.get_all("To", []))
+        found.append(_Scanned(when, (to[0][1].lower() if to else "(none)"), text, words, "ok"))
+
+
+def _scan_mbox(path: Path, my_addresses: tuple, progress=None) -> tuple[list[_Scanned], Counter]:
+    """Read every message you sent. Strata A and B share one read per run (in memory), and the
+    positions of your messages are kept on disk, so a later run skips the slow pass over the
+    whole export. ``progress(checked, yours)`` is called while that pass runs."""
     st = path.stat()
     key = (str(path.resolve()), st.st_size, st.st_mtime_ns, tuple(sorted(a.lower() for a in my_addresses)))
     if key in _SCAN_CACHE:
         return _SCAN_CACHE[key]
-    skipped: Counter = Counter()
+    index = _load_index(key)
+    if index is None:
+        index = _find_sent(path, my_addresses, progress)
+        _save_index(key, *index)
+    sent_at, skipped = index[0], Counter(index[1])
     found: list[_Scanned] = []
-    box = mailbox.mbox(str(path))
-    headers = BytesHeaderParser()
-    for k in box.iterkeys():
-        # read only the headers first: most of an all-mail export was not sent by you, and is skipped cheaply
-        with box.get_file(k) as fh:
-            sent = _sent_by_you(headers.parse(fh), my_addresses)
-        if sent is None:
-            skipped["cannot tell it was sent by you (no Gmail label; give your address)"] += 1
-            continue
-        if not sent:
-            skipped["not sent by you"] += 1
-            continue
-        msg = box.get_message(k)
-        subject = str(msg.get("Subject") or "")
-        auto = (msg.get("Auto-Submitted") or "no").lower() != "no" or msg.get("X-Autoreply") or msg.get("X-Autorespond")
-        if auto or _AUTO_SUBJECT.match(subject.strip()):
-            skipped["automatic reply or bounce"] += 1
-            continue
-        try:
-            when = parsedate_to_datetime(str(msg.get("Date"))).date()
-        except (TypeError, ValueError):
-            skipped["no readable date"] += 1
-            continue
-        text = clean_body(body_text(msg))
-        words = len(text.split())
-        if words < MIN_WORDS:
-            found.append(_Scanned(when, "", "", words, "short"))
-        elif not looks_english(text):
-            found.append(_Scanned(when, "", "", words, "english"))
-        else:
-            to = getaddresses(msg.get_all("To", []))
-            found.append(_Scanned(when, (to[0][1].lower() if to else "(none)"), text, words, "ok"))
+    with open(path, "rb") as fh:
+        for start, stop in sent_at:
+            _scan_one(_read_message(fh, start, stop), found, skipped)
     _SCAN_CACHE.clear()  # keep one export in memory at a time
     _SCAN_CACHE[key] = (found, skipped)
     return found, skipped
@@ -219,6 +290,7 @@ def load_mail(
     date_limit: Optional[str] = None,
     my_addresses: Iterable[str] = (),
     window_words: int = 150,
+    progress=None,
 ) -> MailCorpus:
     """Read an MBOX of sent mail and return windows of your own text for ``stratum``."""
     start = date.fromisoformat(date_from) if date_from else date.min
@@ -227,7 +299,7 @@ def load_mail(
     cands: list[_Candidate] = []
     dupes = NearDuplicateIndex()
 
-    found, scan_skipped = _scan_mbox(Path(path), tuple(my_addresses))
+    found, scan_skipped = _scan_mbox(Path(path), tuple(my_addresses), progress)
     for reason, n in scan_skipped.items():
         out.skipped[reason] += n
     for r in found:
